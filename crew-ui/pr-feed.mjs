@@ -172,7 +172,8 @@ async function readState(state) {
   const queued = value => record(value) && value.kind === 'ticket' && typeof value.ticket === 'string'
   if (data?.version !== 1 || !record(data.handled) || (active !== null && !about(active) && !queued(active)) ||
       (stuck !== undefined && !about(stuck) && !queued(stuck)) || (data.deferred !== undefined && !Array.isArray(data.deferred)) ||
-      (data.tickets !== undefined && !record(data.tickets)))
+      (data.tickets !== undefined && !record(data.tickets)) ||
+      (data.problems !== undefined && !Array.isArray(data.problems?.runs)))
     throw Error('.crew/pr-feed/state.json está dañado: revísalo o bórralo')
   return data
 }
@@ -520,7 +521,8 @@ async function selectAndStart(input,data,runs,skipped) {
   // broken one, and a pass makes one start, so it would keep the others waiting.
   const rank = ({mark}) => (data.deferred?.indexOf(mark) ?? -1) + 1
   const pulls = cards.flatMap(card => card.prs.map(pr => ({card,pr,mark:pullMark(pr,pr.head)})))
-  const queue = (config.tickets?.queue ?? []).map(entry => ({entry,mark:ticketMark(entry.ticket)}))
+  const halt = halted(data.problems)
+  const queue = (halt ? [] : config.tickets?.queue ?? []).map(entry => ({entry,mark:ticketMark(entry.ticket)}))
   const turn = {...input,data,cards,runs,skipped,refused,reread,lowDisk,repositories,seen,openPulls:new Map()}
   let chosen
   // The sort is stable: pull requests go before tickets, and each keep their own order.
@@ -533,8 +535,9 @@ async function selectAndStart(input,data,runs,skipped) {
     chosen = result
   }
   if (chosen) return chosen
-  return refused.length ? {result:'refused',count:refused.length,reason:refused[0].reason,refused}
-    : {result:'nothing',...(config.tickets ? {queue:true} : {})}
+  if (refused.length) return {result:'refused',count:refused.length,reason:refused[0].reason,refused}
+  if (halt) return {result:'needs-person',reason:haltReason(data.problems),held:true}
+  return {result:'nothing',...(config.tickets ? {queue:true} : {})}
 }
 
 const why = run => inert(run.factory?.reason || flowReason(run.reason ?? '')) || 'está detenido'
@@ -555,15 +558,36 @@ async function holding(state, run, now, about) {
 
 /** A blocked ticket the queue moved past that a person set going again: it is a run of the feed once more. */
 function resumed(data, runs) {
-  for (const [ticket,{createdAt}] of Object.entries(data.tickets ?? {}))
-    if (createdAt &&
-        runs.some(run => run.task === ticket && run.createdAt === createdAt && !['completed','blocked'].includes(run.status)))
+  for (const [ticket,{createdAt,attemptId}] of Object.entries(data.tickets ?? {}))
+    // Another attempt counts even when it was blocked again before this pass saw it run.
+    if (createdAt && runs.some(run => run.task === ticket && run.createdAt === createdAt &&
+        (!['completed','blocked'].includes(run.status) || (attemptId && run.attemptId !== attemptId))))
       return {kind:'ticket',ticket,createdAt}
   return null
 }
 
-/** The result while the ticket's run goes on, or null once it ended. A blocked one does not hold the queue. */
-async function followTicket({state,now},data,runs) {
+// `data.problems` holds the queued runs that ended blocked since the last completed one. The queue stops at one that
+// never got a plan, as with an expired agent login, or at two in a row: going on would only use up the list.
+const halted = problems => Boolean(problems) && (problems.runs.length > 1 || problems.runs.some(run => !run.planned))
+const queueDigest = config => digest(config.tickets?.queue ?? [])
+
+/** Forgets them once a person retried or discarded one of those runs, or edited the queue. */
+function release(config, data, runs) {
+  const {problems} = data
+  const untouched = item => runs.some(run => run.task === item.ticket && run.createdAt === item.createdAt &&
+    run.attemptId === item.attemptId && run.status === 'blocked')
+  if (problems && (problems.queue !== queueDigest(config) || !problems.runs.every(untouched))) delete data.problems
+}
+
+function haltReason({runs}) {
+  const unplanned = runs.find(run => !run.planned)
+  return 'la cola está detenida: ' + (unplanned ? 'Factory se detuvo sin preparar un plan en ' + unplanned.ticket
+    : 'dos ejecuciones seguidas quedaron bloqueadas') + '. Reintenta o descarta la ejecución de ' +
+    (unplanned ? [unplanned] : runs).map(run => run.ticket).join(' o ') + ', o edita la cola en .crew/pr-feed.json'
+}
+
+/** The result while the ticket's run or its agent goes on, or null once both ended. */
+async function followTicket({config,state,now},data,runs) {
   const {ticket,createdAt} = data.active
   const own = run => run.task === ticket && run.createdAt === createdAt
   let run = runs.find(own), discarded = false
@@ -575,8 +599,16 @@ async function followTicket({state,now},data,runs) {
   // A record that is gone was taken away by a person, and that is not repeated either.
   const outcome = !run || discarded ? 'rejected' : ['completed','blocked'].includes(run.status) ? run.status : null
   if (!outcome) return holding(state,run,now,{ticket})
-  data.tickets = {...data.tickets,[ticket]:{outcome,createdAt,at:new Date(now()).toISOString()}}
-  data.unsaid = {outcome,ticket,...(outcome === 'blocked' ? {reason:why(run)} : {})}
+  // Crew also blocks a run whose stage it cannot verify, so the agent of an ended run may still be at work.
+  if (await taskBusy(state,ticket))
+    return outcome === 'blocked' ? holding(state,run,now,{ticket}) : {result:'in-progress',ticket}
+  data.tickets = {...data.tickets,
+    [ticket]:{outcome,createdAt,attemptId:run?.attemptId,at:new Date(now()).toISOString()}}
+  if (outcome === 'completed') delete data.problems
+  if (outcome === 'blocked') data.problems = {queue:queueDigest(config),runs:[...data.problems?.runs ?? [],
+    {ticket,createdAt,attemptId:run.attemptId,planned:Boolean(run.factory?.plan)}].slice(-2)}
+  data.unsaid = {outcome,ticket,
+    ...(outcome === 'blocked' ? {reason:why(run),...(halted(data.problems) ? {held:true} : {})} : {})}
   data.active = null
   return null
 }
@@ -585,10 +617,17 @@ async function followTicket({state,now},data,runs) {
 async function advance(input, data, skipped) {
   const {state,config,now} = input
   const runs = await flowViews(state)
+  release(config,data,runs)
   if (data.active?.kind === 'ticket' && !data.active.createdAt) {
     // An intent whose pass died, as below.
-    const {repository} = data.active
+    const {ticket,repository} = data.active
     const run = await interrupted(state,runs,data.active,repository)
+    // Half a worktree without a run is a start that failed inside bin/worktree with nobody there to note it.
+    if (!run && await worktreeExists(input.workspace,ticket) &&
+        !await etendoFactoryTarget(input.workspace,ticket,repository).catch(() => null)) {
+      data.stuck = {kind:'ticket',ticket,repository,reason:'una pasada se interrumpió mientras se creaba su worktree'}
+      data.deferred = [...(data.deferred ?? []).filter(item => item !== ticketMark(ticket)),ticketMark(ticket)].slice(-50)
+    }
     data.active = run ? {...data.active,createdAt:run.createdAt} : null
   } else if (data.active && data.active.kind !== 'ticket' && !data.active.runId) {
     // An intent whose pass died. The run is ours if it appeared for this pull request since then.
@@ -648,7 +687,9 @@ async function readNotices(state) {
 }
 
 /** The name under which what waits for a person is shown once, or null when nothing waits. */
-function situation(pass, stuck) {
+function situation(pass, stuck, held) {
+  // A held queue was announced once, with the ending that stopped it.
+  if (held) return null
   // The failure and the passes that then wait on it are one situation.
   if (stuck) return digest(['stuck',pass.pullRequest?.url,pass.ticket,pass.reason])
   if (pass.result === 'needs-person')
@@ -664,12 +705,12 @@ function situation(pass, stuck) {
  * queue, as no later pass sees it again. What waits for a person is due on every pass until it was shown, and is
  * forgotten by a pass that finds nothing waiting.
  */
-async function deliver(state, pass, stuck, notify) {
+async function deliver(state, pass, {stuck,held}, notify) {
   const notices = await readNotices(state)
   const before = JSON.stringify(notices)
   const over = pass.settled && pass.settled.outcome !== 'rejected' && ending(pass.settled)
   if (over && !notices.pending.includes(over)) notices.pending = [...notices.pending,over].slice(-20)
-  const id = situation(pass,stuck)
+  const id = situation(pass,stuck,held)
   // A pass that completed ended any failure, so the same one is told again if it comes back.
   notices.told = id ? notices.told.filter(item => !item.startsWith(failurePrefix)) : []
   const due = id && !notices.told.includes(id) ? sentences[pass.result](pass) : null
@@ -727,15 +768,16 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
     const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
       needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked' ||
         (done.result === 'autopilot-on' && Boolean(done.reason))}
-    const {stuck} = result
+    const {stuck,held} = result
     delete result.stuck
+    delete result.held
     const said = digest(stuck ? ['stuck',result.pullRequest?.url,result.ticket,result.reason]
       : [result.result,result.pullRequest?.url,result.ticket,result.count,result.reason,result.attemptId,result.digest,
         result.skipped,result.settled])
     // A start and an ending are news even when an earlier pass used the same words.
     result.changed = result.result === 'started' || Boolean(result.settled) || (await lastSaid(state)).pass !== said
     if (!dryRun && result.changed) await save(state,lastPath(state),{pass:said})
-    result.news = dryRun ? [] : await deliver(state,result,stuck,notify)
+    result.news = dryRun ? [] : await deliver(state,result,{stuck,held},notify)
     return result
   } finally { release() }
 }
@@ -751,8 +793,9 @@ const endings = {
 const ticketEndings = {
   completed:({ticket}) => 'Tarea ' + ticket + ' terminada: revisa el resultado en Crew.',
   rejected:({ticket}) => 'Tarea ' + ticket + ' descartada: la cola no la vuelve a iniciar.',
-  blocked:({ticket,reason}) => 'Tarea ' + ticket + ' bloqueada: ' + reason.replace(/\.?$/,'.') +
-    ' Su ejecución queda como está y la cola sigue.',
+  blocked:({ticket,reason,held}) => 'Tarea ' + ticket + ' bloqueada: ' + reason.replace(/\.?$/,'.') +
+    ' Su ejecución queda como está y la cola ' +
+    (held ? 'se detiene: reintenta o descarta esa ejecución, o edita la cola en .crew/pr-feed.json.' : 'sigue.'),
 }
 const ending = run => (run.pullRequest ? endings : ticketEndings)[run.outcome](run)
 const sentences = {

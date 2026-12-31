@@ -36,7 +36,7 @@ A pass checks these settings before it reads GitHub and fails if `flow` does not
 
 - `queue` is your list, in your order. A card that is not in it never starts.
 - `repository` is a name in `.crew/factory.json` with a `task` policy. Its GitHub repository and base branch come from `.crew/repositories.json`, or from `.crew/tools/pr-batch.repos.json` without it, as in [repository preparation](launch-adapters.md#repository-preparation-preview).
-- `brief` is a file you write inside `.crew`, of up to 1800 bytes and without links. It is the only requirement text the run gets, as with `crew start --prompt`; the text of the GitHub issue is never passed. Keep it while the ticket is listed: every pass checks it.
+- `brief` is a file you write inside `.crew`, of up to 1800 bytes and without links. It is the only requirement text the feed passes, as with `crew start --prompt`; the text of the GitHub issue is never passed. It is not the only text Factory sees: it also reads `.crew-ticket/issue.md`, `brief.md` and `context.md` from the ticket worktree, when present, as reference data. Keep the brief while the ticket is listed: every pass checks it.
 - `flow` needs exactly one Factory stage.
 - `minFreeGb` is optional. With less free space (in GiB) on the volume of `worktrees/`, nothing starts, pull request validations included, and you are told once.
 
@@ -47,9 +47,18 @@ The queue comes after every pull request, except one [whose start failed](#when-
 - if it already has a worktree and the target repository there has uncommitted or untracked files, or its `HEAD` or `feature/ETP-n` has commits that are not in `origin/<base>`, or it cannot be inspected. That work is yours, and the check only reads;
 - if GitHub has an open pull request of that repository whose head branch is `feature/ETP-n` or whose title names the ticket, linked to the card or not. A list GitHub does not give fails the pass.
 
-Each ticket is started once. While its run waits for a plan or an answer, or has stopped moving, the queue waits. A completed run is announced. A blocked one is announced, left as it is, and the queue goes on with the next. To repeat a ticket, retry or start it yourself; if you retry a blocked one, the feed waits for it again before starting anything else.
+Each ticket is started once. While its run waits for a plan or an answer, or has stopped moving, the queue waits. It also waits while a session is still working on the ticket, however the run ended: Crew blocks a run it cannot verify too. A completed run is announced. A blocked one is announced, left as it is, and the queue goes on with the next. To repeat a ticket, retry or start it yourself; if you retry a blocked one, the feed waits for it again before starting anything else.
 
-A start that fails is not a run: it [holds the feed](#when-a-start-does-not-happen), and the ticket is tried again.
+### When the queue stops
+
+Going on after a broken login or a broken machine would only use up the list. No more tickets start, and you are told once, when:
+
+- a queued run is blocked and Factory never produced its plan; or
+- two queued runs in a row end blocked. A completed run starts the count again.
+
+It is released when you retry or discard one of those runs, or edit `tickets.queue` in `.crew/pr-feed.json`. Pull requests are still validated meanwhile.
+
+A start that fails is not a run: it [holds the feed](#when-a-start-does-not-happen), and the ticket is tried again. So does a pass that died while `bin/worktree` ran and left half a worktree.
 
 ## Run
 
@@ -65,7 +74,7 @@ crew pr-feed --state-root <workspace>             # one pass
 ## What a pass does
 
 1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`; an unreadable switch also waits for you, to repair or delete it.
-2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked validation holds the feed until you retry or discard it; a blocked queued ticket does not. A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too, and so is a running one after 3 hours without any change in the run or in Factory's record of it: check that Crew is open.
+2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked validation holds the feed until you retry or discard it; a blocked queued ticket does not, unless [the queue stops](#when-the-queue-stops). A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too, and so is a running one after 3 hours without any change in the run or in Factory's record of it: check that Crew is open.
 3. It reads the cards in the configured columns, open or closed, in column order and then board order. Their pull requests are the closing references and the links inside the `<!-- board-sync:pr -->` section of the issue.
 4. It drops, with its reason, every pull request that is closed, a draft, from a fork, in another repository, whose branch and title do not name exactly one `ETP-n`, or whose ticket has an unfinished flow.
 5. It reads the board and the pull request again and starts the flow. A completed run of the same ticket moves to `.crew/flows/completed/`, so a ticket with pull requests in two repositories is validated one after the other.

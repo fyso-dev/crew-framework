@@ -59,6 +59,10 @@ async function worktreeCommand(root) {
     {mode:0o700})
 }
 
+/** Factory's record of the stage of a run, with the plan it produced. */
+const planned = (state, run) =>
+  writeSnapshot(state,{task:run.task,attemptId:run.jobId,finished:true,plan:'Add the change'})
+
 /** A board and its pull requests, as the two readers return them. Both can be edited between or during passes. */
 function github(cards) {
   const board = cards.map((card,position) => ({id:'card-' + position,type:'Issue',state:'OPEN',status:'Completado',
@@ -524,7 +528,15 @@ test('the queue starts listed tickets one at a time, waits for a person, moves p
   assert.deepEqual([waiting.result,waiting.ticket,waiting.news.length],['needs-person','ETP-7',1])
   assert.deepEqual(await attempts(),['ETP-10','ETP-7'],'a plan to approve holds the queue')
 
+  await planned(state,await run('ETP-7'))
   await change('ETP-7',{status:'blocked',reason:'Cambió la rama'})
+  // Crew also blocks a run it cannot verify: its agent may still be at work.
+  const session = join(state,'operator-chat','ETP-7.lock')
+  await writeFile(session,String(process.pid))
+  const alive = await pass()
+  assert.deepEqual([alive.result,alive.ticket,alive.settled],['needs-person','ETP-7',undefined])
+  assert.deepEqual(await attempts(),['ETP-10','ETP-7'])
+  await rm(session)
   const moved = await pass()
   assert.deepEqual([moved.result,moved.ticket,moved.settled.outcome,moved.needsPerson],['started','ETP-8','blocked',true])
   assert.match(moved.news.join(),/Tarea ETP-7 bloqueada: Cambió la rama/)
@@ -633,4 +645,85 @@ test('a queued ticket with work or an open pull request of its own is not starte
 
   await rm(join(state,'repositories.json'))
   await assert.rejects(pass(),/la rama base de schema-forge/)
+})
+
+test('a queue whose runs end badly stops until a person acts on one of them or on the list', async t => {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  const queue = [1,2,3,4,5,6,7,8,9,10].map(number => queued('ETP-' + number))
+  const configure = list => writeFile(join(state,'pr-feed.json'),
+    JSON.stringify({...settings,tickets:{flow:'validate',queue:list}}))
+  await configure(queue)
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  for (const {brief} of queue) await writeFile(join(root,brief),'Build it')
+  const source = github(queue.map(({ticket}) => ({ticket})))
+  const pass = (extra = {}) => runFeed({workspace:root,state,...source,notify:() => true,
+    readOpenPulls:async () => [],...extra})
+  const path = ticket => join(state,'flows',ticket + '.json')
+  const run = async ticket => JSON.parse(await readFile(path(ticket),'utf8'))
+  const change = async (ticket, fields) => writeFile(path(ticket),JSON.stringify({...await run(ticket),...fields}))
+  const end = async (ticket, status, plan = true) => {
+    if (plan) await planned(state,await run(ticket))
+    await change(ticket,{status})
+  }
+  const started = async (ticket, news) => {
+    const done = await pass()
+    assert.deepEqual([done.result,done.ticket],['started',ticket])
+    if (news) assert.match(done.news.join(),news)
+  }
+  const held = async (news, reason) => {
+    const done = await pass()
+    assert.deepEqual([done.result,done.needsPerson],['needs-person',true])
+    assert.match(done.reason,reason)
+    assert.equal(done.news.length,news ? 1 : 0)
+    if (news) assert.match(done.news[0],news)
+  }
+
+  // Factory stopped before any plan, as with an expired login: it is said once and nothing else starts.
+  await started('ETP-1')
+  await end('ETP-1','blocked',false)
+  await held(/ETP-1 bloqueada.*la cola se detiene/,/la cola está detenida.*sin preparar un plan en ETP-1/)
+  await held(null,/la cola está detenida/)
+  source.board.push(...github([{prs:[{number:70}]}]).board.map(item => ({...item,id:'card-70'})))
+  assert.equal((await pass({dryRun:true})).pullRequest.number,70,'pull requests are not the queue')
+  source.board.pop()
+  // Retried, and blocked again before the next pass saw it run: still held.
+  const jobId = randomUUID()
+  await change('ETP-1',{jobId,timeline:[...(await run('ETP-1')).timeline,{...(await run('ETP-1')).timeline.at(-1),jobId}]})
+  await held(/ETP-1 bloqueada/,/la cola está detenida/)
+  // Retried: it is followed again, and the queue goes on after it.
+  await change('ETP-1',{status:'running'})
+  assert.deepEqual([(await pass()).ticket,(await pass()).result],['ETP-1','in-progress'])
+  await end('ETP-1','completed')
+  await started('ETP-2')
+
+  // One bad end does not stop it and a completed run resets the count. Two in a row stop it.
+  await end('ETP-2','blocked')
+  await started('ETP-3',/la cola sigue/)
+  await end('ETP-3','completed')
+  await started('ETP-4')
+  await end('ETP-4','blocked')
+  await started('ETP-5',/la cola sigue/)
+  await end('ETP-5','blocked')
+  await held(/la cola se detiene/,/dos ejecuciones seguidas.*ETP-4 o ETP-5/)
+  await discardFlow({state,task:'ETP-4',attemptId:(await run('ETP-4')).jobId})
+  await started('ETP-6')
+
+  // Editing the list releases it too.
+  await end('ETP-6','blocked',false)
+  await held(/la cola se detiene/,/la cola está detenida/)
+  await configure(queue.filter(item => item.ticket !== 'ETP-10'))
+  await started('ETP-7')
+
+  // A pass that died inside bin/worktree left an intent and half a worktree: it is told, and nothing replaces it.
+  await end('ETP-7','completed')
+  await mkdir(join(root,'worktrees','ETP-8'))
+  await writeFile(join(state,'pr-feed','state.json'),JSON.stringify({...await stored(state),
+    active:{kind:'ticket',ticket:'ETP-8',repository:'schema-forge',startedAt:new Date().toISOString()}}))
+  const died = await pass()
+  assert.deepEqual([died.result,died.ticket,died.news.length],['needs-person','ETP-8',1])
+  assert.match(died.news[0],/ETP-8.*interrumpió/)
+  assert.deepEqual([(await pass()).news,(await stored(state)).stuck.ticket],[[],'ETP-8'])
+  await assert.rejects(readFile(path('ETP-9')),{code:'ENOENT'})
 })
