@@ -40,10 +40,14 @@ test('keeps flow outcomes separate from archived snapshots, grades and task iden
   put('flows-archive/private-task.json.archived-a',{...old,status:'completed',updatedAt:at(29),
     timeline:[...old.timeline,event('retry','push',21),event('completed','push',29)]})
   put('flows-archive/other.json',{...run('other'),status:'running',timeline:[event('running','review',1)]})
+  // A run a new one replaced, beside its design record.
+  const stem = 'flows/completed/private-task-11111111-2222-4333-8444-555555555555'
+  put(stem+'.json',{...run('private-task',60),status:'completed'})
+  put(stem+'.design.json',run('private-task',60))
   const observed = await readOperations(root)
   assert.deepEqual(observed,{
     live:{...empty,runs:1,blocked:1,reviewRejections:1,qaRejections:1,pushBlocks:1,retries:1},
-    archived:{...empty,runs:2,completed:1,reviewRejections:1,qaRejections:1,pushBlocks:1,retries:2,duplicates:2},
+    archived:{...empty,runs:3,completed:2,reviewRejections:2,qaRejections:2,pushBlocks:2,retries:3,duplicates:2},
   })
   assert.deepEqual(sanitizeOperations(observed),observed)
   assert.doesNotMatch(JSON.stringify(observed),/private|accepted|approval|verdict/i)
