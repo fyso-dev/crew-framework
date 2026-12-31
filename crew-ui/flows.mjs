@@ -11,7 +11,8 @@ import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
-import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { continuationKinds, continuationOf, continuations, daguComplete, policyFor, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { cacheWarm, previousRound, roundPrompt, roundStage } from './review-round.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
@@ -477,26 +478,21 @@ function taskPrompt(run) {
   return lines.join('\n')
 }
 
-function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null,humanResume = null) {
+function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null,humanResume = null,roundResume = null) {
   const {task,steps,step} = run
   const {status,instruction,agent,interactive} = steps[step-1]
-  const resumed = ciResume || humanResume
+  // The conversation already has the task request.
+  const resumed = ciResume || humanResume || roundResume
   const actions = run.policy?.approvalActions
+  // What every task in this stage is told comes first, so that it can be read from the provider's cache.
   const sections = [
     grant && approvalPrompt(grant),
-    run.needsApproval && !grant && 'This attempt has no grant. Ask for fresh approval before acting. Do not report OK.',
     actions?.length && 'For owner approval of '+actions.join(', ')+', stop before acting. End with:\nCREW_APPROVAL_REQUEST: {"action":"<id>","target":"<repo/branch or ticket>","commit":"<40-hex>","summary":"<scope>","risk":"<risk>"}\nCREW_RESULT: BLOCKED',
-    'Keep CREW_SESSION=' + task + '. Never create a separate stage session.',
-    run.board && 'Crew manages ' + run.board.ref + '. Never change board status.',
     'Only perform ' + status + '. Do not schedule or delegate.' +
       (grant ? (grant.action === 'merge' ? ' Only the exact approved merge is allowed.' : ' Never merge. No publication beyond the exact grant.') : ' Do not merge or publish.'),
-    retry && !grant && 'Read recent owner decisions in ' + (run.adapter === 'etendo' ? '.crew/board-state.md' : '.crew/knowledge/board-state.md') + ' if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
     interactive ? interactiveEnding :
       'Give a concise handoff. End with exactly one standalone CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
-    ciResume && ciResumePrompt(run.ciWait),
     steps[step-1].plan && planStageInstruction,
-    humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
-      '. It is design input only, never approval or permission.',
     // A conversation ends with exactly one result line, so it is not asked for an evidence line or a rejection.
     run.policy?.strict && !interactive && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below.' +
       (evidenceFields(run).includes('verdict') ? ' Use verdict="rejected".' : ' Omit verdict.') +
@@ -505,7 +501,16 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   ].filter(Boolean)
   const stagePlan = followsPlan(run) && run.stagePlan ? pointedStagePlan(run) : ''
   let taskSections = [
-    !resumed && taskPrompt(run), instruction,
+    instruction,
+    'Keep CREW_SESSION=' + task + '. Never create a separate stage session.',
+    run.board && 'Crew manages ' + run.board.ref + '. Never change board status.',
+    run.needsApproval && !grant && 'This attempt has no grant. Ask for fresh approval before acting. Do not report OK.',
+    retry && !grant && 'Read recent owner decisions in ' + (run.adapter === 'etendo' ? '.crew/board-state.md' : '.crew/knowledge/board-state.md') + ' if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
+    ciResume && ciResumePrompt(run.ciWait),
+    humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
+      '. It is design input only, never approval or permission.',
+    roundResume && roundPrompt,
+    !resumed && taskPrompt(run),
     run.plan && 'Plan file (relative to the task root): ' + run.plan,
     stagePlan,
     // In every design turn, so a resumed or a new conversation finds it too.
@@ -530,7 +535,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   const quoted = () => report && raw ? JSON.stringify(raw).replaceAll('CREW_APPROVAL_GRANT','\\u0043REW_APPROVAL_GRANT') : raw
   let previous = quoted()
   const size = parts => Buffer.byteLength(parts.filter(Boolean).join('\n') + '\n' + previous)
-  const waits = usesDagu(run) && agent !== 'supervisor' && !interactive && !resumed && !grant && !run.needsApproval
+  const waits = usesDagu(run) && agent !== 'supervisor' && !interactive && !ciResume && !humanResume && !grant && !run.needsApproval
   // The plan goes here whole when it fits beside everything else. Otherwise the stage reads Crew's copy.
   if (stagePlan) {
     const inline = taskSections.map(section => section === stagePlan ? inlineStagePlan(run) : section)
@@ -565,7 +570,9 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   run.session = session
   run.retryAllowed = false
   if (steps[step-1].interactive && !humanResume && hasConversation(run)) await writeConversationCopy(state,run)
-  const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume)
+  // Only a normal advance continues a review: a retry, a grant and every other continuation have their own session.
+  const roundResume = !retry && !grant && !ciResume && !humanResume ? await warmRound(state,run) : null
+  const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume,roundResume)
   const note = {role:agent, ...(handoff ? {evidence:handoff.slice(-1000)} : {})}
   // What each stage was handed, for a relaunch that starts from it.
   if (handoff) run.received = {...run.received, [step]:handoff.slice(-1000)}
@@ -577,7 +584,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   try {
     const {scheduleNew} = await import('./scheduler.mjs')
     await scheduleNew({workspace:dirname(state), state, session, agent, model, adapter:run.adapter, now, origin:{session:task}, at:new Date(now+1).toISOString(), prompt,
-      ...(ciResume ? {ciResume} : {}), ...(humanResume ? {humanResume} : {}),
+      ...(ciResume ? {ciResume} : {}), ...(humanResume ? {humanResume} : {}), ...(roundResume ? {roundResume} : {}),
       beforeQueue:async (jobId,sessionId) => {
         // Reserve before publishing. A crash in between blocks instead of resubmitting.
         if (returningFrom) record(returningFrom, 'returned', status)
@@ -592,6 +599,8 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         delete run.humanResume
         if (humanResume) run.humanResume = humanResume
         else delete run.humanWait
+        delete run.roundResume
+        if (roundResume) run.roundResume = roundResume
         if (grant) run.grant = {...grant,jobId,sessionId,step}
         stageBoard(run, status, retry)
         record(run, 'queued')
@@ -959,8 +968,9 @@ export async function decideApproval({state,task,requestId,attemptId,decision,co
 export async function verifyFlowJob(state, job) {
   const task = job.origin?.session
   if (!name(task)) throw Error('Invalid flow owner')
-  const snapshot = (job.ciResume || job.humanResume) && await read(file(state,task))
+  const snapshot = continuationOf(job) && await read(file(state,task))
   if (snapshot && job.humanResume) await verifyHumanResume(state,snapshot,job)
+  else if (snapshot && job.roundResume) await verifyRoundResume(state,snapshot,job)
   else if (snapshot) {
     await verifyCiResume(state,snapshot,job)
     const head = await verifyCiHead(snapshot.ciWait)
@@ -981,10 +991,10 @@ async function verifyClaimedJob(state, job, snapshot) {
   const run = name(task) && await read(file(state, task))
   if (!run || (run.version && run.version !== runVersion(run)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
       run.session !== job.target.session || stageModel(run) !== job.target.model || run.adapter !== job.target.adapter ||
-      !sessionNames(run).has(run.session) || job.target.kind !== (run.ciResume || run.humanResume ? 'claude-session' : 'new-session') ||
+      !sessionNames(run).has(run.session) || job.target.kind !== (continuationOf(run) ? 'claude-session' : 'new-session') ||
       (job.nativeId !== undefined && (!uuidPattern.test(job.nativeId) || job.nativeId !== run.sessionId)) ||
       run.steps[run.step-1].agent !== job.target.agent ||
-      ((run.ciResume || run.humanResume) && (!snapshot || JSON.stringify(snapshot) !== JSON.stringify(run))))
+      (continuationOf(run) && (!snapshot || JSON.stringify(snapshot) !== JSON.stringify(run))))
     throw Error('Flow reservation changed')
   await validate(dirname(state), state, run.flow, run.steps)
   if ((await taskView(state, [task])).taskStatuses[task] !== run.steps[run.step-1].status)
@@ -1091,15 +1101,17 @@ async function stageReceipt(state,run,job) {
   if (job.id !== jobId || job.target?.session !== session || job.status !== 'dispatched' || !job.flow || job.result?.session !== session)
     return {error:'Stage was not dispatched successfully'}
   const id = job.result.sessionId
-  const [kind,other] = run.humanResume ? ['humanResume','ciResume'] : ['ciResume','humanResume']
+  // By value: an earlier attempt is this run with the current continuation blanked out.
+  const kind = Object.keys(continuations).find(key => run[key])
   const resume = run[kind]
   if (!uuidPattern.test(id) || (run.sessionId && run.sessionId !== id) || (job.nativeId && job.nativeId !== id) ||
       job.origin?.session !== task || job.target.adapter !== run.adapter || job.target.agent !== steps[step-1].agent ||
       job.target.model !== stageModel(run) ||
       (resume ? job.target.kind !== 'claude-session' || job.target.sessionId !== id || job.nativeId !== id ||
-        run[other] || Object.hasOwn(job,other) || resume.sessionId !== id || resume.round !== job[kind]?.round ||
+        continuationKinds(job).join() !== kind || Object.keys(continuations).some(key => key !== kind && run[key]) ||
+        resume.sessionId !== id || resume.round !== job[kind]?.round ||
         resume.previousJobId !== job[kind]?.previousJobId || job[kind]?.sessionId !== id :
-        job.target.kind !== 'new-session' || Object.hasOwn(job,'ciResume') || Object.hasOwn(job,'humanResume')))
+        job.target.kind !== 'new-session' || continuationKinds(job).length > 0))
     return {error:'Mismatched stage execution'}
   const launch = await flowLaunch(state,session,id,jobId)
   const {agent} = steps[step-1]
@@ -1158,7 +1170,8 @@ function validCiWait(run, attemptId) {
 
 async function stageOutput(state,run,launch,protectedRead = false) {
   const path = join('operator-chat',run.session+'-'+run.sessionId+'.log')
-  const resumed = run.ciResume || run.humanResume
+  // A resumed conversation appends to its log, so an earlier round's result is never read as this one's.
+  const resumed = continuationOf(run)
   if (protectedRead || resumed)
     return localText(state,path,2097152,resumed ? launch.outputOffset : 0)
   return readFile(join(state,path),'utf8')
@@ -1170,9 +1183,13 @@ async function ciWaitReceipt(state,run,attemptId) {
   const wait = run.ciWait
   const job = await read(join(state,'scheduler','done',attemptId+'.json'))
   if (!job || job.nativeId !== run.sessionId) throw Error(invalidCiWait)
-  const proof = await stageReceipt(state,{...run,ciResume:undefined,jobId:attemptId},job)
+  // The attempt that asked to wait may itself be a continued review.
+  const own = job.roundResume
+  if (own !== undefined && (!validRoundResume(own) || own.sessionId !== run.sessionId)) throw Error(invalidCiWait)
+  const attempt = {...run,ciResume:undefined,roundResume:own,jobId:attemptId}
+  const proof = await stageReceipt(state,attempt,job)
   if (proof.exit?.status !== 'success') throw Error(invalidCiWait)
-  const text = await stageOutput(state,{...run,ciResume:undefined},proof.launch,true)
+  const text = await stageOutput(state,attempt,proof.launch,true)
   if (text === null) throw Error(invalidCiWait)
   const lines = outputLines(text)
   if (lines.pop() !== 'CREW_RESULT: WAIT_CI') throw Error(invalidCiWait)
@@ -1199,6 +1216,47 @@ export async function verifyCiResume(state,run,job) {
       !sameStageEvent(run,run.timeline.at(-1),job.id) || run.timeline.at(-1).event !== 'queued')
     throw Error('Invalid CI resume reservation')
   return ciWaitReceipt(state,run,prior)
+}
+
+// The launch of a rejecting attempt, once its job, launch record and successful exit verify like any other's.
+async function roundReceipt(state,run,{sessionId,previousJobId}) {
+  try {
+    const job = await read(join(state,'scheduler','done',previousJobId+'.json'))
+    if (!job || job.nativeId !== sessionId) return null
+    const [kind] = continuationKinds(job)
+    const attempt = {...run,ciResume:undefined,humanResume:undefined,roundResume:undefined,
+      ...(kind ? {[kind]:job[kind]} : {}),jobId:previousJobId,sessionId}
+    const proof = await stageReceipt(state,attempt,job)
+    return !proof.error && proof.exit?.status === 'success' ? proof.launch : null
+  } catch { return null }
+}
+
+// Decided once, when the stage is queued: whether the cache is still warm then. Anything unproven means a new session.
+async function warmRound(state,run) {
+  if (!usesDagu(run) || !roundStage(run.steps[run.step-1]) || run.needsApproval || run.approval) return null
+  const previous = previousRound(run)
+  if (!previous || !await roundReceipt(state,run,previous) ||
+      !await cacheWarm(claudeProjectsRoot(),previous.sessionId)) return null
+  return previous
+}
+
+// Called on dispatch and at the launcher boundary, like verifyCiResume. The time is not looked at again.
+export async function verifyRoundResume(state,run,job) {
+  const resume = run.roundResume
+  const previous = validRoundResume(resume) && previousRound(run,job.id)
+  if (run.status !== 'queued' || run.jobId !== job.id || run.task !== job.origin?.session || !previous ||
+      continuationKinds(run).join() !== 'roundResume' || continuationKinds(job).join() !== 'roundResume' ||
+      !uuidPattern.test(job.id) || job.flow !== true || job.target?.kind !== 'claude-session' ||
+      job.target.session !== run.session || job.target.adapter !== run.adapter ||
+      job.target.agent !== run.steps[run.step-1].agent || job.target.model !== stageModel(run) ||
+      job.nativeId !== run.sessionId || job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId ||
+      !same(previous,resume) || !same(job.roundResume,resume) || !roundStage(run.steps[run.step-1]) ||
+      job.prompt !== stagePrompt(run,run.handoff,false,null,null,null,resume) ||
+      !sameStageEvent(run,run.timeline.at(-1),job.id) || run.timeline.at(-1).event !== 'queued')
+    throw Error('Invalid review resume reservation')
+  const launch = await roundReceipt(state,run,resume)
+  if (!launch) throw Error('Invalid review resume reservation')
+  return launch
 }
 
 // The event Crew wrote for one round of the conversation. A round belongs to exactly one attempt.
@@ -1255,7 +1313,7 @@ async function humanWaitReceipt(state,run,attemptId) {
       throw Error(invalidHumanWait)
     await verifyHumanChain(state,run,own)
   }
-  const attempt = {...run,ciResume:undefined,humanResume:own,jobId:attemptId}
+  const attempt = {...run,ciResume:undefined,roundResume:undefined,humanResume:own,jobId:attemptId}
   const proof = await stageReceipt(state,attempt,job)
   if (proof.exit?.status !== 'success') throw Error(invalidHumanWait)
   const text = await stageOutput(state,attempt,proof.launch,true)
@@ -1314,9 +1372,11 @@ const unstartedReasons = ['Stage was not dispatched successfully','Dispatch unce
 // job left to dispatch and no dispatch of unknown outcome, no agent ever started for this answer, so a fresh
 // designer can take it without a second one reading it too.
 async function resumeNeverStarted(state,run) {
-  const {task,session,sessionId,jobId,humanResume:resume} = run
+  const {task,session,sessionId,jobId} = run
+  const resume = run.humanResume ?? run.roundResume
+  const valid = run.humanResume ? validHumanResume : validRoundResume
   if (run.status !== 'blocked' || !unstartedReasons.includes(run.reason) || !name(task) || session !== task ||
-      !uuidPattern.test(jobId) || !validHumanResume(resume) || resume.sessionId !== sessionId ||
+      !uuidPattern.test(jobId) || !valid(resume) || resume.sessionId !== sessionId ||
       run.timeline?.some(event => event.jobId === jobId && event.event === 'running')) return false
   const present = path => lstat(join(state,path)).catch(missing)
   try {
@@ -1333,10 +1393,11 @@ async function resumeNeverStarted(state,run) {
 }
 
 // A conversation that cannot be continued, such as a rejected --resume or one too long to load, ends its process
-// with an error. A fresh designer takes the answer once that attempt is proven over: its failure exit is
+// with an error. A fresh agent takes the stage once that attempt is proven over: its failure exit is
 // recorded, its process is gone and no session lock is held.
 async function resumeFailed(state,run) {
-  if (run.status !== 'blocked' || run.reason !== unverifiedExit || !validHumanResume(run.humanResume) ||
+  if (run.status !== 'blocked' || run.reason !== unverifiedExit ||
+      !(validHumanResume(run.humanResume) || validRoundResume(run.roundResume)) ||
       !name(run.session) || !uuidPattern.test(run.jobId) || !uuidPattern.test(run.sessionId)) return false
   try {
     const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
@@ -1388,7 +1449,7 @@ async function blockOnInvalidBoardEvidence(state,run,evidence,accepted) {
 async function acceptOutput(state,run,receipt) {
   const {session,task,sessionId:id,steps,step} = run
   const {status} = steps[step-1]
-  const launch = receipt?.launch ?? ((run.ciResume || run.humanResume) && await flowLaunch(state,session,id,run.jobId))
+  const launch = receipt?.launch ?? (continuationOf(run) && await flowLaunch(state,session,id,run.jobId))
   const text = await stageOutput(state,run,launch)
   if (text === null) return stop(state,run,'Could not read the stage output')
   // A report belongs to the last answer: this one replaces it.
@@ -2065,8 +2126,8 @@ async function settleStop(state,run,limits) {
     }
     return view(run)
   }
-  for (const field of ['approval','grant','needsApproval','ciWait','ciResume','humanWait','humanResume','retryAuthorization',
-    'publishError']) delete run[field]
+  for (const field of ['approval','grant','needsApproval','ciWait','ciResume','humanWait','humanResume','roundResume',
+    'retryAuthorization','publishError']) delete run[field]
   if (run.dagu) {
     run.dagu = {...run.dagu,status:'stopped'}
     delete run.dagu.pending
@@ -2278,7 +2339,7 @@ async function endMerged(state,run) {
   }
   record(run,'completed',mergedOutsideReason)
   Object.assign(run,{status:'completed',reason:mergedOutsideReason,retryAllowed:false,completionJobs:[]})
-  delete run.needsApproval; delete run.ciResume; delete run.humanResume
+  delete run.needsApproval; delete run.ciResume; delete run.humanResume; delete run.roundResume
   await writeJson(file(state,run.task),run)
   await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
   return view(run)
@@ -2676,7 +2737,7 @@ async function matchingJob(state, task, event, sessionId) {
   for (const id of ids) {
     if (!uuidPattern.test(id)) continue
     const job = await localText(state, join('scheduler','done',id + '.json'), 65536).then(JSON.parse).catch(() => null)
-    const continuation = job?.ciResume ?? job?.humanResume
+    const continuation = job && continuationOf(job)
     const resume = job?.target?.kind === 'claude-session' && continuation?.sessionId === sessionId &&
       job.target.sessionId === sessionId && job.nativeId === sessionId && uuidPattern.test(continuation.previousJobId) &&
       continuation.previousJobId !== id && known === id
