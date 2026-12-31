@@ -105,6 +105,22 @@ export function flowFixture(t) {
   const f = {
     temp, root, env, git, runs,
     crew: (...args) => spawnSync(process.execPath, [cli, ...args], options),
+    // Kills the supervisor right after it saves the transition to a stage.
+    killedAt(stageId, ...args) {
+      const preload = join(temp, 'kill.cjs')
+      writeFileSync(preload, `
+        const fs = require('node:fs')
+        const rename = fs.renameSync
+        fs.renameSync = (source, target) => {
+          rename(source, target)
+          if (!target.endsWith('/state.json')) return
+          const state = JSON.parse(fs.readFileSync(target))
+          if (state.phase === 'active' && state.flow?.stage === '${stageId}') process.kill(process.pid, 'SIGKILL')
+        }
+        require('node:module').syncBuiltinESMExports()
+      `)
+      return spawnSync(process.execPath, ['--require', preload, cli, ...args], options)
+    },
     script: value => writeFileSync(join(temp, 'script.json'), JSON.stringify(value)),
     contract(flow, { workflow, ...task } = {}) {
       const file = join(temp, 'task.json')

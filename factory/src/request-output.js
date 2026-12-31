@@ -7,7 +7,8 @@ import { readRequests, requestedRun, requestUsage } from './request.js'
 import { usageAttempts } from './usage.js'
 
 // A person has to edit the worktree or start another request, so a resume would only fail again.
-const stuck = run => ['check-repeated', 'check-exhausted', 'review-exhausted'].includes(run.outcome?.reason)
+const stuck = run => ['check-repeated', 'check-exhausted', 'review-exhausted', 'flow-returns-exhausted', 'flow-rejected']
+  .includes(run.outcome?.reason)
 
 const actionFor = run => run?.phase === 'awaiting-approval' ? 'approve'
   : ['active', 'starting'].includes(run?.phase) ? 'pause'
