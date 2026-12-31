@@ -23,6 +23,11 @@ function run(prompt) {
   if (args.includes('auth')) {
     return emit({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty' })
   }
+  if (name === 'codex' && !args.includes('--ephemeral')) {
+    const thread_id = args.includes('read-only') ? '2d739a11-b77a-498a-9db2-365479769606'
+      : 'f5cb502a-7a40-4f03-9e90-21de2aa79a65'
+    emit({ type: 'thread.started', thread_id })
+  }
   if (args.includes('read-only') && prompt.startsWith('Review this checked candidate')) {
     const content = readFileSync('app.txt', 'utf8')
     const findings = [{ path: 'app.txt', line: 1, message: 'Replace the draft with implemented.' }]
@@ -166,9 +171,9 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
     crew,
     git,
     run(workflow = {}, id = 'flow', checkScript = verifyImplementation,
-      files = scenario === 'untracked' ? ['app.txt', 'new.bin'] : ['app.txt']) {
+      files = scenario === 'untracked' ? ['app.txt', 'new.bin'] : ['app.txt'], options = {}) {
       writeFileSync(contract, JSON.stringify({
-        id, title: 'Update app', files,
+        id, title: 'Update app', files, ...options,
         checks: typeof checkScript === 'string' ? [[process.execPath, '-e', checkScript]] : checkScript,
         ...(workflow && { workflow: { criteria: ['app.txt contains implemented'], ...workflow } }),
       }))
@@ -570,8 +575,9 @@ test('rejects a check that modifies a candidate file and restores its bytes', t 
 for (const scenario of ['review-retry', 'review-exhausted']) {
   test('rechecks the candidate after review findings: ' + scenario, t => {
     const { run, crew, state, events, calls } = fixture(t, scenario)
-    const result = run({ mode: 'auto', maxAttempts: 2 }, 'flow', 'process.exit(0)')
     const exhausted = scenario === 'review-exhausted'
+    const result = run({ mode: 'auto', maxAttempts: 2 }, 'flow', 'process.exit(0)', ['app.txt'],
+      { persistCodexSessions: !exhausted })
     assert.equal(result.status, exhausted ? 1 : 0, result.stdout + result.stderr)
     const current = state()
     assert.equal(current.workerAttempts, 2)
@@ -593,12 +599,14 @@ for (const scenario of ['review-retry', 'review-exhausted']) {
     assert.equal(readFileSync(join(current.workspace.cwd, 'app.txt'), 'utf8'), exhausted ? 'draft' : 'implemented')
     const [, firstWorker, firstReviewer, secondWorker, secondReviewer] = calls()
     assert.equal(calls().length, 5)
-    assert.deepEqual(firstWorker.args, secondWorker.args)
+    if (exhausted) assert.deepEqual(firstWorker.args, secondWorker.args)
+    else assert.deepEqual(secondWorker.args.slice(-3), ['resume', 'f5cb502a-7a40-4f03-9e90-21de2aa79a65', '-'])
     assert.equal(firstWorker.cwd, secondWorker.cwd)
     assert.match(secondWorker.prompt, /Replace the draft with implemented\./)
     assert.match(secondWorker.prompt, /"files":\["app\.txt"\]/)
     for (const [reviewer, event] of [[firstReviewer, stages[3]], [secondReviewer, stages[7]]]) {
-      assert.ok(reviewer.args.includes('--ephemeral'))
+      assert.equal(reviewer.args.includes('--ephemeral'), exhausted)
+      assert.ok(!reviewer.args.includes('resume'))
       assert.ok(reviewer.args.includes('read-only'))
       assert.equal(reviewer.cwd, current.workspace.cwd)
       assert.ok(reviewer.prompt.includes(event.candidate.digest))
@@ -743,6 +751,25 @@ for (const [name, stdout, stderr, diagnostic] of [
   })
 }
 
+test('Node module diagnostics link the authorized importer without retaining private output', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const command = [process.execPath, '-e', `
+    console.error("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'private' imported from " + process.cwd() + '/app.txt')
+    process.exitCode = 1
+  `]
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    'MODULE_NOT_FOUND: a module import failed. Importing file: app.txt')
+})
+
+test('Vitest repair feedback keeps the scoped suite but omits its title and stderr', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const command = specFailureCheck('Error: MODULE_NOT_FOUND: private module\n FAIL  app.txt > private suite\n')
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    'MODULE_NOT_FOUND: a module import failed. Failing suite: app.txt')
+})
+
 test('accepts a complete spec location split across writes to the same stream', t => {
   const { run, state } = fixture(t, 'check-repair')
   const command = [process.execPath, '-e', `
@@ -774,6 +801,37 @@ test('shares the 4096-character capture budget across stdout and stderr', t => {
   assert.equal(state().pendingCheckRepair.feedback.excerpt, 'ENOTDIR: a path component was not a directory.')
 })
 
+test('a persistent check repair resumes only the successful worker thread for that candidate', t => {
+  const { run, crew, calls, state } = fixture(t, 'check-repair')
+  const checks = [[process.execPath, '--version'], [process.execPath, '-e', failingImplementationCheck]]
+  succeeded(run({ maxAttempts: 3 }, 'flow', checks, ['app.txt'], { persistCodexSessions: true }))
+  assert.equal(calls().length, 1)
+  succeeded(crew('approve', 'flow'))
+
+  const [planner, initial, repair, reviewer] = calls()
+  const threadId = 'f5cb502a-7a40-4f03-9e90-21de2aa79a65'
+  for (const { args } of [planner, initial, reviewer]) assert.ok(!args.includes('resume'))
+  assert.deepEqual(repair.args.slice(-3), ['resume', threadId, '-'])
+  assert.ok(repair.args.includes('workspace-write'))
+  assert.equal(repair.cwd, initial.cwd)
+  assert.equal(state().outcome.type, 'review')
+})
+
+test('a persistent retry with a changed candidate starts a fresh worker thread', t => {
+  const { run, crew, calls, state } = fixture(t, 'check-repair', 1)
+  const checks = [[process.execPath, '--version'], [process.execPath, '-e', failingImplementationCheck]]
+  const interrupted = run({ mode: 'auto', maxAttempts: 3 }, 'flow', checks, ['app.txt'], { persistCodexSessions: true })
+  assert.equal(interrupted.status, 99)
+  writeFileSync(join(state().workspace.cwd, 'app.txt'), 'operator edit')
+  const changed = crew('resume', 'flow')
+  assert.equal(changed.status, 1)
+  assert.match(changed.stdout, /Candidate changed during verification/)
+  succeeded(crew('resume', 'flow'))
+  const workers = calls().filter(({ args }) => args.includes('workspace-write'))
+  assert.equal(workers.length, 2)
+  assert.ok(workers.every(({ args }) => !args.includes('resume')))
+})
+
 test('repairs from bounded check feedback and reviews only the candidate that passed all checks', t => {
   const { run, crew, calls, events, state } = fixture(t, 'check-repair')
   const first = [process.execPath, '-e', 'console.log(["private", "success"].join(" "))']
@@ -786,6 +844,7 @@ test('repairs from bounded check feedback and reviews only the candidate that pa
   assert.equal(calls().length, 4)
   assert.equal(initial.cwd, repair.cwd)
   assert.match(repair.prompt, /Inspect then update app\.txt\./)
+  assert.match(repair.prompt, /Before editing, inspect the existing candidate and reproduce the failed check/)
   assert.match(repair.prompt, /Check 2 in the task brief \(one-based\) exited with code 7/)
   assert.match(repair.prompt, /Check diagnostic: AssertionError: a test assertion failed\./)
   assert.match(repair.prompt, /"files":\["app\.txt"\]/)

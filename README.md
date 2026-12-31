@@ -55,7 +55,10 @@ cuando falta `AGENTS.md`.
 Por defecto Codex trabaja en modo efímero. Configurá `persistCodexSessions: true`
 en el contrato o en la política `task` para conservar sus conversaciones locales.
 Factory registra el identificador y el directorio de cada sesión para que el
-visor pueda asociarla con su tarea. Claude conserva su modo efímero.
+visor pueda asociarla con su tarea. Si un control o la revisión pide una
+corrección, Crew puede continuar la conversación de implementación de Codex
+cuando coinciden el intento, el modelo, el worktree y el candidato. Si
+falta esa evidencia, abre una sesión nueva. Claude conserva su modo efímero.
 
 ## Planificación y revisión
 
@@ -78,11 +81,11 @@ Crew pide elegir los tests por riesgo. El plan indica qué comportamientos proba
 
 Después de que pasan todos los controles, Crew abre una sesión nueva de Sol en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
 
-Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew abre una nueva sesión con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
+Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew inicia otro turno con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
 
 Un fallo con el mismo digest del candidato, número de control y código de salida que uno anterior pausa la ejecución con `check-repeated`. Corregí el candidato dentro del alcance antes de usar `crew resume`. Para reanudar tiene que quedar al menos un intento del worker. Si Crew detecta que cambió el digest del candidato, `resume` descarta el diagnóstico pendiente del fallo repetido antes de iniciar la sesión. Si el fallo es nuevo y ya se agotaron los intentos, Crew pausa con `check-exhausted` y conserva el worktree para inspección.
 
-Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en una nueva sesión, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
+Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en otro turno, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
 
 En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
 
