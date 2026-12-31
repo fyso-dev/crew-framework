@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
@@ -13,6 +14,7 @@ const section = (start, end) => {
   return html.slice(from, to)
 }
 const source = [
+  readFileSync(new URL('./factory-card.mjs',import.meta.url),'utf8').replace(/^export /gm,''),
   section('const ticketFeedback', 'let queueSignature;'),
   section('let queueSignature;', 'function renderReviewQueue'),
   section('function completionSummary', 'function flowDiagram'),
@@ -88,6 +90,7 @@ function fixture(run = flow(), {view = ''} = {}) {
     ticketStatus, ticketNotice, retryAction, retryBlocker, flowReason, flowStates, taskKey:key => key, setInterval:() => {},
     taskStatus:() => 'push', taskStatusLabels:{push:'Publicación'}, flowStageName:code => stageLabels[code] ?? code,
     selected:ticket, flows:run ? [run] : [], all:[message(stageSession, '2026-12-22T10:00:00Z')], progressData:[],
+    messageBody:text => new FakeNode('div',text),
     taskLocks:[], reviewQueue:[], placements:{}, etendo:true, worktreeReady:[ticket],
     flowOpen:new Map(), runSignature:'built', flowReveal:'',
     flowsView:() => view === 'flows', progressView:() => view === 'progress',
@@ -467,6 +470,33 @@ test('the stage timeline and the worktree panel no longer repeat what the notice
   assert.doesNotMatch(timeline, /Dagu no está|Autorizar/)
   assert.equal(page.node('ticket-worktree').hidden, true)
   assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revis/)
+})
+
+test('a Factory plan stays alongside its Gantt and can be reopened from Planificación', () => {
+  const run = flow({task:ticket,status:'running',step:1,steps:[{status:'dev',agent:'developer',engine:'factory'}],timeline:[],
+    factory:{id:'request',status:'active',stage:'executing',plan:'# Alcance',blocks:[],decisions:[],usage:[]}})
+  const page = fixture(run)
+  const draw = () => page.ctx.renderTaskGantt(true)
+  const panel = page.node('task-gantt')
+  draw()
+
+  const work = panel.querySelector('.stage-work')
+  const plan = work.querySelector('details')
+  assert.equal(work.hidden,false)
+  assert.equal(plan.open,true)
+  assert.match(plan.textContent,/# Alcance/)
+  assert.ok(work.querySelector('.gantt'))
+
+  plan.open = false
+  plan.emit('toggle')
+  run.factory = {...run.factory,plan:'# Alcance actualizado'}
+  draw()
+  const updated = work.querySelector('details')
+  assert.equal(updated.open,false)
+  assert.ok(work.querySelector('.gantt'))
+  work.querySelector('.gantt-plan-link').onclick()
+  assert.equal(updated.open,true)
+  assert.equal(FakeNode.active,updated.querySelector('summary'))
 })
 
 /** A preview sample open on its ticket, with the stage panel rendered. */

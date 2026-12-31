@@ -17,7 +17,8 @@ function renderFactoryConversation() {
   const panel = document.querySelector('#factory-conversation');
   const item = selected && flows?.find(run => run.task === taskKey(selected));
   const sessions = item?.factory ? factoryConversationSessions(item) : [];
-  panel.hidden = !sessions.length;
+  const system = item?.factory ? factorySystemActivity(item) : [];
+  panel.hidden = !sessions.length && !system.length;
   const view = sessions.flatMap(session => {
     const ids = session.sessionIds?.length ? session.sessionIds : [null];
     return ids.map(id => {
@@ -29,8 +30,13 @@ function renderFactoryConversation() {
         current:chosenSession === target,lastActivity:reply?.time ?? session.time};
     });
   });
+  for (const record of system) {
+    const next = view.findIndex(session => session.execution === record.execution && session.kind !== 'scope' && session.kind !== 'system');
+    view.splice(next < 0 ? view.length : next,0,record);
+  }
   const focused = panel.contains(document.activeElement) && document.activeElement.dataset.factorySession;
   sync(panel,view,factoryConversationNodes,'',session => {
+    if (session.kind === 'system') return renderFactorySystemActivity(session);
     const statuses = {completed:'Completado','changes-requested':'Cambios solicitados',approved:'Aprobado'};
     const row = element('a',undefined,'thread-row');
     row.dataset.factorySession = session.key;
@@ -66,6 +72,26 @@ function renderFactoryConversation() {
   },session => session.key);
   if (focused && !panel.contains(document.activeElement))
     [...panel.querySelectorAll('[data-factory-session]')].find(row => row.dataset.factorySession === focused)?.focus({preventScroll:true});
+}
+
+function renderFactorySystemActivity(record) {
+  const details = element('details',undefined,'factory-system-activity');
+  const summary = element('summary',undefined,'thread-row');
+  const line = element('span',undefined,'thread-row-head');
+  line.append(gearMascot(20),element('strong','Sistema · ' + record.label,'thread-row-title'),
+    element('span',relativeStamp(record.time),'thread-row-time'));
+  summary.append(line);
+  const meta = [
+    record.execution && 'Ejecución ' + record.execution,
+    record.status === 'compressed' ? 'Contexto resumido' : 'Se usó el contexto original',
+  ].filter(Boolean).join(' · ');
+  summary.append(element('span',meta,'thread-row-line'));
+  const pre = element('pre');
+  const sizes = ['Entrada: ' + record.inputBytes + ' bytes',
+    ...(record.outputBytes === undefined ? [] : ['Salida: ' + record.outputBytes + ' bytes'])];
+  pre.append(element('code',sizes.join('\n')));
+  details.append(summary,pre);
+  return details;
 }
 
 function renderNarrative(view) {

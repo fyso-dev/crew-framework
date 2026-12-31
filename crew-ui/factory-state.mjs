@@ -108,6 +108,12 @@ async function factoryJournal(directory, id) {
         case 'scope':
           if (Array.isArray(event.files)) add('file','Archivos detectados',event.files.map(text).filter(Boolean).slice(0,30).join(', '))
           break
+        case 'context-compression': {
+          if (!['compressed','fallback'].includes(event.status) || !Number.isSafeInteger(event.inputBytes) || event.inputBytes < 1) break
+          evidence.push({kind:'system',label:'Compresión de contexto',status:event.status,time:text(event.time),inputBytes:event.inputBytes,
+            ...(event.status === 'compressed' && Number.isSafeInteger(event.outputBytes) && event.outputBytes > 0 ? {outputBytes:event.outputBytes} : {})})
+          break
+        }
         case 'activity': add(stage,'Actividad',text(event.message)); break
         case 'checked': add('check','Control aprobado',text([event.command].flat().join(' '))); break
         case 'check-failed': add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode); break

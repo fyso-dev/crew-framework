@@ -77,10 +77,10 @@ function factoryGanttRows(item) {
     const spans = requests.flatMap(request => (request.timing ?? []).filter(row => row.kind === kind && (row.end || request.live))
       .map(({start,end,result}) => ({start:Date.parse(start),end:end ? Date.parse(end) : undefined,result,kind:kind === 'approval' ? 'queued' : 'running'})));
     const status = statuses[progress[index].state];
-    return {name,agent:'Crew Factory',spans,status,current:!['pending','succeeded'].includes(status),attempts:spans.length};
+    return {kind,name,agent:'Crew Factory',spans,status,current:!['pending','succeeded'].includes(status),attempts:spans.length};
   });
 }
-function flowGantt(item,known,compact = false) {
+function flowGantt(item,known,compact = false,revealPlan) {
   const chart = element('div',undefined,'gantt');
   chart.setAttribute('aria-label','Cronología de ' + item.task);
   const factory = item.steps[item.step-1]?.engine === 'factory' || item.steps.every(step => step.engine === 'factory');
@@ -100,8 +100,15 @@ function flowGantt(item,known,compact = false) {
     line.dataset.status = row.status;
     const name = element('div');
     const linked = row.sessionId || (row.session && known.has(row.session));
-    const title = element(linked ? 'a' : 'strong',row.name,linked ? 'session-link' : '');
-    if (linked) title.href = '#' + new URLSearchParams({ticket:item.task,...(row.sessionId ? {session:row.sessionId} : {})});
+    const opensPlan = revealPlan && row.kind === 'plan';
+    const title = element(opensPlan ? 'button' : linked ? 'a' : 'strong',
+      row.name, opensPlan ? 'gantt-plan-link' : linked ? 'session-link' : '');
+    if (opensPlan) {
+      title.type = 'button';
+      title.setAttribute('aria-controls','stage-plan');
+      title.setAttribute('aria-label','Planificación · Abrir plan de implementación');
+      title.onclick = revealPlan;
+    } else if (linked) title.href = '#' + new URLSearchParams({ticket:item.task,...(row.sessionId ? {session:row.sessionId} : {})});
     name.append(title);
     if (row.outside) name.append(element('small','Fuera del flujo'));
     if (!compact) name.append(element('small',row.agent));
@@ -268,7 +275,7 @@ function approvalCard(item,inNotice = false) {
   box.append(label,yes,no,feedback);
   return box;
 }
-const stageOpen = new Set();
+const stageOpen = new Set(), foldedPlans = new Set();
 let stageNodes, stageLineSignature, taskGanttSignature;
 // The ticket, stage and width the line was last scrolled for, and where that left it.
 let stageTicket, stageShown, stageWidth, stageScroll = 0;
@@ -296,9 +303,13 @@ function stagePanel(panel) {
   const timeline = element('div',undefined,'stage-timeline');
   timeline.id = 'stage-timeline';
   const board = element('div',undefined,'stage-board');
+  const work = element('div',undefined,'stage-work');
+  const chartPanel = element('div',undefined,'stage-work-chart');
   const planPanel = element('div',undefined,'stage-plan');
-  panel.append(bar,planPanel,timeline,board);
-  return stageNodes = {bar,count,line,toggle,timeline,board,planPanel};
+  planPanel.id = 'stage-plan';
+  work.append(chartPanel,planPanel);
+  panel.append(bar,work,timeline,board);
+  return stageNodes = {bar,count,line,toggle,timeline,board,work,chartPanel,planPanel};
 }
 function stageMark(row) {
   if (['blocked','rejected','failed'].includes(row.status)) return '!';
@@ -353,7 +364,7 @@ function renderTaskGantt(visible) {
   dagu.textContent = item && !progressView() && item.dagu ? daguRunDetails(item.dagu) : '';
   dagu.hidden = !dagu.textContent;
   if (!item) { stageTicket = undefined; return; }
-  const {bar,count,line,toggle,timeline,board,planPanel} = stagePanel(panel);
+  const {bar,count,line,toggle,timeline,board,work,chartPanel,planPanel} = stagePanel(panel);
   const showFactory = item.steps[item.step - 1]?.engine === 'factory' || item.steps.every(step => step.engine === 'factory');
   const factoryStages = showFactory ? factoryFlowProgress(item.factory,item.status) : null;
   const completedFactoryStages = factoryStages?.filter(stage => stage.state === 'done').length;
@@ -364,7 +375,9 @@ function renderTaskGantt(visible) {
   const open = compact || expanded || (showFactory && !!item.factory?.decisions.includes('approve'));
   bar.hidden = compact;
   timeline.hidden = !open;
-  panel.dataset.open = String(open);
+  const plan = showFactory && item.factory?.plan;
+  work.hidden = !plan;
+  panel.dataset.open = String(open || !!plan);
   toggle.setAttribute('aria-expanded',String(expanded));
   toggle.hidden = showFactory && open && !!item.factory?.decisions.includes('approve');
   const action = showFactory ? (expanded ? 'Ocultar detalle' : 'Ver detalle') : (expanded ? 'Ocultar cronología' : 'Ver cronología');
@@ -408,19 +421,34 @@ function renderTaskGantt(visible) {
   const known = new Set(all.map(event => event.session));
   const signature = JSON.stringify([compact,item,relatedExecutions(item),taskStatusLabels,known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)])]);
   if (signature === taskGanttSignature) return;
-  const plan = showFactory && item.factory?.plan;
-  planPanel.hidden = !plan;
   const planSignature = plan ? JSON.stringify([item.task,plan,item.factory.approvalMode]) : '';
   if (planPanel.dataset.plan !== planSignature) {
-    planPanel.replaceChildren(...(plan ? [factoryPlan(item.factory,element)] : []));
+    const disclosure = plan ? factoryPlan(item.factory,element,{collapsible:true}) : null;
+    if (disclosure) {
+      disclosure.open = !foldedPlans.has(item.task);
+      disclosure.addEventListener('toggle',() => {
+        if (disclosure.open) foldedPlans.delete(item.task);
+        else foldedPlans.add(item.task);
+      });
+    }
+    planPanel.replaceChildren(...(disclosure ? [disclosure] : []));
     planPanel.dataset.plan = planSignature;
   }
-  const scroll = timeline.querySelector('.gantt')?.scrollTop ?? 0;
-  const chart = flowGantt(item,known,compact);
+  const revealPlan = plan ? () => {
+    const disclosure = planPanel.firstElementChild;
+    disclosure.open = true;
+    disclosure.firstElementChild.focus();
+  } : undefined;
+  const chartHolder = plan ? chartPanel : timeline;
+  const scroll = chartHolder.querySelector('.gantt')?.scrollTop ?? 0;
+  const chart = flowGantt(item,known,compact,revealPlan);
+  const focusedPlanLink = document.activeElement === chartPanel.querySelector('.gantt-plan-link');
+  replaceKeepingFocus(chartPanel,plan ? [chart] : [],toggle);
+  if (focusedPlanLink) chartPanel.querySelector('.gantt-plan-link')?.focus({preventScroll:true});
   const detail = showFactory
     ? [
       ...(compact ? [element('ol',undefined,'run-factory-stages')] : []),
-      chart,
+      ...(!plan ? [chart] : []),
       ...(item.factory ? [factoryCard(item,{element,request:sessionRequest,reload,showPlan:false})] : []),
     ]
     : [element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart];

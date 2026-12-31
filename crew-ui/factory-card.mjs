@@ -59,6 +59,13 @@ export function factoryConversationSessions({factory}) {
   })))
 }
 
+export function factorySystemActivity({factory}) {
+  const requests = [...(factory.previous ?? []),factory]
+  return requests.flatMap((request,index) => (request.evidence ?? []).filter(event => event.kind === 'system')
+    .map((event,order) => ({...event,key:request.id + ':system:' + event.time + ':' + order,
+      execution:requests.length > 1 ? index+1 : undefined})))
+}
+
 function factoryRequestSessions(factory) {
   const agents = {scope:'Agente de alcance',plan:'Planificador',approval:'Usuario',
     file:'Desarrollador',check:'Crew Factory',review:'Revisor'}
@@ -94,6 +101,7 @@ function factoryRequestSessions(factory) {
     ;(item.sessionIds ??= []).push(session.id)
   }
   for (const event of evidence) {
+    if (event.kind === 'system') continue
     const session = ensure(event.kind,['scope','plan','approval'].includes(event.kind) ? 1 : event.attempt ?? 1)
     session.time ??= event.time
     const technical = event.kind === 'check' || event.kind === 'file' || event.label === 'Actividad'
@@ -109,9 +117,9 @@ function factoryRequestSessions(factory) {
   })
 }
 
-export function factoryPlan(factory, element) {
-  const plan = element('section',undefined,'factory-plan')
-  plan.append(element('h4','Plan de implementación'))
+export function factoryPlan(factory, element, {collapsible = false} = {}) {
+  const plan = element(collapsible ? 'details' : 'section',undefined,'factory-plan')
+  plan.append(element(collapsible ? 'summary' : 'h4','Plan de implementación'))
   if (factory.approvalMode === 'automatic') plan.append(element('small','Aprobación automática','muted'))
   plan.append(messageBody(factory.plan))
   return plan
