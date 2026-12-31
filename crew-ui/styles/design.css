@@ -69,6 +69,9 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 #design-plan-note, #new-task-message, .design-dialog .design-note { color:var(--fy-down); white-space:pre-wrap; }
 #design-plan-body > * + *, .design-plan-block > * + *, .design-rendered > * + * { margin-top:12px; }
 #design-plan-export { margin-right:auto; }
+#stage-plan { flex:none; }
+#stage-plan p { margin:0; color:var(--fy-mute); font-size:13px; }
+#stage-plan-status:empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 /* A diagram is light in every skin, on a sheet of its own. */
 .plan-diagram { margin:0; }
 .plan-diagram > * + * { margin-top:8px; }

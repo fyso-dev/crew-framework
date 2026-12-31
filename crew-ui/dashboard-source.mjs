@@ -47,6 +47,7 @@ export const dashboardSource = read('./index.html')
     './scripts/design.js',
     './scripts/plan.js',
     './scripts/new-task.js',
+    './scripts/stage-plan.js',
     './scripts/start.js',
   ].map(read).join(''))
   // Its own script tag, after the main one has started.
