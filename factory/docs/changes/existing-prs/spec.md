@@ -81,6 +81,9 @@ Además, la publicación exige por sí misma que la ejecución haya lanzado un w
 
 - El candidato puede no tener cambios respecto de `head`: es el PR tal cual.
 - La revisión evalúa todo el PR, de `mergeBase` al worktree, con esos límites en su prompt. Puede señalar cualquier archivo cambiado por el PR.
+- Para que las rondas converjan, solo el primer veredicto de cada etapa `review` es una revisión completa: el prompt avisa que las siguientes solo verifican correcciones y pide reportar ahora todo lo que bloquea, lo más dañino primero. Vale también si antes hubo una corrección por un control que falló.
+- Las revisiones siguientes reciben los hallazgos de todas las rondas de la ejecución (hasta 32, los más recientes), como datos y no como instrucciones, y el comando para ver la corrección (`git diff <head>`). Solo piden cambios por un hallazgo sin resolver, por una regresión o defecto que introdujo la corrección, o por un defecto del PR que dé un resultado incorrecto, pierda datos, sea un problema de seguridad o falle sin manejo en el uso normal. No reabren faltantes de pruebas del PR que nadie había señalado.
+- Los hallazgos se guardan en el estado junto con cada veredicto, así que sobreviven a `resume`, también después de un arreglo a mano. Sin PR, los prompts no cambian.
 - Si todos los hallazgos están fuera de `task.files`, la ejecución se pausa con `pr-out-of-scope` en lugar de lanzar un worker.
 
 ### Resultado
