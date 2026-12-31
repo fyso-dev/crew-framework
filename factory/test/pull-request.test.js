@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { validatePullRequestPolicy } from '../src/pull-request.js'
 import { branch, cli, pullRequestFixture } from '../test-support/pull-request.js'
+import { pullRequestPolicy } from '../test-support/flow.js'
 
 const refs = f => f.git('for-each-ref', '--format=%(refname) %(objectname)')
 
@@ -337,26 +339,31 @@ const moments = {
     if (args?.includes('ls-remote') && fs.existsSync(dir + '/pushes') && state.includes('"publishing"')) die()`,
 }
 
+// Approves the fix in a process that kills itself at the given moment.
+function killedApproval(f, condition) {
+  const preload = join(f.temp, 'kill.cjs')
+  writeFileSync(preload, `
+    const fs = require('node:fs')
+    const child = require('node:child_process')
+    const dir = ${JSON.stringify(f.temp)}
+    const run = child.execFileSync
+    const die = () => process.kill(process.pid, 'SIGKILL')
+    child.execFileSync = function (command, args) {
+      ${condition}
+      return run.apply(this, arguments)
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  const killed = spawnSync(process.execPath, ['--require', preload, cli, 'approve', 'pr'], { cwd: f.root, env: f.env, encoding: 'utf8' })
+  assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr)
+}
+
 test('an interrupted publication is resumed from the remote without losing or repeating the commit', async t => {
   for (const [name, condition] of Object.entries(moments)) {
     await t.test(name, t => {
       const f = fixable(t)
       const head = f.head()
-      const preload = join(f.temp, 'kill.cjs')
-      writeFileSync(preload, `
-        const fs = require('node:fs')
-        const child = require('node:child_process')
-        const dir = ${JSON.stringify(f.temp)}
-        const run = child.execFileSync
-        const die = () => process.kill(process.pid, 'SIGKILL')
-        child.execFileSync = function (command, args) {
-          ${condition}
-          return run.apply(this, arguments)
-        }
-        require('node:module').syncBuiltinESMExports()
-      `)
-      const killed = spawnSync(process.execPath, ['--require', preload, cli, 'approve', 'pr'], { cwd: f.root, env: f.env, encoding: 'utf8' })
-      assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr)
+      killedApproval(f, condition)
       const { sha } = f.state().pullRequestDelivery
       assert.equal(f.head(), name === 'before the send' ? head : sha)
       const resumed = f.crew('publish', 'pr')
@@ -365,6 +372,115 @@ test('an interrupted publication is resumed from the remote without losing or re
       assert.deepEqual(parents(f, sha), [head])
       assert.equal(f.pushes(), 1)
       assert.equal(f.row().pullRequest.pushed, true)
+    })
+  }
+})
+
+// The pull request brings its own hooks, as a repository that proves in CI they ran does.
+function hooked(t, hooks) {
+  const f = pullRequestFixture(t, { app: 'broken', policy: policy => { policy.pullRequest.commitHooks = true } })
+  const author = join(f.temp, 'author')
+  if (Object.keys(hooks).length) {
+    mkdirSync(join(author, '.githooks'))
+    for (const [name, script] of Object.entries(hooks)) {
+      writeFileSync(join(author, '.githooks', name), '#!/bin/sh\n' + script, { mode: 0o755 })
+    }
+    f.authorGit('add', '-A')
+    f.authorGit('commit', '-qm', 'Add the hooks')
+    f.authorGit('push', '-q', 'origin', 'HEAD')
+  }
+  f.git('config', 'core.hooksPath', '.githooks')
+  f.script({ work: { arreglo: ['fixed'] } })
+  assert.equal(f.request().status, 0)
+  return f
+}
+
+// The proof binds the tree, and the stamp differs on every run. Like a formatter
+// with nothing to change, it also rewrites a file with the same content.
+const stamping = {
+  'pre-commit': 'echo run >> "$FLOW_TEST/hook-runs"\ncp app.txt copy && mv copy app.txt\n' +
+    'git write-tree > "$(git rev-parse --git-dir)/proof"\n',
+  'commit-msg': '[ "$(cat "$(git rev-parse --git-dir)/proof")" = "$(git write-tree)" ] || exit 1\n' +
+    'printf \'\\nHooks-Verified: %s %s\\n\' "$(git write-tree)" "$$" >> "$1"\n',
+}
+
+const hookRuns = f => readFileSync(join(f.temp, 'hook-runs'), 'utf8')
+
+test('with commitHooks the correction is committed by the repository hooks with the reviewed tree and parent', t => {
+  assert.throws(() => validatePullRequestPolicy({ ...pullRequestPolicy(), commitHooks: 'true' }), /booleano/)
+  assert.throws(() => validatePullRequestPolicy({ ...pullRequestPolicy(), push: false, commitHooks: true }), /push: true/)
+  const f = hooked(t, stamping)
+  const head = f.head()
+  const own = () => [f.git('rev-parse', 'HEAD'), f.git('symbolic-ref', 'HEAD'), f.git('status', '--porcelain'),
+    f.git('for-each-ref', 'refs/heads/main'), readFileSync(join(f.root, '.git/config'), 'utf8')]
+  const before = own()
+  const result = approve(f)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const sha = f.head()
+  const { workspace, outcome } = f.state()
+  assert.deepEqual(parents(f, sha), [head])
+  assert.equal(f.remoteGit('rev-parse', sha + '^{tree}'), outcome.candidate.tree)
+  assert.equal(f.remoteGit('log', '-1', '--format=%s', sha), 'Feature ETP-7: Address review findings')
+  assert.match(f.remoteGit('log', '-1', '--format=%(trailers)', sha),
+    new RegExp('^Hooks-Verified: ' + outcome.candidate.tree + ' \\d+$'))
+  assert.equal(f.row().pullRequest.validated, sha)
+  assert.equal(f.pushes(), 1)
+  // Neither the checkout of the person nor the worktree of the run moved.
+  assert.deepEqual(own(), before)
+  assert.equal(f.git('-C', workspace.cwd, 'symbolic-ref', 'HEAD'), 'refs/heads/crew/pr')
+  assert.equal(f.git('-C', workspace.cwd, 'rev-parse', 'HEAD'), head)
+  assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+})
+
+const spoiled = [
+  ['a hook fails', { 'pre-commit': 'echo "lint failed, token=abc123def456"\nexit 1\n' },
+    /hooks[^]*lint failed, token=\[oculto\]/],
+  ['a hook stages other content', { 'pre-commit': 'echo formatted > app.txt\ngit add app.txt\n' },
+    /cambió el contenido del commit/],
+  ['a hook writes in the worktree', { 'pre-commit': 'echo formatted > app.txt\necho formatter ran\n' },
+    /modificó archivos del worktree[^]*formatter ran/],
+  ['a hook changes the title', { 'commit-msg': 'echo "Another title" > "$1"\n' }, /título/],
+  ['there is no hook to run', {}, /no hay hooks/],
+]
+
+test('with commitHooks nothing is published when the hooks fail, change the commit or do not exist', async t => {
+  for (const [name, hooks, reason] of spoiled) {
+    await t.test(name, t => {
+      const f = hooked(t, hooks)
+      const head = f.head()
+      approve(f)
+      const row = f.row()
+      assert.equal(row.status, 'blocked')
+      assert.match(row.reason, reason)
+      assert.doesNotMatch(row.reason, /abc123def456/)
+      assert.equal(f.head(), head)
+      assert.equal(f.pushes(), 0)
+      assert.equal(f.state().pullRequestDelivery, undefined)
+      assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+    })
+  }
+})
+
+const reservation = f => readdirSync(join(f.root, '.git')).find(name => /^crew-delivery-.*\.json$/.test(name))
+
+test('with commitHooks an interrupted publication sends the recorded commit, without running the hooks again', async t => {
+  const recorded = {
+    'once the commit is recorded': `if (args?.includes('cat-file') &&
+      fs.readdirSync(dir + '/repo/.git').some(name => /^crew-delivery-.*[.]json$/.test(name))) die()`,
+    'before the send': moments['before the send'],
+  }
+  for (const [name, condition] of Object.entries(recorded)) {
+    await t.test(name, t => {
+      const f = hooked(t, stamping)
+      const head = f.head()
+      killedApproval(f, condition)
+      assert.equal(f.head(), head)
+      const { sha } = JSON.parse(readFileSync(join(f.root, '.git', reservation(f)), 'utf8'))
+      const resumed = f.crew('publish', 'pr')
+      assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+      assert.equal(f.head(), sha)
+      assert.equal(hookRuns(f), 'run\n')
+      assert.equal(f.pushes(), 1)
     })
   }
 })

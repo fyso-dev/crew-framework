@@ -42,6 +42,7 @@ Intención: [intent.md](intent.md). Se apoya en [flujos dinámicos](../dynamic-f
 | `commitTitle` | Obligatorio con `push: true`. Una línea de hasta 256 caracteres. `{ticket}` se reemplaza por la primera clave `ABC-123` de la rama o del título; si no hay, se rechaza al iniciar. |
 | `criteria` | Obligatorio. Criterios de aceptación, de 1 a 12. |
 | `protectedBranches` | Opcional. Ramas en las que Crew no publica: nombres exactos o terminados en `/*`, por ejemplo `["develop","epic/*"]`. |
+| `commitHooks` | Opcional, `false` por defecto. Booleano; `true` requiere `push: true`. Ver [hooks del commit](#hooks-del-commit). |
 
 ### Inicio
 
@@ -101,6 +102,17 @@ La publicación se registra antes y después del envío. Una interrupción se re
 
 `crew requests <id>` agrega `pullRequest.validated` (SHA que quedó validado) y `pullRequest.pushed` (`true` o `false`).
 
+### Hooks del commit
+
+Algunos repositorios exigen en CI una prueba de que sus hooks corrieron en cada commit, por ejemplo un trailer calculado a partir del árbol. Con `commitHooks: true` la corrección se crea con un `git commit` real. Crew nunca escribe esa prueba.
+
+- Corren los hooks que Git tiene configurados, después de los controles, en el worktree de la ejecución, con el entorno y la supervisión de procesos de los controles y un límite de 10 minutos. Son código del PR cuando `core.hooksPath` es relativo. No reciben credenciales adicionales.
+- `HEAD` y el índice del commit viven en un worktree temporal separado. No se mueven ramas ni cambian el checkout, los índices ni la configuración.
+- El commit tiene como único padre el `head` validado, exactamente el árbol revisado y el título configurado, seguido como mucho de una línea en blanco y el texto que agregue un hook.
+- No se publica nada, y la publicación queda bloqueada con el final de la salida (con las credenciales ocultas), si un hook falla o se pasa de tiempo, cambia el árbol, el padre o el título, escribe en el worktree, o no hay un `pre-commit` ni un `commit-msg` ejecutables.
+- El commit se registra al crearse. Un reintento envía el registrado y no vuelve a correr hooks, porque un hook puede escribir datos distintos cada vez.
+- El envío y el hook `pre-push` no cambian.
+
 ### Integración con Crew (`crew-ui/`)
 
 - `.crew/factory.json` acepta `repositories.<nombre>.pullRequest.task`, con la política anterior. `task` sigue igual para el desarrollo.
@@ -120,6 +132,7 @@ La publicación se registra antes y después del envío. Una interrupción se re
 - Un worker no puede editar un archivo del PR que la política no permite.
 - El texto del PR no altera política, flujo ni alcance.
 - `push: false` nunca publica.
+- Con `commitHooks: true`, el commit publicado lleva lo que agregan los hooks, con el mismo árbol y padre; un hook que falla o modifica no publica nada.
 - Interrumpir antes, durante y después del envío y retomar no duplica ni pierde el commit.
 - Tareas y flujos sin `pullRequest` se comportan igual, y las pruebas existentes no cambian lo que esperan.
 - Las pruebas usan remotos locales y `gh` simulado.

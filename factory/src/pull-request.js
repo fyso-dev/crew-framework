@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import {
-  assertUnchanged, buildCommit, captureDeliveryCandidate, hasOperatorApproval, recheckDelivery,
+  assertUnchanged, buildCommit, captureDeliveryCandidate, hasOperatorApproval, hasReservation, recheckDelivery,
   requireOriginalMode, reserveCommit, verifyCommit,
 } from './delivery.js'
 import { events } from './events.js'
 import { api, git, networkEnv, PushHookError, pushCandidate, pushOrigin } from './github.js'
+import { commitWithHooks } from './hook-commit.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
 import { runState } from './run-state.js'
 
@@ -18,7 +19,7 @@ const fetchTimeout = 120_000
 const networkTimeout = 30_000
 const maxCriteria = 12
 const maxTitle = 256
-const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches']
+const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches', 'commitHooks']
 const longLived = ['main', 'master']
 
 function fail(message) {
@@ -32,13 +33,15 @@ export function validatePullRequestPolicy(value) {
   if (!isRecord(value)) fail('debe ser un objeto')
   const unknown = Object.keys(value).filter(key => !policyFields.includes(key))
   if (unknown.length) fail('campos desconocidos: ' + unknown.join(', '))
-  const { repository, push = false, commitTitle, criteria, protectedBranches } = value
+  const { repository, push = false, commitTitle, criteria, protectedBranches, commitHooks } = value
   if (typeof repository !== 'string' || /\s/.test(repository) ||
       !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(repository) ||
       ['/..', '/.'].some(suffix => repository.endsWith(suffix))) {
     fail('repository debe ser propietario/repo')
   }
   if (typeof push !== 'boolean') fail('push debe ser booleano')
+  if (commitHooks !== undefined && typeof commitHooks !== 'boolean') fail('commitHooks debe ser booleano')
+  if (commitHooks && !push) fail('commitHooks requiere push: true')
   if (commitTitle === undefined) {
     if (push) fail('commitTitle es obligatorio con push: true')
   } else if (!isLine(commitTitle) || commitTitle.length > maxTitle) {
@@ -56,6 +59,7 @@ export function validatePullRequestPolicy(value) {
     repository, push, ...(commitTitle !== undefined && { commitTitle }),
     criteria: criteria.map(criterion => criterion.trim()),
     ...(protectedBranches !== undefined && { protectedBranches: [...protectedBranches] }),
+    ...(commitHooks !== undefined && { commitHooks }),
   }
 }
 
@@ -315,15 +319,21 @@ export async function publishToPullRequest({ root, state, save, log, control }) 
     requireWritableBranch(root, pullRequest, source, readRepository(root, repository).default_branch)
   }
   requireSamePR()
-  const expected = captureDeliveryCandidate(root, workspace)
+  let expected = captureDeliveryCandidate(root, workspace)
   if (!isDeepStrictEqual(expected.candidate, candidate) || !isDeepStrictEqual(expected.files, outcome.files) ||
       expected.files.some(file => !task.files.includes(file))) {
     fail('el worktree difiere del candidato aprobado')
   }
   await recheckDelivery({ root, task, checks: task.checks, workspace, expected, control, log })
   const verifyCandidate = () => assertUnchanged(root, workspace, expected)
+  // A recorded commit is sent as it is: a hook may stamp something else the next time.
+  let hooked
+  if (pullRequest.commitHooks && !saved && !hasReservation(root, identity)) {
+    ({ sha: hooked, expected } = await commitWithHooks(
+      { root, workspace, expected, head: source.head, title: commitTitle, control }))
+  }
   const { sha } = saved ?? reserveCommit(root, workspace, identity, undefined, history, () => {
-    const commit = buildCommit(root, workspace, candidate, expected.files, commitTitle)
+    const commit = hooked ?? buildCommit(root, workspace, candidate, expected.files, commitTitle)
     verifyCandidate()
     return { identity, sha: commit }
   })
