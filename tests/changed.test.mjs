@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { devNull, tmpdir } from 'node:os'
+import { delimiter, dirname, join } from 'node:path'
 import test from 'node:test'
 
-function fixture(t) {
+function fixture(t, inherited = process.env) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crew-changed-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const dir of ['tests', 'factory/test', 'docs', 'bin']) mkdirSync(join(root, dir), { recursive: true })
@@ -23,15 +23,20 @@ if (process.argv.includes('test:framework')) process.exitCode = 7
 `, { mode: 0o755 })
   write('.gitignore', 'ignored\n')
   write('README.md', 'initial')
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-  git('init')
+  // A hook may export absolute Git paths that override cwd. Keep setup and
+  // the selector in this checkout, with no inherited hooks or commit signing.
+  const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !/^GIT_/i.test(name)))
+  delete env.NODE_TEST_CONTEXT
+  env.PATH = [join(root, 'bin'), dirname(process.execPath), inherited.PATH].join(delimiter)
+  env.GIT_CONFIG_NOSYSTEM = '1'
+  env.GIT_CONFIG_GLOBAL = devNull
+  const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  git('init', '--template=')
   git('config', 'user.name', 'CLI fixture')
   git('config', 'user.email', 'cli-fixture@example.com')
   git('add', '.')
   git('commit', '-m', 'initial')
   git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-  const env = { ...process.env, PATH: [join(root, 'bin'), process.env.PATH].join(delimiter) }
-  delete env.NODE_TEST_CONTEXT
   const run = (...args) => spawnSync(process.execPath, [join(root, 'tests/changed.mjs'), ...args], {
     cwd: join(root, 'factory'),
     encoding: 'utf8',
@@ -46,7 +51,12 @@ if (process.argv.includes('test:framework')) process.exitCode = 7
 }
 
 test('list combines committed, staged, unstaged and nonignored untracked paths from the merge base', t => {
-  const { git, write, list } = fixture(t)
+  const caller = mkdtempSync(join(tmpdir(), 'crew-caller-'))
+  t.after(() => rmSync(caller, { recursive: true, force: true }))
+  const { git, write, list } = fixture(t, {
+    ...process.env, GIT_DIR: join(caller, '.git'), GIT_WORK_TREE: caller, GIT_INDEX_FILE: join(caller, 'index'),
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgSign', GIT_CONFIG_VALUE_0: 'true',
+  })
   write('base-only', '')
   git('add', 'base-only')
   git('commit', '-m', 'base advanced')
@@ -73,6 +83,7 @@ test('list combines committed, staged, unstaged and nonignored untracked paths f
   assert.equal(plan.factory.full, false)
   assert.deepEqual(plan.factory.files, ['factory/test/audit-workflow.test.js', 'factory/test/with\nspaces.test.js'])
   assert.equal(plan.framework, undefined)
+  assert.deepEqual(readdirSync(caller), [])
 })
 
 test('missing or empty changes, renamed paths and unsafe types fall back to full tests', t => {
