@@ -3,9 +3,11 @@ import { closeSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import { archivedLiveLog } from '../tools/live-log.mjs'
+import { archivedLiveLog, readLiveText } from '../tools/live-log.mjs'
 import { loadProjectConfig, retentionDefaults } from '../tools/project.mjs'
+import { closedExecutions, readHeartbeats } from '../tools/run-liveness.mjs'
 import { openStateLog } from '../tools/state-root.mjs'
+import { logEvents } from '../tools/wip.mjs'
 import { liveLogHeld, openFlowRuns } from './flows.mjs'
 import { area, withMutex } from './operator.mjs'
 
@@ -70,6 +72,17 @@ const full = async (path, limit) => {
   return Boolean(info?.isFile() && info.nlink === 1 && info.size >= limit)
 }
 
+/**
+ * Whether the previous segment holds the START of a run that is still alive. Capacity finds runs by that line,
+ * and a run outside a flow or a session lock leaves no other trace.
+ */
+async function liveRunInArchive(state) {
+  const ended = closedExecutions(logEvents(await readLiveText(state) ?? ''))
+  const archived = logEvents(await readFile(archivedLiveLog(state),'utf8').catch(missing) ?? '')
+  await readHeartbeats(state,archived,ended)
+  return archived.some(event => event.live)
+}
+
 /** Keeps one previous segment of live.log and of the task lock audit. */
 export async function rotateLogs(state, {logBytes}) {
   const live = join(state,'live.log')
@@ -78,7 +91,7 @@ export async function rotateLogs(state, {logBytes}) {
     if (await full(audit,logBytes)) await rename(audit,audit + '.1')
   })
   if (await full(live,logBytes)) await withMutex(state,'retention-logs',async () => {
-    if (!await full(live,logBytes) || await liveLogHeld(state)) return
+    if (!await full(live,logBytes) || await liveLogHeld(state) || await liveRunInArchive(state)) return
     await mkdir(join(state,'history'),{recursive:true, mode:0o700})
     await rename(live,archivedLiveLog(state))
     // Appends to whatever a writer may have created in between, and makes it private.

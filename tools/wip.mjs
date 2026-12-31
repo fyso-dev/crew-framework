@@ -21,6 +21,17 @@ export function wipConfig(state) {
   return config
 }
 
+/** The rows of live.log text, in the shape run liveness is checked with. */
+export const logEvents = log => log.split('\n').flatMap(line => {
+  // Mismo formato de fila y misma evidencia de vida que usa el dashboard de Crew.
+  const row = /^(\S+)  (\S+)  (\S+)  (\S+)  (.*)$/.exec(line)
+  if (!row) return []
+  const [, time, session, identity, action, detail] = row
+  const execution = / execution=([a-f0-9-]{36})$/.exec(detail)
+  return [{ time, session, agent: identity.replace(/^requested_by=/, ''), action,
+    executionId: execution?.[1], text: execution ? detail.slice(0, execution.index) : detail }]
+})
+
 const TASK = /^(.+)-(\d+)-([a-zA-Z0-9_.-]+)$/
 export async function capacity(state, config, can, requestedAgent) {
   const {stage:MAX_STAGE, developer:MAX_DEV, stages:STAGES, fixed:FIXED} = config
@@ -37,15 +48,7 @@ export async function capacity(state, config, can, requestedAgent) {
   let log = ''
   try { log = await readLiveText(state) ?? '' }
   catch (error) { if (error.code !== 'ENOENT' || !fs.existsSync(state)) throw error }
-  // Mismo formato de fila y misma evidencia de vida que usa el dashboard de Crew.
-  const events = log.split('\n').flatMap(line => {
-    const row = /^(\S+)  (\S+)  (\S+)  (\S+)  (.*)$/.exec(line)
-    if (!row) return []
-    const [, time, session, identity, action, detail] = row
-    const execution = / execution=([a-f0-9-]{36})$/.exec(detail)
-    return [{ time, session, agent: identity.replace(/^requested_by=/, ''), action,
-      executionId: execution?.[1], text: execution ? detail.slice(0, execution.index) : detail }]
-  })
+  const events = logEvents(log)
   const ended = closedExecutions(events)
   await readHeartbeats(state, events, ended)
 

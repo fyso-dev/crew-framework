@@ -7,6 +7,8 @@ import { test } from 'node:test'
 
 import { liveLines, liveLogPosition, readLiveSince, readLiveText } from '../tools/live-log.mjs'
 import { loadProjectConfig } from '../tools/project.mjs'
+import { startHeartbeat } from '../tools/run-liveness.mjs'
+import { capacity } from '../tools/wip.mjs'
 import { writeLaunchRecord } from './operator.mjs'
 import { recentLines } from './operator-task.mjs'
 import { applyRetention, pruneOutcomes, retentionSettings, rotateLogs } from './retention.mjs'
@@ -142,6 +144,33 @@ test('the latest lines include a launch left in the previous segment', async t =
   assert.deepEqual(await liveLines(state,1024),['ETP-1 START','ETP-1 END'])
   // The oldest line is cut by the limit, so it is left out.
   assert.deepEqual(await liveLines(state,20),['ETP-1 END'])
+})
+
+test('rotation waits while a live run outside any flow started in the previous segment', async t => {
+  const {state} = await project(t)
+  const live = join(state,'live.log'), executionId = randomUUID()
+  const execution = {executionId, time:new Date().toISOString(), session:'manual', agent:'developer', action:'claude-0a1b2c3d'}
+  const line = text => `${new Date().toISOString()}  manual  requested_by=developer  claude-0a1b2c3d  ${text} execution=${executionId}\n`
+  await mkdir(join(state,'sessions'))
+  const stop = startHeartbeat(state,execution)
+  let stopped = false
+  t.after(() => { if (!stopped) stop() })
+  await writeFile(live,line('START executor=process').replace(/^\S+/,execution.time),{mode:0o600})
+  const config = {stage:4, developer:1, stages:{dev:'developer'}, fixed:[]}
+  const second = async () => (await capacity(state,config,'other-1','developer')).verdict.ok
+  await rotateLogs(state,settings)
+  for (let round = 0; round < 2; round++) {
+    await appendFile(live,'x'.repeat(80) + '\n')
+    await rotateLogs(state,settings)
+  }
+  assert.equal(await second(),false)
+  assert.match(await readFile(join(state,'history','live.log.1'),'utf8'),/START/)
+  await appendFile(live,line('END exit=0'))
+  stop()
+  stopped = true
+  await rotateLogs(state,settings)
+  assert.doesNotMatch(await readFile(join(state,'history','live.log.1'),'utf8'),/START/)
+  assert.equal(await second(),true)
 })
 
 test('rotation waits while a running stage still needs the previous segment', async t => {
