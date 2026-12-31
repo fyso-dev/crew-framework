@@ -9,6 +9,8 @@ import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
+import { enterStage, flowStage, initialFlowState, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
 import { closed } from './pr-status.js'
@@ -33,6 +35,7 @@ export async function startRun({ directory, root, task, agent, deferInspection }
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
     state.task.architecture = pinnedArchitecture(root, workspace.base)
+    if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)
     logPlan(task, log)
@@ -47,8 +50,8 @@ function knownState(store) {
 }
 
 function logOutcome(state, store, log, event) {
-  const { stage, attempt, provider, model } = state.checkpoint ?? {}
-  if (stage) event = { ...event, stage, attempt, provider, model }
+  const { stage, attempt, provider, model, stageId } = state.checkpoint ?? {}
+  if (stage) event = { ...event, stage, attempt, provider, model, ...(stageId && { stageId }) }
   if (event.type === 'paused' && event.reason === 'scope' && state.checkpoint) {
     delete state.checkpoint.scopeBaseline
     delete state.checkpoint.scopeAncestors
@@ -63,8 +66,8 @@ function logWorkflowPlan(state, log) {
   log({ type: 'workflow-plan', message: state.plan })
 }
 
-function logWorkerPreparing({ stage, attempt, provider, model }, log) {
-  log({ type: 'worker-preparing', stage, attempt, provider, model, message: 'Preparando el worker' })
+function logWorkerPreparing({ stage, attempt, provider, model, stageId }, log) {
+  log({ type: 'worker-preparing', stage, attempt, provider, model, ...(stageId && { stageId }), message: 'Preparando el worker' })
 }
 
 const MAX_ARCHITECTURE_BYTES = 16 * 1024
@@ -84,7 +87,7 @@ function pinnedArchitecture(root, base) {
 const unconfirmedWorker = 'El despacho del worker quedó sin confirmar. Revisá la ejecución antes de iniciar otra.'
 
 function reconcileWorker(state, store, log, alreadyLogged = () => false) {
-  const { stage, attempt, provider, model, reservation } = state.checkpoint ?? {}
+  const { stage, attempt, provider, model, reservation, stageId } = state.checkpoint ?? {}
   if (stage !== 'executing') return
   const dispatched = state.workerAttempts ?? 0
   if (reservation === undefined && attempt === dispatched) return // Older checkpoints charged upfront.
@@ -99,7 +102,9 @@ function reconcileWorker(state, store, log, alreadyLogged = () => false) {
   }
   // Append before clearing the reservation so recovery can repair either side
   // of an interrupted write without charging or logging the launch twice.
-  if (!logged) log({ type: 'attempt', stage, attempt, provider, model, ...(steering !== undefined && { steering }) })
+  if (!logged) {
+    log({ type: 'attempt', stage, attempt, provider, model, ...(stageId && { stageId }), ...(steering !== undefined && { steering }) })
+  }
   state.workerAttempts = attempt
   delete state.pendingCheckRepair
   delete state.checkpoint.reservation
@@ -296,6 +301,8 @@ export async function resumeRun({ directory, root, id, agent }) {
     const allowLegacyPlanning = mode === 'supervised' && recordedPlan === undefined &&
       !state.workerAttempts && (!state.checkpoint || state.checkpoint.stage === 'planning')
     if (!requireOriginalContract({ root, id, store, state, history, log, allowLegacyPlanning })) return 1
+    const flow = state.task.workflow?.flow
+    let stage = flow && flowStage(flow, state.flow)
     const unrecordedLegacyPlan = mode && recordedPlan === undefined &&
       state.checkpoint?.stage === 'planning' && !state.workerAttempts
     if (unrecordedLegacyPlan) {
@@ -309,14 +316,17 @@ export async function resumeRun({ directory, root, id, agent }) {
     if (mode === 'supervised' && !operatorApproved && state.workerAttempts) {
       throw new Error('Falta la aprobación del operador para el plan registrado')
     }
-    let evidence = mode && state.checkpoint?.stage === 'reviewing'
-      ? state.checkpoint.evidence : undefined
+    // A flow keeps its checked candidate itself: only a review stage repeats on it.
+    let evidence = flow ? (stage.type === 'review' && !state.flow.rejected ? state.flow.checked : undefined)
+      : mode && state.checkpoint?.stage === 'reviewing' ? state.checkpoint.evidence : undefined
     if (evidence || state.workspaceReady || existsSync(state.workspace.cwd)) {
       verifyWorkspace(root, state.workspace)
       const allowed = new Set(state.task.files)
       const checkpoint = state.checkpoint
       const stoppedMidAttempt = state.phase === 'interrupted' || state.outcome?.reason === 'operator'
-      if (!evidence && stoppedMidAttempt && checkpoint?.scopeBaseline &&
+      // A flow can hold a checked candidate before the review checkpoint exists.
+      const reviewing = evidence && checkpoint?.stage === 'reviewing'
+      if (!reviewing && stoppedMidAttempt && checkpoint?.scopeBaseline &&
           scopeBaselineChanged(state.workspace, allowed, checkpoint)) {
         if (checkpoint.stage !== 'executing' && !state.pendingCheckRepair?.repeated) delete state.pendingCheckRepair
         logOutcome(state, store, log, {
@@ -328,9 +338,18 @@ export async function resumeRun({ directory, root, id, agent }) {
       const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
       if (outside.length) throw new ScopeError(outside)
     }
+    // A review only judges what passed the checks. Any other content in scope goes
+    // back to them, with no worker.
+    if (flow && evidence && !sameCandidate(evidence, state.workspace)) {
+      evidence = undefined
+      stage = checksBefore(flow, stage.id)
+      enterStage(state.flow, stage.id)
+      delete state.flow.checked
+    }
     if (evidence) {
       const { workspace, workerAttempts, checkpoint } = state
-      if (!state.workspaceReady || !state.plan ||
+      const planMissing = !state.plan && (!flow || flow.stages[0].type === 'plan')
+      if (!state.workspaceReady || planMissing ||
           !Number.isInteger(workerAttempts) || workerAttempts < 1 ||
           workerAttempts !== checkpoint.attempt ||
           evidence.cwd !== workspace.cwd || evidence.branch !== workspace.branch ||
@@ -368,7 +387,23 @@ export async function resumeRun({ directory, root, id, agent }) {
         evidence = { ...evidence, files: actual.files }
       }
     }
-    if (!evidence && !pendingRecheck(state) && state.task.workflow &&
+    // After a rejection, or a pause without launches left, only a different
+    // candidate can go on, through the checks and with no worker.
+    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
+    if (stopped) {
+      verifyWorkspace(root, state.workspace)
+      const { digest, tree } = captureCandidate(state.workspace).candidate
+      const { rejected } = state.flow
+      if (digest === stopped.candidate.digest || (tree && tree === stopped.candidate.tree)) {
+        throw new Error('El candidato no cambió desde ' + (rejected ? 'el rechazo.' : 'la pausa. ' +
+          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts)) +
+          ' Corregí el worktree antes de reanudar.')
+      }
+      stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
+      enterStage(state.flow, stage.id)
+      for (const field of ['rejected', 'exhausted', 'feedback', 'candidate', 'checked']) delete state.flow[field]
+    }
+    if (!flow && !evidence && !pendingRecheck(state) && state.task.workflow &&
         state.workerAttempts >= state.task.workflow.maxAttempts) {
       throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
     }
@@ -526,13 +561,58 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
   }
   function checkpoint(stage, attempt, { provider, model }, context = {}) {
     state.checkpoint = { stage, attempt, provider, model, ...context }
-    const { evidence } = context
+    const { evidence, stageId } = context
     store.save(state)
     if (stage === 'executing') {
       logWorkerPreparing(state.checkpoint, log)
     } else {
-      log({ type: stage, stage, attempt, provider, model, ...(evidence && { candidate: evidence.candidate }) })
+      log({ type: stage, stage, attempt, provider, model, ...(stageId && { stageId }), ...(evidence && { candidate: evidence.candidate }) })
     }
+  }
+  // Reserves the next worker launch and records it before the dispatch.
+  function reserveLaunch(worker, steeringEntries, context) {
+    const attempt = (state.workerAttempts ?? 0) + 1
+    const steering = {
+      steeringHashes: steeringEntries.map(steeringHash),
+      steeringNames: steeringEntries.map(entry => entry.name),
+    }
+    const receipt = store.reserveWorker(attempt, state.attempt, steering)
+    // A flow keeps the launch guidance for checks that repeat without a worker.
+    if (state.flow) state.flow.steering = steering
+    // Persist the checkpoint and retire the pre-dispatch proof together.
+    if (remoteRepair) delete state.repair.preDispatch
+    checkpoint('executing', attempt, worker, { reservation: receipt.record.token, ...context, ...steering })
+    let logged = false
+    const reconcile = () => {
+      workerStatus = undefined
+      workerStatus = reconcileWorker(state, store, event => {
+        log(event)
+        logged = true
+      }, () => logged)
+    }
+    return {
+      receipt,
+      reconcile,
+      onDispatch() {
+        reconcile()
+        if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
+      },
+    }
+  }
+  const awaitApproval = () => {
+    const flow = workflow.flow && describeFlow(workflow.flow, workflow.maxAttempts)
+    logOutcome(state, store, log, {
+      type: 'awaiting-approval', message: 'Usá crew approve ' + task.id + ' para iniciar la implementación',
+      ...(flow && { flow }),
+    })
+    return 0
+  }
+  function watchScope() {
+    stopMonitor ??= startScopeMonitor(workspace, allowed, {
+      onChange: files => log({ type: 'scope', files }),
+      onViolation: pauseForScope,
+      onError: error => requestStop('workspace', error.message),
+    })
   }
   const allowed = new Set(task.files)
   let pollPause
@@ -572,7 +652,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     state.outcome = null
     store.save(state)
     if (!workflow) log({ type: 'attempt', attempt: state.attempt, provider: task.provider, model: task.model })
-    if (workflow && !state.plan) {
+    if (workflow && !state.plan && !workflow.flow) {
       checkpoint('planning', state.attempt, workflow.planner)
     }
     pollPause = setInterval(() => {
@@ -606,6 +686,14 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       }
       if (state.contextSummary) roleTask = { ...task, context: state.contextSummary }
     }
+    if (workflow?.flow) {
+      if (remoteRepair || block) throw new Error('Las ejecuciones con workflow.flow no admiten reparación ni bloques')
+      return await runFlow({
+        root, store, state, agent, log, control, roleTask, operatorApproved, checkInterruption, checkpoint,
+        reserveLaunch, logOutcome, awaitApproval, watchScope, requireCleanWorkspace, resolveSteering,
+        reusableWorkerSession, worktreeIdentity, checked,
+      })
+    }
     if (workflow && !state.plan) {
       checkInterruption()
       const steering = store.steeringEntries().map(entry => entry.instruction)
@@ -621,19 +709,10 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       store.save(state)
     }
     checkInterruption()
-    if (workflow?.mode === 'supervised' && !operatorApproved) {
-      logOutcome(state, store, log, {
-        type: 'awaiting-approval', message: 'Usá crew approve ' + task.id + ' para iniciar la implementación',
-      })
-      return 0
-    }
+    if (workflow?.mode === 'supervised' && !operatorApproved) return awaitApproval()
     const layout = remoteRepair ? undefined : blockLayout(task, state.plan)
     const parallel = layout?.mode === 'parallel'
-    stopMonitor = startScopeMonitor(workspace, allowed, {
-      onChange: files => log({ type: 'scope', files }),
-      onViolation: pauseForScope,
-      onError: error => requestStop('workspace', error.message),
-    })
+    watchScope()
     while (true) {
       checkInterruption()
       if (!checked) {
@@ -698,38 +777,9 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
             const steeringEntries = (block?.steering ?? store).steeringEntries()
             attemptTask.steering = steeringEntries.map(entry => entry.instruction)
             if (workflow) {
-              const attempt = (state.workerAttempts ?? 0) + 1
               if (workflow.blocks && !inBlocks) requireLaunchBudget(store.blocksDirectory, state)
-              block?.beforeLaunch(attempt)
-              const steering = {
-                steeringHashes: steeringEntries.map(steeringHash),
-                steeringNames: steeringEntries.map(entry => entry.name),
-              }
-              const receipt = store.reserveWorker(attempt, state.attempt, steering)
-              // Persist the checkpoint and retire the pre-dispatch proof together.
-              if (remoteRepair) delete state.repair.preDispatch
-              checkpoint('executing', attempt, worker, {
-                reservation: receipt.record.token,
-                scopeBaseline,
-                scopeAncestors,
-                ...steering,
-              })
-              let logged = false
-              const reconcile = () => {
-                workerStatus = undefined
-                workerStatus = reconcileWorker(state, store, event => {
-                  log(event)
-                  logged = true
-                }, () => logged)
-              }
-              return {
-                receipt,
-                reconcile,
-                onDispatch() {
-                  reconcile()
-                  if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
-                },
-              }
+              block?.beforeLaunch((state.workerAttempts ?? 0) + 1)
+              return reserveLaunch(worker, steeringEntries, { scopeBaseline, scopeAncestors })
             }
             state.checkpoint = { scopeBaseline, scopeAncestors }
             store.save(state)

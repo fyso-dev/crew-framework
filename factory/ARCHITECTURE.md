@@ -38,6 +38,12 @@ Si se interrumpió la verificación o el worker de reparación quedó pausado o 
 
 `crew monitor` solo intenta recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. Blood 0.0.26 muestra Cola actual, Costos y hasta 100 eventos en Actividad. `--defrag` muestra los bloques del diario en la terminal.
 
+## Flujos por proyecto
+
+`workflow.flow` reemplaza el recorrido fijo por una lista de etapas de cuatro tipos (`plan`, `work`, `checks`, `review`). `src/flow.js` lo valida y decide las transiciones sin ejecutar nada: rechaza cualquier flujo con un camino que termine sin controles y revisión después del último `work`. La definición resuelta es parte del contrato original. `src/flow-runner.js` la recorre con las mismas piezas del recorrido fijo: reserva del worker, límite de alcance, controles, revisión y checkpoints.
+
+El estado guarda la etapa, su número de visita y los rechazos por etapa, y cada transición se persiste antes de empezar la siguiente. El candidato de cada `work` debe seguir igual cuando empieza la etapa posterior, y `review` exige el candidato exacto que pasó los controles. La revisión nunca usa la copia guardada de esa evidencia: usa la que produjeron los controles de la ejecución en curso o la que `crew resume` validó contra el worktree y el diario. Si al retomar el contenido ya no coincide, vuelven a correr los controles sin worker. Ninguna etapa `work` se lanza sin lanzamientos suficientes hasta los próximos controles. Terminar en `review` comprueba además que la última revisión aprobó ese candidato. La entrega toma como evidencia la última ronda de controles. `crew repair` rechaza estas ejecuciones antes de cualquier efecto.
+
 ## Inbox, cola y publicación
 
 La cola valida contratos y dependencias, reserva por tarea y revisión y administra una plaza activa por repositorio. Antes de lanzar una tarea, comprueba que los commits de sus dependencias estén en la base seleccionada, incluso si se aceptaron en ramas retenidas. Si la base seleccionada no apunta a un commit válido, `queue status` puede mostrar tareas pendientes como `blocked` en una cola existente. `queue run` falla con un error de Git al resolver la base. Una tarea que espera aprobación, está pausada o falló deja avanzar a las independientes. Los checkpoints y las reservas permiten recuperar el seguimiento sin lanzar otra ejecución para la misma revisión.

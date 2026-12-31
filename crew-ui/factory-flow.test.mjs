@@ -40,7 +40,7 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
 })
 `
 
-async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']]} = {}) {
+async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']],workflow = {mode:'supervised'}} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-factory-flow-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew'), bin = join(root,'bin')
   for (const path of [join(workspace,'src'),bin,join(root,'tmp')]) await mkdir(path,{recursive:true})
@@ -63,7 +63,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy}))
   await writeFile(join(state,'flows.json'),JSON.stringify({delivery:{steps,after:[]}}))
   await writeFile(join(state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
-    checks,workflow:{mode:'supervised'}}}))
+    checks,workflow}}))
 
   const pids = []
   const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
@@ -277,4 +277,21 @@ test('the factory engine refuses what it would ignore', async t => {
     const p = await project(t,{steps:[{...dev,...extra}]})
     await assert.rejects(p.start(),/Invalid flow definition/,JSON.stringify(extra))
   }
+})
+
+test('a Factory stage runs the flow of .crew/factory.json unchanged, with the approval mode applied', async t => {
+  const flow = {name:'ordenado',stages:[{id:'plan',type:'plan'},{id:'codigo',type:'work',instruction:'Keep the list sorted.'},
+    {id:'controles',type:'checks'},{id:'revision',type:'review'}]}
+  // The file asks for auto, and the stage still waits for the person.
+  const p = await project(t,{workflow:{mode:'auto',maxAttempts:2,flow}})
+  await p.start()
+  await p.dispatch()
+  const waiting = await p.offers('approve')
+  assert.match(waiting.factory.plan,/Edit the list[^]*Flujo ordenado[^]*hasta 2 lanzamientos de worker[^]*codigo \(work\)[^]*Keep the list sorted\.[^]*revision \(review\)/)
+  await p.decide(waiting,'approve')
+  const done = await p.settle()
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n',done.reason)
+  const agents = await p.agents()
+  assert.deepEqual(agents.map(agent => agent.role),['scope','planner','worker','reviewer'])
+  assert.match(agents[2].prompt,/This is stage "codigo"[^]*Keep the list sorted\./)
 })

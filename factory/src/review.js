@@ -1,4 +1,4 @@
-import { roleInstructions, architectureContext, repositoryInstructions, taskBrief, taskContext, testStrategy } from './agent-process.js'
+import { roleInstructions, architectureContext, repositoryInstructions, stageContext, taskBrief, taskContext, testStrategy } from './agent-process.js'
 
 const maxResponse = 8192
 const maxFindings = 8
@@ -17,6 +17,7 @@ export function reviewPrompt(task, { candidate, files }) {
     'Use verdict "approved" with an empty findings array, or 1 to ' + maxFindings + ' actionable findings for changes-requested.',
     'Use a positive line number or null for a file-level finding. Keep each message within 600 characters. Omit secrets and raw tool output.',
     ...roleInstructions(task.rolePrompts?.review),
+    ...stageContext(task.stage),
     ...architectureContext(task.architecture),
     ...taskContext(task.context),
     taskBrief(task),

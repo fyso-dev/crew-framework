@@ -38,6 +38,10 @@ Una instalación, tareas independientes, un repo y un PR por issue con entrega, 
 
 Para el piloto se recomienda `crew-ready` y `supervised`. La habilitación queda a cargo del operador. Cada implementación requiere `npm test` y `npm run audit:validate`, con proveedores y `gh` simulados, sin inferencia, y actualizaciones de ayuda, README, Arquitectura y registro.
 
+## Flujos dinámicos
+
+Implementada, en revisión: [Intención](dynamic-flows/intent.md), [especificación](dynamic-flows/spec.md) y [plan](dynamic-flows/plan-propuesto.md).
+
 ## Bloques paralelos
 
 Implementada, en revisión: [Intención](parallel-blocks/intent.md) y [especificación](parallel-blocks/spec.md).
