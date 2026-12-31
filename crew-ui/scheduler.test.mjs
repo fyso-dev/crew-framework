@@ -58,12 +58,14 @@ test('retention runs at start and hourly, not per tick, and its failure never st
   t.mock.timers.enable({apis:['setInterval']})
   const errors = t.mock.method(console, 'error', () => {})
   const job = await newJob(p), calls = [], passes = []
+  // Short intervals: advancing a real hour would replay thousands of dispatch passes.
   const scheduler = startScheduler({state:p.state, workspace:p.workspace, dispatch:recorder(calls), now:later(),
-    intervalMs:1000, retentionMs:hour, retention:async state => { passes.push(state); throw Error('full disk') }})
+    intervalMs:10, retentionMs:100, retention:async state => { passes.push(state); throw Error('full disk') }})
   await scheduler.tick()
-  t.mock.timers.tick(5000)
+  t.mock.timers.tick(50)
+  await scheduler.tick()
   assert.equal(passes.length, 1)
-  t.mock.timers.tick(hour)
+  t.mock.timers.tick(50)
   await scheduler.stop()
   assert.equal(passes.length, 2)
   assert.deepEqual(calls, [job.id])
