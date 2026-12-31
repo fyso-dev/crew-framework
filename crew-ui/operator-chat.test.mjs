@@ -1438,3 +1438,98 @@ test('the buttons of a notice stay in one group that does not wrap', async () =>
   assert.match(source, /#operator-alerts \.operator-notice-actions \{ flex:none; display:flex; flex-wrap:nowrap;/)
   assert.doesNotMatch(source, /\.operator-notice > button/)
 })
+
+// "Primeros pasos": the real buttons of the page, with and without the operator script behind them.
+const guide = /const guideText = '([^']+)'/.exec(dashboardSource)[1]
+const cut = (start, end) => dashboardSource.slice(dashboardSource.indexOf(start), dashboardSource.indexOf(end, dashboardSource.indexOf(start)))
+function firstSteps(ctx, root) {
+  const markup = [cut('<dialog id="first-steps"', '<dialog id="design-plan"'), cut('<button type="button" class="pill ghost" id="first-steps-open"', '</nav>'),
+    cut('<section id="first-steps-empty"', '<section id="factory-conversation"')].join('').replace(/<svg.*?<\/svg>/g, '')
+  root.append(parse(markup, root.doc))
+  const dialog = root.querySelector('#first-steps')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  runInNewContext(cut('// first-steps:start', '// first-steps:end') + '\nthis.renderFirstSteps = renderFirstSteps', ctx)
+  return dialog
+}
+async function operatorFirstSteps(jobs = []) {
+  const page = await operatorPage({jobs})
+  const drawers = []
+  page.ctx.setDrawer = name => drawers.push(name)
+  const dialog = firstSteps(page.ctx, page.root)
+  return Object.assign(page, {drawers, dialog, choose:(id = '#first-steps-open') => page.$(id).onclick()})
+}
+const guideJob = (id, extra) => globalJob(id, {text:guide, ...extra})
+
+test('without the operator, "Primeros pasos" shows the written guide', () => {
+  const root = new Node('#root', {active:null})
+  const ctx = {document:{documentElement:{dataset:{}}, querySelector:selector => root.querySelector(selector)},
+    hasLoaded:true, selected:'', flowTemplates:{}}
+  const dialog = firstSteps(ctx, root)
+  for (const id of ['#first-steps-open', '#first-steps-start']) {
+    dialog.close()
+    assert.equal(root.querySelector(id).getAttribute('aria-haspopup'), 'dialog')
+    root.querySelector(id).onclick()
+    assert.equal(dialog.open, true)
+  }
+  assert.equal(ctx.renderFirstSteps(true, []), true)
+  assert.equal(root.querySelector('#first-steps-empty').hidden, false)
+  assert.equal(ctx.renderFirstSteps(true, ['DEMO-1']), false)
+  assert.equal(root.querySelector('#first-steps-empty').hidden, true)
+})
+
+test('with the operator, "Primeros pasos" sends the guide once on Global and reopens its thread', async () => {
+  assert.ok(guide.length < 600)
+  const page = await operatorFirstSteps()
+  assert.equal(page.$('#first-steps-open').getAttribute('aria-controls'), 'operator-chat')
+  assert.equal(page.$('#first-steps-start').textContent, 'Empezar con el operador')
+  const sending = page.choose()
+  await settle()
+  // Choosing it again while it is on its way sends nothing more.
+  page.choose('#first-steps-start')
+  await settle()
+  assert.deepEqual(page.requests.map(request => request.body), [{text:guide, scope:'global'}])
+  page.requests[0].reply()
+  await sending
+  assert.equal(page.dialog.open, undefined)
+  assert.deepEqual([...new Set(page.drawers)], ['operator'])
+  assert.equal(page.destination, 'global')
+  assert.equal(page.bar.shown, true, 'its thread is open')
+  page.back()
+  assert.equal(page.bar.shown, false)
+  await page.choose('#first-steps-start')
+  assert.equal(page.requests.length, 1)
+  assert.equal(page.bar.shown, true)
+})
+
+test('a guide already in the job list is opened, not sent again', async () => {
+  // One turn that got going is enough, whatever happened to the others.
+  const page = await operatorFirstSteps([guideJob('g1'), globalJob('g2', {parentId:'g1', status:'failed', at:2})])
+  await page.choose()
+  assert.equal(page.requests.length, 0)
+  assert.equal(page.destination, 'global')
+  assert.equal(page.bar.shown, true)
+})
+
+test('a guide whose every turn failed or was cancelled is sent again in the same thread', async () => {
+  const page = await operatorFirstSteps([guideJob('g1', {status:'failed', answer:''}), guideJob('g2', {parentId:'g1', status:'cancelled', answer:'', at:2})])
+  const sending = page.choose()
+  await settle()
+  assert.deepEqual(page.requests.map(request => request.body), [{text:guide, parentId:'g2'}])
+  page.requests[0].reply({threadId:uuid('a')})
+  await sending
+  assert.equal(page.bar.shown, true)
+})
+
+test('a guide that could not be sent says so and can be chosen again', async () => {
+  const page = await operatorFirstSteps()
+  const failed = page.choose()
+  await settle()
+  page.requests[0].fail()
+  await failed
+  assert.match(page.notices[0].textContent, /Pulsa «Primeros pasos» para reintentar\. sin conexión/)
+  page.choose()
+  await settle()
+  assert.equal(page.requests.length, 2)
+  assert.equal(page.notices.length, 0)
+})

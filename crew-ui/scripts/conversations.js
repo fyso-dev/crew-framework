@@ -304,7 +304,7 @@ function renderThreadList(threads) {
     }));
   }
   const showHistory = history.length > 0 || !evidence.hidden;
-  if (!wanted.length && !showHistory) wanted.push(element('p',!hasLoaded ? 'Buscando conversaciones…' : emptyColumn('Todavía no hay conversaciones de agentes para mostrar.'),'empty'));
+  if (!wanted.length && !showHistory && firstStepsEmpty.hidden) wanted.push(element('p',!hasLoaded ? 'Buscando conversaciones…' : emptyColumn('Todavía no hay conversaciones de agentes para mostrar.'),'empty'));
   // The node always stays in the document (it hosts #log-evidence, which renderNarrative looks up); it is just hidden when empty.
   historyView.node.hidden = !showHistory;
   wanted.push(historyView.node);

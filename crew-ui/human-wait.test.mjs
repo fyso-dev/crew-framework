@@ -806,6 +806,7 @@ test('WAIT_CI still allows exactly one resume', async t => {
   t.after(() => { process.env.PATH = path })
   const request = {repo:'example/repo',pr:42,sha:'a'.repeat(40),check:'Tests',minutes:1}
   await writeFile(join(p.workspace,'gh'),`#!${process.execPath}
+if (process.argv[2] === 'api') { console.log('{"total_count":0,"check_runs":[]}'); process.exit(0) }
 console.log(${JSON.stringify(JSON.stringify({state:'OPEN',headRefOid:request.sha,
     statusCheckRollup:[{name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}]}))})
 `,{mode:0o700})

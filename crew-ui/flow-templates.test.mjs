@@ -497,7 +497,7 @@ test('a copy of Crew without templates/ still loads; only what extends a standar
   const root = fileURLToPath(new URL('..', import.meta.url))
   const copy = await realpath(await mkdtemp(join(tmpdir(),'crew-copy-')))
   t.after(() => rm(copy,{recursive:true, force:true}))
-  for (const entry of ['crew.mjs','VERSION','package.json','core','tools','crew-ui'])
+  for (const entry of ['crew.mjs','VERSION','package.json','core','tools','crew-ui','factory/package.json','factory/src','factory/bin'])
     await cp(join(root,entry),join(copy,entry),{recursive:true, filter:source => !source.endsWith('.test.mjs')})
   const load = file => import(pathToFileURL(join(copy,'crew-ui',file)).href)
   const api = await load('flows.mjs')

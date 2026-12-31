@@ -542,7 +542,7 @@ if (document.documentElement.dataset.operator) {
     const head = element('div',undefined,'operator-job-head');
     const time = Number.isFinite(job.at) ? new Date(job.at).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}) : '';
     head.append(element('strong',chatJobLabels[job.status] ?? job.status),element('small',time));
-    const input = operatorMessage(job.text,!job.delegated && !job.scheduled,chatRequestAuthor(job));
+    const input = operatorMessage(job.text,!job.delegated && !job.scheduled && !job.autopilot,chatRequestAuthor(job));
     const label = element('div',chatThreadLabel(job),'operator-thread-label');
     label.title = threadKey(job);
     content.replaceChildren();
@@ -852,7 +852,8 @@ if (document.documentElement.dataset.operator) {
   }
   // Exactly one outstanding read. A write invalidates the in-flight response,
   // not the cursor: the next read still covers changes from other tabs.
-  let cursor = '', reading, readTimer, readFailures = 0;
+  let cursor = '', reading, readTimer, readFailures = 0, markRead;
+  const firstRead = new Promise(resolve => { markRead = resolve; });
   function pauseUpdates() {
     clearTimeout(readTimer);
     reading?.abort();
@@ -886,9 +887,11 @@ if (document.documentElement.dataset.operator) {
         const followTask = !editing && local && local.scrollHeight - local.scrollTop - local.clientHeight < 45;
         if (update.reset) jobs.clear();
         for (const id of update.removed ?? []) jobs.delete(id);
-        // The closing line an accepted action asks its agent for is read by Crew, not by a person.
-        for (const job of update.jobs ?? []) jobs.set(job.id,job.appliesAction && job.answer ?
-          {...job,answer:job.answer.replace(/(?:^|\n)[ \t]*CREW_ACTION: (?:DONE|FAILED|NEEDS_PERSON)\s*$/,'').trimEnd()} : job);
+        // The closing line a job asked its agent for is read by Crew, not by a person.
+        for (const job of update.jobs ?? []) jobs.set(job.id,(job.appliesAction || job.autopilot) && job.answer ?
+          {...job,answer:job.answer.replace(/(?:^|\n)[ \t]*CREW_ACTION: (?:DONE|FAILED|NEEDS_PERSON)\s*$/,'')
+            // The autopilot reads this line too.
+            .replace(job.autopilot ? /(?:^|\n)[ \t*]*PASO\**:[^\n]*\s*$/ : /$^/,'').trimEnd()} : job);
         if (update.reset || update.thread) {
           const server = update.thread ?? {};
           paintHistory(server);
@@ -903,6 +906,7 @@ if (document.documentElement.dataset.operator) {
           paintDetails();
         }
         loaded = true;
+        markRead();
         cursor = update.cursor;
       }
       error.hidden = true;
@@ -991,6 +995,31 @@ if (document.documentElement.dataset.operator) {
       note('Envío sin confirmar (' + destinationName(key) + '). Revisa el hilo antes de reenviar. ' + failure.message,restore);
     }
   }
+  // "Primeros pasos" asks the operator for a setup guide, once. Keep the message under 600 characters: that much of it
+  // reaches the later turns of the thread.
+  const guideText = 'Guíame para configurar Crew en este proyecto, un paso por vez. Primero revisa, sin modificar nada: objetivo (.crew/goal.md), departamento y roles de Crew, flujos, repositorio Git, comandos permitidos a los agentes y aprobaciones en el navegador. Resume en palabras simples qué está listo y qué falta, y propón el siguiente paso con una sola pregunta. Sin mi sí explícito para ese paso, no cambies archivos ni ajustes, no ejecutes flujos, no instales nada ni habilites permisos. Nunca me pidas secretos en el chat. Si no puedes hacer algo, dime dónde se hace en el panel de Fyso o en la terminal.';
+  let guiding = false, guideNotice;
+  globalThis.crewStartGuide = async () => {
+    if (typeof setDrawer === 'function') setDrawer('operator');
+    setDestination('global');
+    if (guiding) return;
+    guiding = true;
+    if (guideNotice) dismiss(guideNotice);
+    try {
+      await firstRead;   // after a reload, only the job list says whether the guide is already there
+      const all = ordinaryJobs();
+      const sent = all.findLast(job => job.scope === 'global' && !job.delegated && !job.scheduled && job.text === guideText);
+      const turns = sent ? all.filter(job => threadKey(job) === threadKey(sent)) : [];
+      // With every turn failed or cancelled, the guide never got going: send it again, in the same thread.
+      if (turns.some(job => !['failed','cancelled'].includes(job.status))) return openThreadView(threadKey(sent));
+      const {draft} = activePanel(), typed = draft.value, from = openThread;
+      const job = await writeJob(chatJobRequest(guideText,'global',turns.at(-1)?.id));
+      // Opening the thread keeps each draft with its own. Not if the person has moved on meanwhile.
+      if (target === 'global' && openThread === from && draft.value === typed) openThreadView(job.threadId || job.id);
+    } catch (failure) {
+      guideNotice = note('Envío sin confirmar (Operador global). Pulsa «Primeros pasos» para reintentar. ' + failure.message);
+    } finally { guiding = false; }
+  };
   let painted = null;
   const paint = () => {
     const ticket = ticketNow();
