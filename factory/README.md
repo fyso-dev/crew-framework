@@ -1,5 +1,11 @@
 # Crew Factory
 
+El código, las pruebas y las herramientas de Factory se mantienen en `factory/`
+del repositorio [Crew Framework](https://github.com/fyso-dev/crew-framework).
+El [repositorio separado de Factory](https://github.com/fyso-dev/crew-factory)
+conserva el historial anterior. Corré los comandos npm de este documento desde
+`factory/` o usá `npm --prefix factory run <comando>` desde la raíz.
+
 Crew ejecuta una tarea local de desarrollo con Codex o Claude Code en una rama y un worktree separados. Muestra la actividad, comprueba el alcance de los cambios y ejecuta los controles del proyecto. La entrega queda disponible para revisión humana.
 
 La [visión del proyecto](VISION.md) describe la dirección de Crew Factory.
@@ -55,7 +61,10 @@ cuando falta `AGENTS.md`.
 Por defecto Codex trabaja en modo efímero. Configurá `persistCodexSessions: true`
 en el contrato o en la política `task` para conservar sus conversaciones locales.
 Factory registra el identificador y el directorio de cada sesión para que el
-visor pueda asociarla con su tarea. Claude conserva su modo efímero.
+visor pueda asociarla con su tarea. Si un control o la revisión pide una
+corrección, Crew puede continuar la conversación de implementación de Codex
+cuando coinciden el intento, el modelo, el worktree y el candidato. Si
+falta esa evidencia, abre una sesión nueva. Claude conserva su modo efímero.
 
 ## Planificación y revisión
 
@@ -78,11 +87,11 @@ Crew pide elegir los tests por riesgo. El plan indica qué comportamientos proba
 
 Después de que pasan todos los controles, Crew abre una sesión nueva de Sol en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
 
-Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew abre una nueva sesión con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
+Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew inicia otro turno con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
 
 Un fallo con el mismo digest del candidato, número de control y código de salida que uno anterior pausa la ejecución con `check-repeated`. Corregí el candidato dentro del alcance antes de usar `crew resume`. Para reanudar tiene que quedar al menos un intento del worker. Si Crew detecta que cambió el digest del candidato, `resume` descarta el diagnóstico pendiente del fallo repetido antes de iniciar la sesión. Si el fallo es nuevo y ya se agotaron los intentos, Crew pausa con `check-exhausted` y conserva el worktree para inspección.
 
-Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en una nueva sesión, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
+Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en otro turno, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
 
 En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
 
@@ -208,7 +217,7 @@ del PR, restaura la política desde la base y pasa el SHA de esa base como
 `--diff-base` para calcular el ancestro común. Si cambia la rama base, usa
 la base y el head del nuevo evento. Corre en `pull_request` con permisos de
 solo lectura y sin secretos de modelos. Es informativo. Revisá a mano los
-cambios en `.github/workflows/llmlint.yml` y mantené este job fuera de los
+cambios en `.github/workflows/factory-llmlint.yml` y mantené este job fuera de los
 controles obligatorios de protección de ramas. El juez local usa la suscripción autorizada de Codex, el código y
 la política de su checkout confiable y publica sus propios estados.
 
@@ -256,7 +265,7 @@ trabajo temporal. El snapshot conserva los objetos Git y el índice del
 head, pero materializa solo archivos seleccionados de código, tests,
 tareas, scripts, evaluaciones y documentación, además de `package.json`
 y la política confiable. También materializa los archivos regulares
-`.github/workflows/llmlint.yml` y `.github/workflows/tests.yml` como datos
+`.github/workflows/factory-llmlint.yml` y `.github/workflows/tests.yml` como datos
 inertes. Excluye configuraciones del PR como `scripts/.npmrc`.
 El diff de Git puede mostrar como borrado un archivo que el snapshot omitió
 aunque siga en el head. Llmlint excluye los borrados de los planes. Los globs
@@ -277,7 +286,7 @@ omitidas y admite un plan vacío con cero filas. Si faltan reglas o sobran filas
 el veredicto queda como error reintentable.
 
 El supervisor guarda atómicamente el veredicto válido en el directorio
-privado del usuario (`~/.crew-audit-prs-fyso-dev-crew-factory`) por número
+privado del usuario (`~/.crew-audit-prs-fyso-dev-crew-framework`) por número
 de PR, SHA de base y SHA de head antes de comunicárselo al proceso principal.
 El veredicto guarda la clasificación, los totales, los IDs incumplidos y
 las ubicaciones saneadas. El informe original y los mensajes del juez se
@@ -644,7 +653,7 @@ por repo. Consultá el [registro de etapas multirepo](docs/changes/README.md#mul
 
 ## De una issue de GitHub a un PR
 
-Para recorrer GitHub → inbox → cola → PR en `fyso-dev/crew-factory`, usá un
+Para recorrer GitHub → inbox → cola → PR en `fyso-dev/crew-framework`, usá un
 solo checkout confiable de `main` con la CLI integrada y el árbol limpio.
 Verificá el destino de push, sincronizá la base y compará los tres SHA
 con los pasos de abajo. Solo después de confirmar que coinciden, ejecutá
@@ -661,8 +670,8 @@ Si querés probar una CLI candidata, usá dos checkouts. En cada terminal,
 ajustá estas rutas para invocar esa versión desde el repositorio destino:
 
 ```sh
-crew() { node "/ruta/crew-factory-candidato/bin/crew.js" "$@"; }
-cd "/ruta/crew-factory-destino"
+crew() { node "/ruta/crew-framework-candidato/factory/bin/crew.js" "$@"; }
+cd "/ruta/crew-framework-destino"
 ```
 
 El destino debe tener el árbol limpio, `gh` autenticado en `github.com` y
@@ -677,8 +686,8 @@ confiable de antemano.
 Desde el destino, ejecutá `git remote get-url --push --all origin` y comprobá
 que devuelva una sola URL y que apunte al repositorio configurado en
 `delivery.repository`. En este ejemplo, la URL puede ser
-`https://github.com/fyso-dev/crew-factory.git` o
-`git@github.com:fyso-dev/crew-factory.git`.
+`https://github.com/fyso-dev/crew-framework.git` o
+`git@github.com:fyso-dev/crew-framework.git`.
 
 Después de verificar que haya una sola URL de push autorizada, actualizá
 la base y compará los tres SHA antes de iniciar inbox y reservar trabajo.
@@ -704,19 +713,19 @@ proyecto autorizado.
 {
   "source": {
     "type": "github",
-    "repository": "fyso-dev/crew-factory",
+    "repository": "fyso-dev/crew-framework",
     "label": "crew-ready"
   },
   "task": {
-    "files": ["README.md"],
-    "checks": [["npm", "test"]],
+    "files": ["factory/README.md"],
+    "checks": [["npm", "run", "test:factory"]],
     "workflow": {
       "mode": "supervised",
       "worker": { "provider": "codex", "model": "gpt-6-luna" },
       "maxAttempts": 3
     },
     "delivery": {
-      "repository": "fyso-dev/crew-factory",
+      "repository": "fyso-dev/crew-framework",
       "base": "main",
       "title": "Documentar el uso de Crew",
       "requiredChecks": ["Factory tests", "llmlint rules", "Crew llmlint #{pr} · {baseSha}"]
@@ -1095,7 +1104,7 @@ ancho de la terminal. Incluye las ejecuciones abiertas con actividad en las
 últimas 24 horas y las terminadas en la última hora. Se actualiza cada segundo
 y se cierra con Ctrl+C. Si la salida no es una terminal, imprime un solo cuadro.
 
-También podés usar `node /ruta/a/crew-factory/bin/crew.js monitor` desde ese
+También podés usar `node /ruta/a/crew-framework/factory/bin/crew.js monitor` desde ese
 repositorio. Si Blood está fuera del `PATH`, indicá la ruta al ejecutable
 con `CREW_BLOOD`.
 

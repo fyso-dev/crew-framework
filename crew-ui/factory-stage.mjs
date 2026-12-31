@@ -1,5 +1,5 @@
 // The process of a flow stage with engine "factory". launch.mjs starts it through `crew run` in place of a Claude session,
-// so the queue, Dagu, the receipts and the history stay the same. It asks the vendored Crew Factory core (../factory) for
+// so the queue, Dagu, the receipts and the history stay the same. It asks the Crew Factory core (../factory) for
 // the change, waits for the person's decision from the page and leaves the reviewed change uncommitted in its directory.
 import {execFileSync, spawn} from 'node:child_process'
 import {constants, rmSync} from 'node:fs'

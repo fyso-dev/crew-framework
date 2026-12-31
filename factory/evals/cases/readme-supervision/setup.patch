@@ -1,0 +1,28 @@
+diff --git a/README.md b/README.md
+index 2462f79..16bcd6d 100644
+--- a/README.md
++++ b/README.md
+@@ -70,23 +70,6 @@ Usá `crew usage` para ver el repositorio, `crew usage <id>` para una tarea y `c
+ 
+ Cada fila corresponde a una planificación o un intento de implementación. Los datos llegan cuando el proveedor emite el resultado del turno. Entrada incluye la caché leída y las escrituras de caché informadas por Claude. El total suma únicamente valores registrados. El guion indica datos pendientes o ausentes, por ejemplo en ejecuciones anteriores o interrumpidas. Los USD son estimaciones del CLI cuando las informa. La facturación de tu suscripción se consulta con el proveedor.
+ 
+-## Supervisar una ejecución
+-
+-`crew watch` sigue las ejecuciones del repositorio Git actual hasta Ctrl+C. `crew watch <id>` reproduce los eventos de una ejecución y espera una aprobación pendiente, pausa, interrupción, falla o entrega para revisión. El plan muestra el proveedor, el modelo y los archivos autorizados. Crew consulta Git mientras trabaja el agente y registra las rutas modificadas aunque el proveedor no emita eventos. `crew status` muestra el último progreso o estado de cada ejecución.
+-
+-```sh
+-crew diff watch-help
+-crew pause watch-help
+-crew steer watch-help "Conservá las opciones existentes y ajustá el ejemplo de uso."
+-crew resume watch-help
+-```
+-
+-`pause` solicita la detención. Esperá el evento `paused` para editar el candidato. Cuando Crew detecta rutas fuera de alcance, emite `out-of-scope`, detiene el grupo de procesos que administra y conserva el trabajo. `diff` muestra el parche y los archivos nuevos. Corregí las rutas fuera de alcance antes de `resume`. `steer` guarda instrucciones para el próximo intento sin ampliar el alcance. `resume` usa el mismo commit base, worktree, proveedor y modelo, e inicia una nueva sesión del agente desde los archivos existentes.
+-
+-Los procesos de Crew se supervisan mediante sockets Unix en macOS y Linux. El control de pausa cubre el grupo de procesos que lanza Crew. Los procesos que se separan deliberadamente de ese grupo quedan fuera de ese control. Tras una caída, `status`, `watch` y `resume` pueden registrar la interrupción. Para tareas con workflow, `status` y `watch` muestran la etapa, el modelo y el intento junto al estado de la ejecución. Crew comprueba que el grupo anterior dejó de estar activo y que el worktree sigue autorizado antes de retomar.
+-
+-Si la ejecución se interrumpe durante la revisión, `crew resume <id>` inicia una nueva sesión de revisión con el mismo candidato verificado. Crew comprueba el contenido del worktree y del índice contra el checkpoint guardado. Si cambiaron, bloquea la recuperación. Retomar la revisión reutiliza los controles aprobados y funciona incluso cuando se agotaron los intentos del worker. Cada sesión de revisión tiene su propia fila en `crew usage`. Una interrupción durante la implementación o los controles sigue el flujo de un nuevo intento, sujeto a `maxAttempts`, con todos los controles de entrega.
+-
+ ## Revisar un resultado
+ 
+ El evento `workspace` muestra la ruta temporal para inspeccionar directamente los cambios. La rama y los cambios quedan locales, con commit e integración manuales. Conservá el trabajo que quieras integrar antes de que el sistema limpie el directorio temporal.

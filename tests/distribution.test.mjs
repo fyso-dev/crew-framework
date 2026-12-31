@@ -108,11 +108,15 @@ function installedCrew(t) {
       'crew-ui/factory-stage.mjs',
       'factory/bin/crew.js',
       'factory/src/request-output.js',
-      'factory/manifest.json',
+      'factory/package.json',
+      'factory/README.md',
       'crew-ui/plan-diagrams.mjs',
       'crew-ui/vendor/mermaid/mermaid.min.js',
       'crew-ui/vendor/mermaid/THIRD-PARTY-LICENSES.txt',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
+    for (const artifact of packed) {
+      assert.doesNotMatch(artifact, /^factory\/(?:test|test-support|evals|scripts|addons|\.github)\//)
+    }
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)
     return tarball

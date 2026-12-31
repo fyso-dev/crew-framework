@@ -3,9 +3,11 @@ import { recordUsage } from './usage.js'
 import { readOnlyRole } from './workflow.js'
 import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
 
+export const validSessionId = id => typeof id === 'string' &&
+  /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
+
 function sessionEvent(event, log, cwd, role, persistent) {
-  if (persistent && event.type === 'thread.started' &&
-      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(event.thread_id ?? ''))
+  if (persistent && event.type === 'thread.started' && validSessionId(event.thread_id))
     log({ type: 'agent-session', sessionId: event.thread_id.toLowerCase(), cwd, role })
 }
 
@@ -31,11 +33,24 @@ function activity(event) {
 }
 
 export async function codex({ cwd, task, log, control, reservation }) {
-  const args = ['exec', '--json', '--sandbox', 'workspace-write', ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model, '-']
+  const { resumeWorkerSession } = task
+  if (resumeWorkerSession !== undefined && (!task.persistCodexSessions || !validSessionId(resumeWorkerSession))) {
+    throw new Error('La sesión de implementación no es válida para reanudar')
+  }
+  const args = ['exec', '--json', '--sandbox', 'workspace-write', ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model]
+  if (resumeWorkerSession) args.push('resume', resumeWorkerSession)
+  args.push('-')
+  let resumed = false
   let completed = false
   await runAgentProcess({
     command: 'codex', name: 'Codex', args, cwd, control, reservation, prompt: taskPrompt(task),
     onEvent(event) {
+      if (resumeWorkerSession && event.type === 'thread.started') {
+        if (typeof event.thread_id !== 'string' || event.thread_id.toLowerCase() !== resumeWorkerSession) {
+          throw new Error('Codex abrió una sesión distinta de la solicitada')
+        }
+        resumed = true
+      }
       sessionEvent(event, log, cwd, 'worker', task.persistCodexSessions)
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la tarea')
       if (event.type === 'turn.completed' && !completed) {
@@ -46,7 +61,7 @@ export async function codex({ cwd, task, log, control, reservation }) {
       if (message) log({ type: 'activity', message })
     },
   })
-  if (!completed) throw new Error('Codex finalizó sin confirmar la tarea')
+  if (!completed || (resumeWorkerSession && !resumed)) throw new Error('Codex finalizó sin confirmar la tarea')
 }
 
 function blockInstructions({ maxWorkers, maxLaunches, checks }) {

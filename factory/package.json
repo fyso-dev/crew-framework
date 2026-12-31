@@ -14,7 +14,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --test-concurrency=4 \"test/**/*.test.js\" \"addons/**/test/*.test.mjs\"",
     "package": "node scripts/package.mjs",
     "audit:factory": "npx --yes @llmlint/cli@0.4.31",
     "audit:pr": "npx --yes @llmlint/cli@0.4.31 --config llmlint.pr.yml --diff --diff-base origin/main",

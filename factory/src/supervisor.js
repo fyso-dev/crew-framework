@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { assignFindings, blockLayout, BlockStop, integrator, requireLaunchBudget, runBlocks } from './block-runner.js'
 import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
-import { planWithCodex, reviewWithCodex } from './codex.js'
+import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
@@ -473,6 +473,21 @@ function resolveSteering(store, hashes, names) {
   throw new Error('Faltan o cambiaron las indicaciones del operador registradas para este intento.')
 }
 
+function worktreeIdentity(cwd) {
+  const { dev, ino } = statSync(cwd, { bigint: true })
+  return dev + ':' + ino
+}
+
+function reusableWorkerSession(state, worker, workspaceIdentity, candidate) {
+  const session = state.workerSession
+  if (candidate && validSessionId(session?.id) &&
+      session.attempt === state.workerAttempts &&
+      session.provider === worker.provider && session.model === worker.model &&
+      session.workspaceIdentity === workspaceIdentity &&
+      isDeepStrictEqual(session.workspace, state.workspace) &&
+      isDeepStrictEqual(session.candidate, candidate)) return session.id
+}
+
 export async function executeAttempt({ root, store, state, agent, log, checked, remoteRepair, operatorApproved = false, block }) {
   const { workspace, task } = state
   const { workflow } = task
@@ -599,6 +614,11 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         const inBlocks = parallel && !state.coordinated
         const worker = inBlocks ? integrator : workflow?.worker
         const attemptTask = { ...task, ...(remoteRepair && { ciFeedback: remoteRepair.facts, ciAdvisories: remoteRepair.advisories }) }
+        const persistentWorker = workflow && !remoteRepair && !inBlocks &&
+          worker.provider === 'codex' && task.persistCodexSessions
+        let workspaceIdentity
+        let workerSessionId
+        let retryCandidate
         if (workflow) {
           attemptTask.plan = state.plan
           const repair = state.pendingCheckRepair
@@ -607,17 +627,33 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
             requireSameCandidate(repair.expected, snapshot(workspace, allowed, log))
             checkInterruption()
             attemptTask.checkFeedback = repair.feedback
+            if (persistentWorker) retryCandidate = repair.expected.candidate
           } else if (state.lastReview?.verdict === 'changes-requested' &&
               state.lastReview.attempt === state.workerAttempts &&
               ['reviewing', 'executing'].includes(state.checkpoint?.stage)) {
             attemptTask.reviewFeedback = state.lastReview.findings
+            if (persistentWorker && state.workerSession) {
+              const current = captureCandidate(workspace).candidate
+              if (isDeepStrictEqual(current, state.lastReview.candidate)) retryCandidate = current
+            }
           } else if (block?.feedback) attemptTask.reviewFeedback = block.feedback
+        }
+        if (persistentWorker) {
+          verifyWorkspace(root, workspace)
+          workspaceIdentity = worktreeIdentity(workspace.cwd)
+          const resume = reusableWorkerSession(state, worker, workspaceIdentity, retryCandidate)
+          if (resume) attemptTask.resumeWorkerSession = resume
+        }
+        const workerLog = event => {
+          if (event.type === 'agent-session' && event.role === 'worker' && event.cwd === workspace.cwd &&
+              validSessionId(event.sessionId)) workerSessionId = event.sessionId
+          log(event)
         }
         checked = await runAttempt({
           task: attemptTask, workspace, log, control, checkInterruption,
           agent: inBlocks ? ({ reservation }) => runBlocks({
             root, store, state, layout, agent, log, control, reservation,
-          }) : agent,
+          }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
           runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
           onExecuting(scopeBaseline, scopeAncestors) {
@@ -683,6 +719,13 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           },
         })
         checkInterruption()
+        if (persistentWorker && workerSessionId) {
+          state.workerSession = {
+            id: workerSessionId, attempt: state.workerAttempts, provider: worker.provider, model: worker.model,
+            workspace, workspaceIdentity, candidate: checked.checkFailure ? checked.expected.candidate : checked.candidate,
+          }
+          store.save(state)
+        }
         if (checked.checkFailure) {
           const { checkFailure: feedback, expected } = checked
           checked = undefined

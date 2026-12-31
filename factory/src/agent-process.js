@@ -68,10 +68,11 @@ export function taskPrompt(task) {
       ] : []),
     ] : []),
     ...(task.checkFeedback ? [
-      'Repair the existing candidate within the original file list.',
+      'Before editing, inspect the existing candidate and reproduce the failed check in this worktree, or run its smallest relevant reproduction. If reproduction needs an unavailable prerequisite or points outside the authorized files, report the blocker. Do not make speculative edits.',
       'Check ' + task.checkFeedback.checkNumber + ' in the task brief (one-based) exited with code ' +
         task.checkFeedback.exitCode + '. Crew will rerun all original checks after this repair.',
       'Check diagnostic: ' + task.checkFeedback.excerpt,
+      'Repair the cause within the original file list, then rerun the failing check or the focused reproduction and report the result.',
     ] : []),
     taskBrief(task),
   ].join('\n')

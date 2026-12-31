@@ -1,0 +1,39 @@
+diff --git a/README.md b/README.md
+index 2462f79..03ddb2f 100644
+--- a/README.md
++++ b/README.md
+@@ -62,7 +62,7 @@ Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo
+ 
+ En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
+ 
+-`maxAttempts` limita las sesiones del worker, incluidas las que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
++`maxAttempts` limita las sesiones del worker, incluidas las que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 3.
+ 
+ ## Ver el consumo
+ 
+diff --git a/src/workflow.js b/src/workflow.js
+index f8dc7f2..ea07e0a 100644
+--- a/src/workflow.js
++++ b/src/workflow.js
+@@ -25,7 +25,7 @@ function validateFields(value, name, fields) {
+ 
+ export function resolveWorkflow(workflow) {
+   validateFields(workflow, 'workflow', ['criteria', 'mode', 'worker', 'maxAttempts'])
+-  const { criteria, mode = 'supervised', worker = {}, maxAttempts = 2 } = workflow
++  const { criteria, mode = 'supervised', worker = {}, maxAttempts = 3 } = workflow
+   if (!Array.isArray(criteria) || !criteria.length ||
+       !Array.from(criteria).every(criterion => typeof criterion === 'string' && criterion.trim())) {
+     throw new Error('workflow.criteria requiere al menos un criterio de aceptación no vacío')
+diff --git a/test/workflow.test.js b/test/workflow.test.js
+index ac0c349..8b77c29 100644
+--- a/test/workflow.test.js
++++ b/test/workflow.test.js
+@@ -138,7 +138,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
+   const { cwd } = pending.workspace
+   assert.equal(pending.phase, 'awaiting-approval')
+   assert.equal(pending.plan, 'Inspect then update app.txt.')
+-  assert.equal(pending.task.workflow.maxAttempts, 2)
++  assert.equal(pending.task.workflow.maxAttempts, 3)
+   assert.deepEqual(pending.task.workflow.reviewer, { provider: 'codex', model: 'gpt-6.2-sol', sandbox: 'read-only' })
+   assert.equal(calls().length, 1)
+   assert.equal(calls()[0].cwd, cwd)

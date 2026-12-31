@@ -1,0 +1,46 @@
+diff --git a/src/candidate.js b/src/candidate.js
+index d3106e3..9201afd 100644
+--- a/src/candidate.js
++++ b/src/candidate.js
+@@ -55,7 +55,7 @@ function workingEntry(cwd, path, format, untracked) {
+   const mode = symlink ? '120000' : permissions & 0o100 ? '100755' : '100644'
+   const object = createHash(format).update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
+   const content = createHash('sha256').update(bytes).digest('hex')
+-  return { mode, object, content, permissions }
++  return { mode, object, content, permissions, stamp: [String(stat.ino), String(stat.ctimeNs)] }
+ }
+ 
+ function treeId(entries, format) {
+@@ -100,6 +100,7 @@ export function captureCandidate(workspace) {
+   const newPaths = new Set(untracked)
+   const paths = [...new Set([...original.keys(), ...staged.keys(), ...newPaths])].sort()
+   const changes = []
++  const stamps = []
+   const workingTree = new Map()
+   let hasTreeChanges = false
+   for (const path of paths) {
+@@ -113,6 +114,7 @@ export function captureCandidate(workspace) {
+     hasTreeChanges ||= worktreeChanged
+     if (indexChanged || worktreeChanged) {
+       changes.push([path, entry, working && [working.mode, working.permissions, working.content]])
++      stamps.push(working?.stamp ?? null)
+     }
+   }
+   // The base supplies the old side. Each record encodes the index and on-disk sides.
+@@ -120,12 +122,14 @@ export function captureCandidate(workspace) {
+   // The review binds both the index and the on-disk contents. Integration uses
+   // the final on-disk snapshot, including tracked deletions and untracked files.
+   const candidate = { version: 1, base, digest, tree: hasTreeChanges ? treeId(workingTree, format) : null }
+-  return { candidate, files: changes.map(([path]) => path) }
++  // Keep write detection separate from the durable, content-only identity.
++  return { candidate, files: changes.map(([path]) => path), stamps }
+ }
+ 
+ export function requireSameCandidate(expected, actual) {
+   if (expected.candidate.digest !== actual.candidate.digest ||
+-      expected.candidate.tree !== actual.candidate.tree) {
++      expected.candidate.tree !== actual.candidate.tree ||
++      (expected.stamps && JSON.stringify(expected.stamps) !== JSON.stringify(actual.stamps))) {
+     throw new Error('Candidate changed during verification')
+   }
+ }

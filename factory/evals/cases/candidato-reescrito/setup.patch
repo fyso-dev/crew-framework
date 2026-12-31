@@ -1,0 +1,90 @@
+diff --git a/src/candidate.js b/src/candidate.js
+index 9201afd..d3106e3 100644
+--- a/src/candidate.js
++++ b/src/candidate.js
+@@ -55,7 +55,7 @@ function workingEntry(cwd, path, format, untracked) {
+   const mode = symlink ? '120000' : permissions & 0o100 ? '100755' : '100644'
+   const object = createHash(format).update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
+   const content = createHash('sha256').update(bytes).digest('hex')
+-  return { mode, object, content, permissions, stamp: [String(stat.ino), String(stat.ctimeNs)] }
++  return { mode, object, content, permissions }
+ }
+ 
+ function treeId(entries, format) {
+@@ -100,7 +100,6 @@ export function captureCandidate(workspace) {
+   const newPaths = new Set(untracked)
+   const paths = [...new Set([...original.keys(), ...staged.keys(), ...newPaths])].sort()
+   const changes = []
+-  const stamps = []
+   const workingTree = new Map()
+   let hasTreeChanges = false
+   for (const path of paths) {
+@@ -114,7 +113,6 @@ export function captureCandidate(workspace) {
+     hasTreeChanges ||= worktreeChanged
+     if (indexChanged || worktreeChanged) {
+       changes.push([path, entry, working && [working.mode, working.permissions, working.content]])
+-      stamps.push(working?.stamp ?? null)
+     }
+   }
+   // The base supplies the old side. Each record encodes the index and on-disk sides.
+@@ -122,14 +120,12 @@ export function captureCandidate(workspace) {
+   // The review binds both the index and the on-disk contents. Integration uses
+   // the final on-disk snapshot, including tracked deletions and untracked files.
+   const candidate = { version: 1, base, digest, tree: hasTreeChanges ? treeId(workingTree, format) : null }
+-  // Keep write detection separate from the durable, content-only identity.
+-  return { candidate, files: changes.map(([path]) => path), stamps }
++  return { candidate, files: changes.map(([path]) => path) }
+ }
+ 
+ export function requireSameCandidate(expected, actual) {
+   if (expected.candidate.digest !== actual.candidate.digest ||
+-      expected.candidate.tree !== actual.candidate.tree ||
+-      (expected.stamps && JSON.stringify(expected.stamps) !== JSON.stringify(actual.stamps))) {
++      expected.candidate.tree !== actual.candidate.tree) {
+     throw new Error('Candidate changed during verification')
+   }
+ }
+diff --git a/test/workflow.test.js b/test/workflow.test.js
+index ac0c349..74b03c0 100644
+--- a/test/workflow.test.js
++++ b/test/workflow.test.js
+@@ -25,10 +25,6 @@ function run(prompt) {
+     const content = readFileSync('app.txt', 'utf8')
+     const findings = [{ path: 'app.txt', line: 1, message: 'Replace the draft with implemented.' }]
+     const reject = scenario === 'review-exhausted' || content === 'draft'
+-    if (scenario === 'dirty-reviewer') {
+-      writeFileSync('app.txt', 'modified during review')
+-      writeFileSync('app.txt', content)
+-    }
+     emit({ type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: 'private review progress' } })
+     emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({
+       verdict: reject ? 'changes-requested' : 'approved',
+@@ -312,20 +308,6 @@ for (const [scenario, path] of [['success', 'app.txt'], ['untracked', 'new.bin']
+   })
+ }
+ 
+-test('rejects a check that modifies a candidate file and restores its bytes', t => {
+-  const { run, state, events } = fixture(t)
+-  const result = run({ mode: 'auto' }, 'flow', [
+-    'const fs = require("node:fs")',
+-    'const original = fs.readFileSync("app.txt")',
+-    'fs.writeFileSync("app.txt", "modified")',
+-    'fs.writeFileSync("app.txt", original)',
+-  ].join('\n'))
+-  assert.equal(result.status, 1)
+-  assert.equal(state().phase, 'failed')
+-  assert.match(state().outcome.message, /Candidate changed during verification/)
+-  assert.doesNotMatch(events(), /"type":"(?:checked|review)"/)
+-})
+-
+ for (const scenario of ['review-retry', 'review-exhausted']) {
+   test('rechecks the candidate after review findings: ' + scenario, t => {
+     const { run, crew, state, events, calls } = fixture(t, scenario)
+@@ -375,7 +357,6 @@ for (const scenario of ['review-retry', 'review-exhausted']) {
+ }
+ 
+ for (const [scenario, diagnostic] of [
+-  ['dirty-reviewer', /Candidate changed during verification/],
+   ['invalid-review', /sin entregar un veredicto de revisión válido/],
+ ]) {
+   test('blocks delivery after invalid review evidence: ' + scenario, t => {
