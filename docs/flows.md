@@ -313,6 +313,8 @@ A project can cap the context of a session and the tokens of a ticket with the o
 | `ticketTokens` | Total tokens of the ticket, archived runs included: input, cache read, cache write and output |
 | `ticketMedianRatio` | Budget as a multiple of the median of delivered tickets, read from the stored `.crew/optimization/insights.json`. It applies from 5 delivered tickets with tokens |
 
+A ticket includes all its rounds: `<key>`, `<key>-r2`, `<key>-r3` count together, share what a person accepted and have one split proposal.
+
 With both ticket settings, the lower budget applies. Limits are read at each launch, so a change applies to open flows.
 
 The limits are checked between agents. A running session is never interrupted, so one long session can end well over a limit before the flow pauses. A missing or oversized transcript counts as unknown and never blocks by itself. An answer to a design is never held back.

@@ -37,18 +37,24 @@ export function ticketBudget(state, limits) {
   return budgets.length ? Math.min(...budgets) : null
 }
 
-/** The attempts of one ticket, archived runs included, with what their transcripts say. */
-function ticketAttempts(state, task, home) {
+// The autopilot names later rounds of a ticket `<key>-r2`, `<key>-r3`. They are all the same ticket.
+const ticketKey = task => task.replace(/-r\d{1,3}$/, '')
+
+/** The flows of one ticket and their attempts, every round and archived run included, oldest attempt first. */
+function ticketHistory(state, task, home) {
   const rules = loadRules()
+  const key = ticketKey(task)
   const flows = readFlowInputs(state).flatMap(file => {
     try {
       const doc = JSON.parse(file.raw.toString('utf8'))
-      return doc?.session === task && Array.isArray(doc.timeline) ? [{file: file.path, doc}] : []
+      return typeof doc?.session === 'string' && ticketKey(doc.session) === key && Array.isArray(doc.timeline)
+        ? [{file: file.path, doc}] : []
     } catch { return [] }
   })
   const {attempts} = buildAttempts(flows, {since: null, until: null}, rules)
   enrichAttempts(attempts, indexTranscripts(home), {maxBytes: rules.limits.maxTranscriptBytes})
-  return attempts
+  attempts.sort((a, b) => (Date.parse(a.runningAt) || 0) - (Date.parse(b.runningAt) || 0))
+  return {docs: flows.map(flow => flow.doc), attempts}
 }
 
 /**
@@ -60,15 +66,17 @@ export function limitBreach(state, run, limits, {home = homedir()} = {}) {
   if (!limits || run.humanResume) return null
   const budget = ticketBudget(state, limits)
   if (!limits.sessionInputTokens && !budget) return null
-  const attempts = ticketAttempts(state, run.task, home)
+  const {docs, attempts} = ticketHistory(state, run.task, home)
+  // What a person accepted in an earlier round still holds in the next one.
+  const accepted = [...docs, run].map(doc => doc.limitAccepted ?? {})
   const unknown = attempts.filter(row => row.attemptId !== run.jobId && row.runningAt && !row.tokens).length
   const previous = attempts.filter(row => row.attemptId !== run.jobId && Number.isFinite(row.peakInput)).at(-1)
-  if (limits.sessionInputTokens && previous?.peakInput > limits.sessionInputTokens && run.limitAccepted?.session !== previous.attemptId)
+  if (limits.sessionInputTokens && previous?.peakInput > limits.sessionInputTokens && !accepted.some(item => item.session === previous.attemptId))
     return {kind: 'session', used: previous.peakInput, cap: limits.sessionInputTokens, attemptId: previous.attemptId, unknown}
   if (!budget) return null
   const used = attempts.reduce((total, row) => total + (row.tokens?.total ?? 0), 0)
   // A person who continued the ticket gave it one more budget from what it had used.
-  const cap = Math.max(budget, run.limitAccepted?.ticket ?? 0)
+  const cap = Math.max(budget, ...accepted.map(item => item.ticket ?? 0))
   return used > cap ? {kind: 'ticket', used, cap, budget, unknown} : null
 }
 
@@ -81,18 +89,19 @@ export function acceptLimit(run) {
   return limit.kind + ' used=' + limit.used + ' cap=' + limit.cap
 }
 
-/** Asks the owner to split a ticket over budget. One open proposal per task. */
+/** Asks the owner to split a ticket over budget. One open proposal per ticket, whatever its round. */
 export async function proposeSplit(state, run) {
   const {listHumanActions, proposeHumanAction} = await import('./human-actions.mjs')
   const workspace = dirname(state)
-  const title = 'Dividir ' + run.task + ' en tickets más chicos'
-  const open = await listHumanActions({workspace, state, task: run.task})
+  const key = ticketKey(run.task)
+  const title = 'Dividir ' + key + ' en tickets más chicos'
+  const open = await listHumanActions({workspace, state})
   if (open.some(item => item.status === 'proposed' && item.title === title)) return
   const {used, cap} = run.limit
   await proposeHumanAction({workspace, state, createdBy: {session: 'crew-limits', role: 'crew'}, args: {
     task: run.task, title, kind: 'manual',
     why: 'El ticket usó ' + used + ' tokens y tiene permitidos ' + cap + '. El flujo quedó en pausa antes del paso siguiente.',
-    payload: {instructions: 'Revisa lo que falta de la tarea ' + run.task + ' y divídelo en tickets más chicos, cada uno con su ' +
+    payload: {instructions: 'Revisa lo que falta de la tarea ' + key + ' y divídelo en tickets más chicos, cada uno con su ' +
       'resultado verificable. No borres ni cierres el trabajo ya hecho.'},
     expectedProof: 'Los tickets nuevos, enlazados desde el original.',
     expiresAt: new Date(Date.now() + proposalDays * 86400000).toISOString(),

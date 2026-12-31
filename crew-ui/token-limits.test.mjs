@@ -120,6 +120,26 @@ test('a ticket over budget pauses again after one more budget, with one split pr
   assert.equal(limitBreach(p.state,stored,{ticketTokens:5000}).used,12000)
 })
 
+test('a later round of a ticket shares its budget, what was accepted and the split proposal', async t => {
+  const p = await project(t,{ticketTokens:5000})
+  await startFlow(p.options)
+  await p.stage(6000)
+  const actions = () => listHumanActions({workspace:p.options.workspace,state:p.state})
+  assert.equal((await actions()).length,1)
+  const next = {task:task + '-r2',steps,step:1}
+  assert.equal(limitBreach(p.state,next,{ticketTokens:5000}).used,6000)
+  await startFlow({...p.options,task:next.task})
+  await p.stage(100)
+  const second = (await flowViews(p.state)).find(run => run.task === next.task)
+  assert.deepEqual([second.status,second.reason,second.limit.used],['blocked',ticketBudgetReason,6000])
+  assert.equal(p.dispatched.length,1)
+  assert.equal((await actions()).length,1)
+  // The person continues the first round: the next one gets the same allowance.
+  const first = (await flowViews(p.state)).find(run => run.task === task)
+  await retryFlow({state:p.state,task,attemptId:first.attemptId,source:'ui'})
+  assert.equal(limitBreach(p.state,next,{ticketTokens:5000}),null)
+})
+
 test('a CI continuation over the cap pauses, and the retry opens a new conversation', async t => {
   const p = await project(t,{sessionInputTokens:5000})
   await startFlow(p.options)
