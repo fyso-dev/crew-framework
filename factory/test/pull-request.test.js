@@ -198,6 +198,25 @@ test('approved fixes advance the pull request branch by exactly one commit on it
   assert.equal(f.pushes(), 1)
   assert.equal(f.crew('publish', 'pr').status, 0)
   assert.equal(f.pushes(), 1)
+
+  const projectsPath = join(f.temp, 'projects.json')
+  writeFileSync(projectsPath, JSON.stringify({ projects: [{
+    name: 'project', root: f.root,
+    inbox: {
+      source: { type: 'github', repository: 'owner/repo', label: 'crew-ready' },
+      task: { files: ['app.txt'], checks: [['true']] },
+    },
+  }] }))
+  const snapshot = f.crew('projects', 'status', projectsPath, '--json')
+  assert.equal(snapshot.status, 0, snapshot.stdout + snapshot.stderr)
+  const projectStatus = JSON.parse(snapshot.stdout)
+  assert.deepEqual(projectStatus.errors, [])
+  assert.deepEqual(projectStatus.rows.map(({ project, status, stage }) => ({ project, status, stage })), [
+    { project: 'project', status: 'published', stage: 'published' },
+  ])
+  assert.deepEqual(Object.keys(projectStatus.rows[0]).sort(), [
+    'attempt', 'ci', 'prUrl', 'project', 'reason', 'repository', 'runId', 'stage', 'status', 'taskId',
+  ])
 })
 
 test('a fix that leaves the pull request as it was creates no commit', t => {

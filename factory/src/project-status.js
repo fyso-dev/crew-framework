@@ -6,7 +6,7 @@ import { runState } from './run-state.js'
 
 const statuses = new Set([
   'ready', 'blocked', 'accepted', 'intervention', 'starting', 'active',
-  'awaiting-approval', 'review', 'failed', 'paused', 'interrupted', 'pending', 'merged',
+  'awaiting-approval', 'review', 'failed', 'paused', 'interrupted', 'pending', 'merged', 'published',
 ])
 const stages = new Set([
   'planning', 'executing', 'checking', 'verifying', 'reviewing',
