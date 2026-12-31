@@ -29,14 +29,14 @@ crew pr-feed --state-root <workspace> --dry-run   # what it would start; writes 
 crew pr-feed --state-root <workspace>             # one pass
 ```
 
-`--json` prints the whole result. `--notify` shows a macOS notification when something waits for you, when a pull request ends validated or corrected, and on a new failure. The exit code is 0 for any normal outcome, including nothing to do, and 1 for a failure such as GitHub being unreachable or a worktree that cannot be created. An unreadable board is a failure, never an empty board. One card or pull request that GitHub will not give, such as a link to a repository you lost access to, fails every pass: the message names it, so you can unlink it or restore access.
+`--json` prints the whole result. `--notify` shows a macOS notification when something waits for you, when a pull request ends validated or corrected, and on a new failure. A notice counts once it was shown: a pass without `--notify`, or a notification macOS does not accept, leaves it for the next pass. The exit code is 0 for any normal outcome, including nothing to do, and 1 for a failure such as GitHub being unreachable or a worktree that cannot be created. An unreadable board is a failure, never an empty board. One card or pull request that GitHub will not give, such as a link to a repository you lost access to, fails every pass: the message names it, so you can unlink it or restore access.
 
 `--dry-run` does not ask Crew whether it would accept the start, so a real pass can still refuse it and continue with the next pull request.
 
 ## What a pass does
 
-1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`.
-2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked run stays until you retry or discard it.
+1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`; an unreadable switch also waits for you, to repair or delete it.
+2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked run stays until you retry or discard it. A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too: check that Crew is open.
 3. It reads the cards in the configured columns, open or closed, in column order and then board order. Their pull requests are the closing references and the links inside the `<!-- board-sync:pr -->` section of the issue.
 4. It drops, with its reason, every pull request that is closed, a draft, from a fork, in another repository, whose branch and title do not name exactly one `ETP-n`, or whose ticket has an unfinished flow.
 5. It reads the board and the pull request again and starts the flow. A completed run of the same ticket moves to `.crew/flows/completed/`, so a ticket with pull requests in two repositories is validated one after the other.
@@ -46,7 +46,8 @@ The board is read at most twice: the second read happens before the first start 
 ## When a start does not happen
 
 - Crew refuses it before touching the worktree: the pass says why and tries the next pull request. If every one is refused, the result is `refused`, with their number and the first reason.
-- It fails while creating the worktree or later: the pass stops with `failed` and exit code 1. Until this is resolved, later passes start nothing and report `needs-person`, so one broken machine does not leave a partial worktree per pull request. It is resolved once the ticket worktree is usable or there is none, or the pull request gets new commits or leaves the configured columns. A failure that left no worktree behind is therefore tried again, for the same pull request, on the next pass.
+- It fails while creating the worktree or later: the pass stops with `failed` and exit code 1. Until this is resolved, later passes start nothing and report `needs-person`, so one broken machine does not leave a partial worktree per pull request. It is resolved once the ticket worktree is usable or there is none, or the pull request gets new commits or leaves the configured columns. A failure that left no worktree behind is therefore tried again on the next pass.
+- A pull request whose start failed this way goes after all the others until it starts or gets new commits, the oldest failure first. One ticket that cannot get a worktree does not keep the rest waiting. Each pass still makes one start and stops at its first such failure.
 
 A head is handled once: validated, corrected and published by Crew, or rejected by you (you discarded its run). A head that a run you started with `crew start --pull-request` validated or published counts too, while that run is the ticket's current one. New commits make it eligible again. `.crew/pr-feed/state.json` keeps this; delete it only to start over.
 

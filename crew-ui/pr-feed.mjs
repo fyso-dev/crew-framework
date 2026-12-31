@@ -24,6 +24,11 @@ const ticketKeys = /(?<![A-Za-z0-9])ETP-[0-9]+(?![0-9])/gi
 const home = state => join(state,'pr-feed')
 const statePath = state => join(home(state),'state.json')
 const lastPath = state => join(home(state),'last.json')
+const noticesPath = state => join(home(state),'notices.json')
+
+// Only Crew moves a run out of these. One that stays this long means nobody is running it.
+const waitingForCrew = ['starting','queued','advancing']
+const stalledAfter = 30 * 60 * 1000
 
 // Reasons can quote agents and GitHub, and they reach a terminal and a notification.
 const inert = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu,' ').trim().slice(0,300)
@@ -106,7 +111,7 @@ async function readState(state) {
   const about = value => record(value) && typeof value.repository === 'string' && Number.isSafeInteger(value.number) &&
     typeof value.ticket === 'string'
   if (data?.version !== 1 || !record(data.handled) || (active !== null && !about(active)) ||
-      (stuck !== undefined && !about(stuck)))
+      (stuck !== undefined && !about(stuck)) || (data.deferred !== undefined && !Array.isArray(data.deferred)))
     throw Error('.crew/pr-feed/state.json está dañado: revísalo o bórralo')
   return data
 }
@@ -128,12 +133,12 @@ async function lockPass(state) {
   return () => db.close()
 }
 
-// Off only when the switch is absent or says so.
-async function autopilotOn(state) {
+// Off only when the switch is absent or says so. One that cannot be read counts as on, and somebody has to repair it.
+async function autopilot(state) {
   try {
     const data = await readPrivate(join(state,'autopilot','switch.json'))
-    return data !== undefined && data?.enabled !== false
-  } catch { return true }
+    return data !== undefined && data?.enabled !== false ? 'on' : 'off'
+  } catch { return 'unreadable' }
 }
 
 const identity = run => run.dagu?.runId ?? run.sessionId
@@ -219,7 +224,12 @@ async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readP
   }
   const seen = new Set(), refused = []
   let second
-  for (const card of cards) for (const pr of card.prs) {
+  // One whose start failed goes after the others, the oldest failure first: its ticket alone may be broken, and a pass
+  // makes one start, so it would keep every other one waiting.
+  const mark = (pr, head) => `${pr.repo.toLowerCase()}#${pr.number}@${head}`
+  const rank = ({pr}) => (data.deferred?.indexOf(mark(pr,pr.head)) ?? -1) + 1
+  const candidates = cards.flatMap(card => card.prs.map(pr => ({card,pr}))).sort((a,b) => rank(a) - rank(b))
+  for (const {card,pr} of candidates) {
     const key = `${pr.repo.toLowerCase()}#${pr.number}`
     if (seen.has(key)) continue
     seen.add(key)
@@ -278,22 +288,25 @@ async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readP
       // Without a run, as when the worktree could not be created, nothing started.
       if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
     } catch (error) { refusal = designMessage(error.message,'') || error.message }
+    const others = (data.deferred ?? []).filter(item => item !== mark(pr,found.head))
     if (refusal !== undefined && reached) {
       data.stuck = {repository:pr.repo,number:pr.number,head:found.head,ticket,reason:inert(refusal)}
+      data.deferred = [...others,mark(pr,found.head)].slice(-50)
       await save(state,statePath(state),{...data,active:null})
       return {result:'failed',pullRequest,ticket,reason:data.stuck.reason,stuck:true}
     }
     if (refusal !== undefined) {
-      refused.push(inert(refusal))
+      refused.push({url:pr.url,reason:inert(refusal)})
       drop('Crew no lo inició: ' + refusal)
       await save(state,statePath(state),{...data,active:null})
       continue
     }
     data.active = {...active,runId:identity(started)}
+    if (data.deferred) data.deferred = others
     await save(state,statePath(state),data)
     return {result:'started',pullRequest,ticket}
   }
-  return refused.length ? {result:'refused',count:refused.length,reason:refused[0]} : {result:'nothing'}
+  return refused.length ? {result:'refused',count:refused.length,reason:refused[0].reason,refused} : {result:'nothing'}
 }
 
 // One run of the feed at a time: follow it up, and only when none is left start the next.
@@ -313,7 +326,12 @@ async function advance(input, data, skipped) {
     const end = await settle(state,data.active,runs)
     if (end?.run) {
       const {run} = end
-      if (!waitsForPerson(run)) return {result:'in-progress',pullRequest,ticket}
+      if (!waitsForPerson(run)) {
+        if (!waitingForCrew.includes(run.status) || now() - Date.parse(run.updatedAt) < stalledAfter)
+          return {result:'in-progress',pullRequest,ticket}
+        return {result:'needs-person',pullRequest,ticket,attemptId:run.attemptId,
+          reason:'no avanza desde hace más de 30 minutos: comprueba que Crew esté abierto'}
+      }
       const reason = run.status === 'approval' ? 'espera la aprobación del plan'
         : run.status === 'waiting-human' ? 'espera una respuesta'
         : inert(run.factory?.reason || flowReason(run.reason ?? '')) || 'está detenido'
@@ -333,7 +351,9 @@ async function advance(input, data, skipped) {
 
 async function pass(input) {
   const {state,dryRun} = input
-  if (await autopilotOn(state)) return {result:'autopilot-on'}
+  const switched = await autopilot(state)
+  if (switched !== 'off') return {result:'autopilot-on',
+    ...(switched === 'unreadable' ? {reason:'no se puede leer .crew/autopilot/switch.json: corrígelo o bórralo'} : {})}
   const data = await readState(state)
   const stored = JSON.stringify(data)
   const skipped = []
@@ -351,11 +371,59 @@ const lastSaid = async state => {
   return (await readPrivate(lastPath(state)).catch(() => undefined)) ?? {}
 }
 
-/** Keeps the failure of a pass and says whether it differs from what the previous pass said. */
-export async function noteFailure(state, message) {
-  const changed = (await lastSaid(state)).failure !== message
-  if (changed) await save(state,lastPath(state),{failure:message})
-  return changed
+// What was shown is kept apart from what a pass said: a manual pass shows nothing, and a notification can fail.
+async function readNotices(state) {
+  await refuseLink(home(state),true)
+  const data = await readPrivate(noticesPath(state)).catch(() => undefined)
+  return {told:Array.isArray(data?.told) ? data.told : [],pending:Array.isArray(data?.pending) ? data.pending : []}
+}
+
+/** The name under which what waits for a person is shown once, or null when nothing waits. */
+function situation(pass, stuck) {
+  // The failure and the passes that then wait on it are one situation.
+  if (stuck) return digest(['stuck',pass.pullRequest.url,pass.ticket,pass.reason])
+  if (pass.result === 'needs-person')
+    return digest([pass.result,pass.pullRequest.url,pass.ticket,pass.reason,pass.attemptId,pass.digest])
+  // Only what was refused: an unrelated draft coming or going changes nothing.
+  if (pass.result === 'refused')
+    return digest([pass.result,pass.refused.map(({url,reason}) => url + ' ' + reason).sort()])
+  return pass.result === 'autopilot-on' && pass.reason ? digest([pass.result,pass.reason]) : null
+}
+
+/**
+ * The sentences due, and their delivery when `notify` is given; it answers whether one was shown. An ending waits in a
+ * queue, as no later pass sees it again. What waits for a person is due on every pass until it was shown, and is
+ * forgotten by a pass that finds nothing waiting.
+ */
+async function deliver(state, pass, stuck, notify) {
+  const notices = await readNotices(state)
+  const before = JSON.stringify(notices)
+  const ending = pass.settled && pass.settled.outcome !== 'rejected' && endings[pass.settled.outcome](pass.settled)
+  if (ending && !notices.pending.includes(ending)) notices.pending = [...notices.pending,ending].slice(-20)
+  const id = situation(pass,stuck)
+  if (!id) notices.told = []
+  const due = id && !notices.told.includes(id) ? sentences[pass.result](pass) : null
+  const news = [...notices.pending,...(due ? [due] : [])]
+  // Queued on disk before the first notification.
+  if (JSON.stringify(notices) !== before) await save(state,noticesPath(state),notices)
+  if (!notify) return news
+  for (const text of news) {
+    if (!await notify(text)) continue
+    if (text === due) notices.told = [...notices.told,id].slice(-50)
+    else notices.pending = notices.pending.filter(item => item !== text)
+    await save(state,noticesPath(state),notices)
+  }
+  return news
+}
+
+/** Records a failed pass, so that the next good one counts as changed, and shows the failure once. */
+export async function noteFailure(state, message, notify) {
+  await save(state,lastPath(state),{failure:message})
+  if (!notify) return
+  const notices = await readNotices(state)
+  const id = digest(['failure',message])
+  if (!notices.told.includes(id) && await notify(message))
+    await save(state,noticesPath(state),{...notices,told:[...notices.told,id].slice(-50)})
 }
 
 /**
@@ -363,7 +431,7 @@ export async function noteFailure(state, message) {
  * previous run of the feed ended, when this pass saw it end. A failure to read GitHub or a setting throws.
  */
 export async function runFeed({workspace, state, dryRun = false, env = process.env, readBoard, readPullRequest,
-  start = startEtendoTicket, now = Date.now}) {
+  start = startEtendoTicket, now = Date.now, notify}) {
   workspace = await realpath(workspace)
   if (await realpath(state) !== join(workspace,'.crew')) throw Error('El estado debe ser la carpeta .crew del proyecto')
   state = join(workspace,'.crew')
@@ -374,20 +442,21 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
   readPullRequest ??= reference => fetchDeliveryPullRequest({workspace,reference,timeout:15_000})
   // A dry run creates nothing, not even the lock.
   const release = dryRun ? () => {} : await lockPass(state)
-  if (!release) return {result:'busy',needsPerson:false,skipped:[],changed:false}
+  if (!release) return {result:'busy',needsPerson:false,skipped:[],changed:false,news:[]}
   try {
     const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now})
     const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
-      needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked'}
+      needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked' ||
+        (done.result === 'autopilot-on' && Boolean(done.reason))}
     const {stuck} = result
     delete result.stuck
-    // The failure and the passes that then wait on it are one situation, said once.
     const said = digest(stuck ? ['stuck',result.pullRequest.url,result.ticket,result.reason]
       : [result.result,result.pullRequest?.url,result.ticket,result.count,result.reason,result.attemptId,result.digest,
         result.skipped,result.settled])
     // A start and an ending are news even when an earlier pass used the same words.
     result.changed = result.result === 'started' || Boolean(result.settled) || (await lastSaid(state)).pass !== said
     if (!dryRun && result.changed) await save(state,lastPath(state),{pass:said})
+    result.news = dryRun ? [] : await deliver(state,result,stuck,notify)
     return result
   } finally { release() }
 }
@@ -401,7 +470,8 @@ const endings = {
 }
 const sentences = {
   busy:() => 'Otra pasada está en curso.',
-  'autopilot-on':() => 'El piloto automático está activado: no se inicia nada.',
+  'autopilot-on':({reason}) => reason ? 'No se inicia nada: ' + reason + '.'
+    : 'El piloto automático está activado: no se inicia nada.',
   'in-progress':pass => 'Validación en curso: ' + named(pass) + '.',
   'needs-person':pass => 'Requiere tu atención: ' + named(pass) + ': ' + pass.reason.replace(/\.?$/,'.'),
   failed:pass => 'La pasada falló: no se pudo iniciar la validación de ' + named(pass) + ': ' +
@@ -410,15 +480,6 @@ const sentences = {
     : count + ' PRs no se pudieron iniciar. El primer motivo: ') + reason.replace(/\.?$/,'.'),
   started:pass => (pass.dryRun ? 'Se iniciaría la validación de ' : 'Validación iniciada: ') + named(pass) + '.',
   nothing:() => 'No hay PRs para validar.',
-}
-
-/** The sentences a notification shows: what ended or what waits for the person. */
-export function feedNews({settled, result, changed, needsPerson, ...rest}) {
-  const ended = settled && ['validated','published'].includes(settled.outcome)
-  return [
-    settled && (ended || (changed && needsPerson && settled.outcome === 'blocked')) && endings[settled.outcome](settled),
-    changed && ['needs-person','failed','refused'].includes(result) && sentences[result](rest),
-  ].filter(Boolean)
 }
 
 /** One line per relevant change. A pass that repeats the previous one prints one short line. */
@@ -472,11 +533,10 @@ export async function feedDag({workspace, env = process.env}) {
   ].join('\n')
 }
 
-// The text travels as an argument, never as part of the script.
-async function notify(text) {
-  await promisify(execFile)('osascript',['-e','on run argv','-e','display notification (item 1 of argv) with title "Crew"',
-    '-e','end run',text],{timeout:10_000}).catch(() => console.error('No se pudo mostrar la notificación.'))
-}
+// The text travels as an argument, never as part of the script. Answers whether it was shown.
+const show = text => promisify(execFile)('osascript',['-e','on run argv','-e',
+  'display notification (item 1 of argv) with title "Crew"','-e','end run',text],{timeout:10_000})
+  .then(() => true,() => { console.error('No se pudo mostrar la notificación.'); return false })
 
 const failureText = message => message.startsWith('GitHub board source: ')
   ? 'no se pudo leer GitHub (' + message.slice(21) + ')' : designMessage(message,'') || message
@@ -496,12 +556,11 @@ export async function prFeedCli(workspace, args, {env = process.env} = {}) {
       console.log(await feedDag({workspace,env}))
       return 0
     }
-    const pass = await runFeed({workspace,state,dryRun,env})
+    const pass = await runFeed({workspace,state,dryRun,env,...(announce ? {notify:show} : {})})
     const failed = pass.result === 'failed'
     const text = json ? JSON.stringify(pass,null,2) : describeFeed(pass).join('\n')
     if (failed && !json) console.error(text)
     else console.log(text)
-    if (announce) for (const news of feedNews(pass)) await notify(news)
     return failed ? 1 : 0
   } catch (error) {
     const reason = inert('La pasada falló: ' + failureText(error.message))
@@ -509,8 +568,7 @@ export async function prFeedCli(workspace, args, {env = process.env} = {}) {
     else console.error(reason)
     if (dryRun || flags.has('--print-dag')) return 1
     // A failure that cannot be recorded is said every time.
-    const changed = await noteFailure(state,reason).catch(() => true)
-    if (announce && changed) await notify(reason)
+    await noteFailure(state,reason,announce && show).catch(() => announce && show(reason))
     return 1
   }
 }

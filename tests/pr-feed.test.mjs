@@ -42,8 +42,10 @@ test('crew pr-feed reads GitHub through gh, notifies a repeated failure once and
   const answer = `const query = process.argv.find(value => value.startsWith('query='))
 console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(board))} : ${JSON.stringify(JSON.stringify(pulls))})`
   await gh(answer)
-  await writeFile(join(bin,'osascript'),'#!/usr/bin/env node\nrequire("fs").appendFileSync(' +
-    JSON.stringify(join(root,'notified')) + ',JSON.stringify(process.argv.slice(2))+"\\n")',{mode:0o700})
+  const osascript = body => writeFile(join(bin,'osascript'),'#!/usr/bin/env node\n' + body,{mode:0o700})
+  const shown = 'require("fs").appendFileSync(' + JSON.stringify(join(root,'notified')) +
+    ',JSON.stringify(process.argv.slice(2))+"\\n")'
+  await osascript(shown)
   await crew('init')
   const state = join(workspace,'.crew')
   await writeFile(join(state,'agents','developer.md'),'# Developer')
@@ -71,6 +73,11 @@ console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(bo
   await rm(join(root,'notified'))
 
   await gh('process.exit(1)')
+  // Neither a manual pass nor a notification macOS refuses uses the notice up.
+  await failed('pr-feed')
+  await osascript('process.exit(1)')
+  assert.match((await failed('pr-feed','--notify')).stderr,/No se pudo mostrar la notificación/)
+  await osascript(shown)
   for (let pass = 0; pass < 2; pass++)
     assert.match((await failed('pr-feed','--notify')).stderr,/La pasada falló: no se pudo leer GitHub/)
   assert.equal((await notified()).length,1)

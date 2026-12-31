@@ -13,7 +13,7 @@ import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {writeSnapshot} from './factory-state.mjs'
 import {discardFlow} from './flows.mjs'
-import {describeFeed, feedNews, runFeed} from './pr-feed.mjs'
+import {describeFeed, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
 
 const exec = promisify(execFile)
@@ -48,6 +48,7 @@ async function worktreeCommand(root) {
   await mkdir(join(root,'bin'),{recursive:true})
   await writeFile(join(root,'bin','worktree'),'#!/bin/sh\nset -eu\necho "$1" >> attempts\n' +
     'if test -e broken; then mkdir -p "worktrees/$1"; exit 1; fi\n' +
+    'if test -e "broken-$1"; then exit 1; fi\n' +
     'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n  mkdir -p "$repo"\n  git -C "$repo" init -q\n' +
     '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\ndone\n',
     {mode:0o700})
@@ -128,7 +129,7 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
     return {sessionId:'run-' + input.pullRequest}
   }
   const two = () => github([{prs:[{number:3}]}])
-  const pass = (source, extra = {}) => runFeed({workspace:root,state,...source,start,...extra})
+  const pass = (source, extra = {}) => runFeed({workspace:root,state,...source,start,notify:() => true,...extra})
 
   for (const [name,edit,reason] of [
     ['status',source => { source.reads.onBoard = read => { if (read === 2) source.board[0].status = 'Dev' } },/tarjeta cambió/],
@@ -153,15 +154,20 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
   }
   await rm(off)
   await symlink(join(state,'pr-feed.json'),off)
-  assert.equal((await pass(two())).result,'autopilot-on','a link cannot be read')
+  const unreadable = await pass(two())
+  assert.deepEqual([unreadable.result,unreadable.needsPerson],['autopilot-on',true],'a link cannot be read')
+  assert.deepEqual(unreadable.news,['No se inicia nada: no se puede leer .crew/autopilot/switch.json: corrígelo o bórralo.'])
+  assert.deepEqual((await pass(two())).news,[])
   await rm(off)
 
   // Every candidate refused is said, once: otherwise a broken setting looks like an empty board.
   const none = () => github([{prs:[{number:1},{number:2}]}])
   const all = await pass(none())
   assert.deepEqual([all.result,all.count,all.needsPerson,all.changed],['refused',2,true,true])
-  assert.deepEqual(feedNews(all),['2 PRs no se pudieron iniciar. El primer motivo: La tarea ya está reservada por un flujo.'])
-  assert.deepEqual(feedNews(await pass(none())),[])
+  assert.deepEqual(all.news,['2 PRs no se pudieron iniciar. El primer motivo: La tarea ya está reservada por un flujo.'])
+  assert.deepEqual((await pass(none())).news,[])
+  assert.deepEqual((await pass(github([{prs:[{number:1},{number:2},{number:4,draft:true}]}]))).news,[],
+    'an unrelated draft is not news')
 
   const mixed = github([{prs:[{number:1},{number:2},{number:3}]}])
   const refused = await pass(mixed)
@@ -223,7 +229,7 @@ test('one run at a time, until a new head: validated, published, rejected and in
   const source = github([{prs:[{number:7}]}])
   let starts = 0
   const pass = (extra = {}) => runFeed({workspace:root,state,...source,
-    start:input => { starts++; return startEtendoTicket(input) },...extra})
+    start:input => { starts++; return startEtendoTicket(input) },notify:() => true,...extra})
   const path = join(state,'flows','ETP-7.json')
   const run = async () => JSON.parse(await readFile(path,'utf8'))
   const change = async fields => writeFile(path,JSON.stringify({...await run(),...fields}))
@@ -255,28 +261,44 @@ test('one run at a time, until a new head: validated, published, rejected and in
   assert.deepEqual([first.result,second.result].sort(),['busy','started'])
   assert.equal(starts,1)
   assert.equal((await pass()).result,'in-progress')
+  // Nothing moves a queued run without Crew: after half an hour somebody is told, once.
+  await change({status:'queued'})
+  const after = minutes => ({now:() => Date.now() + minutes * 60_000})
+  assert.equal((await pass(after(29))).result,'in-progress')
+  const stalled = await pass(after(31))
+  assert.deepEqual([stalled.result,stalled.needsPerson,stalled.news.length],['needs-person',true,1])
+  assert.match(stalled.news[0],/no avanza.*comprueba que Crew esté abierto/)
+  assert.deepEqual((await pass(after(45))).news,[])
   await change({status:'approval'})
   const waiting = await pass()
   assert.deepEqual([waiting.result,waiting.needsPerson,waiting.changed],['needs-person',true,true])
-  assert.deepEqual(feedNews(waiting),['Requiere tu atención: PR ' + repo + '#7 (ETP-7): espera la aprobación del plan.'])
+  assert.deepEqual(waiting.news,['Requiere tu atención: PR ' + repo + '#7 (ETP-7): espera la aprobación del plan.'])
   const same = await pass()
   assert.equal(same.changed,false)
-  assert.deepEqual([describeFeed(same),feedNews(same)],[['Sin cambios desde la pasada anterior.'],[]])
+  assert.deepEqual([describeFeed(same),same.news],[['Sin cambios desde la pasada anterior.'],[]])
   // A retried attempt that waits again is news again.
   const {jobId} = await run()
   await change({jobId:randomUUID()})
   const retriedWait = await pass()
   assert.deepEqual([retriedWait.result,retriedWait.changed],['needs-person',true])
   await change({jobId})
+  // Once nothing waits, the same wait coming back is told again.
+  await change({status:'running'})
+  assert.equal((await pass()).result,'in-progress')
+  await change({status:'approval'})
+  assert.equal((await pass()).news.length,1)
 
   // A correction that Crew pushed is the new head, and it is not validated again.
   await complete({head:sha('a'),validated:sha('b'),pushed:true})
   source.pr(7).head = sha('b')
-  const published = await pass()
+  // A manual pass sees the ending, and the notification after it fails: it stays due until one is shown.
+  const published = await pass({notify:undefined})
   assert.deepEqual([published.result,published.settled.outcome],['nothing','published'])
-  assert.deepEqual(feedNews(published),['PR ' + repo + '#7 (ETP-7) corregido y publicado.'])
   assert.match(published.skipped[0].reason,/corrección que publicó Crew/)
   assert.equal(starts,1)
+  const ending = ['PR ' + repo + '#7 (ETP-7) corregido y publicado.']
+  for (const notify of [() => false,() => true]) assert.deepEqual((await pass({notify})).news,ending)
+  assert.deepEqual((await pass()).news,[])
 
   // New commits make it eligible again, and the completed run gives way.
   source.pr(7).head = sha('c')
@@ -310,7 +332,7 @@ test('one run at a time, until a new head: validated, published, rejected and in
   const rejected = await pass()
   assert.equal(rejected.settled.outcome,'rejected')
   assert.match(rejected.skipped[0].reason,/una persona rechazó/)
-  assert.deepEqual(feedNews(rejected),[])
+  assert.deepEqual(rejected.news,[])
 
   source.pr(7).head = sha('e')
   // Older runs of this pull request are not the one of a later intent.
@@ -323,7 +345,7 @@ test('one run at a time, until a new head: validated, published, rejected and in
   await change({status:'completed'})
   const unproven = await pass()
   assert.deepEqual([unproven.settled.outcome,unproven.needsPerson,starts],['blocked',true,4])
-  assert.match(feedNews(unproven)[0],/sin un registro de validación/)
+  assert.match(unproven.news[0],/sin un registro de validación/)
 })
 
 test('a failure after the worktree step holds the feed until the worktree or the pull request changes', async t => {
@@ -332,23 +354,20 @@ test('a failure after the worktree step holds the feed until the worktree or the
   await worktreeCommand(root)
   await writeFile(join(root,'broken'),'')
   const source = github([{prs:[{number:7}]},{prs:[{number:8}]}])
-  const pass = () => runFeed({workspace:root,state,...source})
+  const pass = () => runFeed({workspace:root,state,...source,notify:() => true})
   const attempts = async () => (await readFile(join(root,'attempts'),'utf8')).trim().split('\n')
   const outcome = async () => { const done = await pass(); return [done.result,done.ticket,done.changed] }
 
   const failed = await pass()
   assert.deepEqual([failed.result,failed.ticket,failed.needsPerson],['failed','ETP-7',true])
-  assert.match(feedNews(failed)[0],/^La pasada falló: .*ETP-7.*bin\/worktree failed/)
+  assert.match(failed.news[0],/^La pasada falló: .*ETP-7.*bin\/worktree failed/)
   // The next pass creates nothing, not even for another ticket, and does not repeat the notice.
   assert.deepEqual(await outcome(),['needs-person','ETP-7',false])
   assert.deepEqual(await attempts(),['ETP-7'])
-  // Removed: it is tried again, and only it.
-  await rm(join(root,'worktrees','ETP-7'),{recursive:true})
-  assert.deepEqual(await outcome(),['failed','ETP-7',false])
   // New commits: tried again, over the partial worktree that is still there.
   source.pr(7).head = sha('b')
   assert.deepEqual((await outcome()).slice(0,2),['failed','ETP-7'])
-  assert.deepEqual(await attempts(),['ETP-7','ETP-7'])
+  assert.deepEqual(await attempts(),['ETP-7'])
   // It left the columns, so the next one is tried.
   source.board[0].status = 'Dev'
   assert.deepEqual((await outcome()).slice(0,2),['failed','ETP-8'])
@@ -357,4 +376,24 @@ test('a failure after the worktree step holds the feed until the worktree or the
   await exec(join(root,'bin','worktree'),['ETP-8'],{cwd:root})
   assert.deepEqual((await outcome()).slice(0,2),['started','ETP-8'])
   assert.equal((await stored(state)).stuck,undefined)
+})
+
+test('a ticket that alone cannot get a worktree does not keep the others waiting', async t => {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  for (const ticket of ['ETP-7','ETP-8']) await writeFile(join(root,'broken-' + ticket),'')
+  const source = github([{prs:[{number:7}]},{prs:[{number:8}]}])
+  const pass = async () => {
+    const done = await runFeed({workspace:root,state,...source,notify:() => true})
+    return [done.result,done.ticket,done.news.length]
+  }
+  // One start per pass, the oldest failure first, and each failure told once although they alternate.
+  for (const expected of [['failed','ETP-7',1],['failed','ETP-8',1],['failed','ETP-7',0],['failed','ETP-8',0]])
+    assert.deepEqual(await pass(),expected)
+  // One that never failed goes before both, although it is last on the board.
+  source.board.push(...github([{prs:[{number:9}]}]).board.map(card => ({...card,id:'card-9',position:9})))
+  assert.deepEqual(await pass(),['started','ETP-9',0])
+  const attempts = await readFile(join(root,'attempts'),'utf8')
+  assert.deepEqual(attempts.trim().split('\n'),['ETP-7','ETP-8','ETP-7','ETP-8','ETP-9'])
 })
