@@ -4,18 +4,19 @@ Read this when a person asks you to add a flow to a project, or to make the plan
 
 ## Choose how the plan is shown
 
-A stage that only says "write a plan first" shows its plan nowhere special: it stays inside the conversation. Crew shows a plan, and asks a person to approve it, in two cases:
+A stage that only says "write a plan first" shows its plan nowhere: it stays inside the conversation, and the next stage gets at most the [last 1000 characters](#what-one-stage-hands-to-the-next) of the answer. An ordinary stage can show its plan, with `"plan": true`. Crew shows a plan in three cases:
 
-| | Factory stage | Design stage |
-|---|---|---|
-| Use it when | The request is clear and the plan is about code | The person still has to decide what to build |
-| Who writes the plan | The Factory planner, read-only | The `designer` role, after asking questions |
-| Where it is | **Plan de implementación** in the task | **Ver plan** in the task, and a file at `.crew/design/<task>/plan.md` |
-| Who approves | A person, with **Aprobar plan** | A person, on the plan page |
-| After approval | The same stage writes the code, runs the checks and reviews it | The next stage starts with the approved plan |
-| You configure | `"engine": "factory"` and `.crew/factory.json` | `"extends": "design"` |
+| | Factory stage | Design stage | Plan stage |
+|---|---|---|---|
+| Use it when | A person must approve a code plan before anything is written | The person still has to decide what to build | The flow runs unattended and the plan has to be seen and followed |
+| Who writes the plan | The Factory planner, read-only | The `designer` role, after asking questions | The stage's own role |
+| Where it is | **Plan de implementación** in the task | **Ver plan** in the task, and a file at `.crew/design/<task>/plan.md` | **Ver plan** in the task, and Crew's copy at `.crew/flows/plans/<task>.md` |
+| Who approves | A person, with **Aprobar plan** | A person, on the plan page | Nobody: the flow goes on |
+| After the plan | The same stage writes the code, runs the checks and reviews it | The next stage starts with the approved plan | Every later stage receives the whole plan |
+| You configure | `"engine": "factory"` and `.crew/factory.json` | `"extends": "design"` | `"plan": true` on one stage |
+| Needs | A project that is one Git repository, and `codex` | A person who answers | Nothing else |
 
-If the person only asked to see the plan, use a Factory stage: it is the smaller change. You cannot approve a plan in either case, and no MCP tool can.
+If the person only asked to see the plan, use a plan stage: it is the smallest change. Use one of the other two when somebody has to approve it. No MCP tool can approve a plan.
 
 ## Before you start
 
@@ -97,6 +98,39 @@ This gives four stages: `design`, `dev`, `review` and `qa`. Shorten or adapt it 
 
 `instruction` replaces the standard text and `append` adds to it. The design stage has to come before `dev`, and there can be only one. In a project with an `issues` block in `.crew/config.json`, the flow starts from **Nueva tarea**, because the approved plan is published to the issue. See [Approving a design](flows.md#approving-a-design).
 
+## Option C: a plan stage
+
+A plan stage is an ordinary Claude stage marked `"plan": true`. It writes the plan in its answer, Crew shows it in the task and hands it to every later stage, and nothing waits for a person. This flow plans, builds, reviews and checks the pull request. In `.crew/flows.json`:
+
+```json
+{
+  "delivery": [
+    {"status": "planned", "agent": "planner", "plan": true, "instruction": "Read the request and the code. Plan the files to change, the acceptance criteria, the checks to run and the risks. Change nothing."},
+    {"status": "dev", "agent": "developer", "instruction": "Follow the plan on a branch, run its checks, commit, push and open the pull request. Do not merge. End with the repository, branch, commit, PR number and what you verified."},
+    {"status": "review", "agent": "reviewer", "onRejected": "dev", "instruction": "Review the pull request against the plan and the request. Do not change code. Reject with concrete findings."},
+    {"status": "ship", "agent": "shipper", "onRejected": "dev", "maxReturns": 2, "instruction": "Wait for the check named CI on the head of the pull request. Reject if it fails or a valid review thread is open. Do not change code or merge."}
+  ]
+}
+```
+
+`ship` is not one of Crew's default statuses, so `.crew/workflow.json` has to name it. `labels` replaces the default list, so keep in it every status the project uses:
+
+```json
+{
+  "labels": {"planned": "Planificada", "dev": "En desarrollo", "review": "En revisión", "ship": "Entrega"},
+  "flowPolicy": {"agentCommands": ["git", "gh", "npm test"]}
+}
+```
+
+`planner`, `developer`, `reviewer` and `shipper` each need a file in `.crew/agents/`. `agentCommands` is what lets an unattended stage commit, push and run tests; read [what it permits](flows.md#commands-a-stage-may-run) before you add it.
+
+- At most one stage is the plan stage. It comes before `dev` and before any Factory stage, and takes neither `interactive` nor `engine`.
+- Crew tells the stage how to deliver the plan: in its answer, between a line with only `CREW_PLAN_BEGIN` and a line with only `CREW_PLAN_END`, up to 32768 bytes of Markdown. It needs no permission to write files. Ending `OK` without it blocks the stage.
+- Later stages receive the whole plan as reference data. When it does not fit their prompt, they are told to read Crew's copy.
+- A return to the plan stage replaces the plan. A return to `dev` keeps it.
+
+The full rules are in [a plan stage](flows.md#a-plan-stage).
+
 ## What each field means
 
 In `.crew/flows.json`, each stage has:
@@ -109,6 +143,7 @@ In `.crew/flows.json`, each stage has:
 | `model` | The model for this stage. Without it, the model chosen at launch. Not with `engine` |
 | `engine` | `"factory"` hands the stage to Crew Factory. Without it, a Claude session does the work |
 | `interactive` | `true` lets the stage ask a person and offer a plan. Not with `engine` |
+| `plan` | `true` makes this the [plan stage](#option-c-a-plan-stage). One per flow, before `dev`. Not with `interactive` or `engine` |
 | `onRejected` | The earlier stage that receives a rejection. Without it, a rejection stops the flow |
 | `maxReturns` | How many times that return may happen in the whole run: 1 to 3, default 1 |
 | `retryable` | `false` removes the manual retry of a blocked stage |
@@ -149,9 +184,34 @@ An ordinary stage finishes its output with exactly one of these lines:
 | `CREW_RESULT: REJECTED` | Return to `onRejected`, with concrete findings in the text |
 | `CREW_RESULT: BLOCKED` | Stop and tell the person what is missing |
 
+A plan stage that ends `OK` also gives its plan, between the lines `CREW_PLAN_BEGIN` and `CREW_PLAN_END`, before those last lines.
+
 A stage can also [wait for a GitHub check](flows.md#waiting-for-a-pull-request-check). With `flowPolicy.strict`, a `CREW_EVIDENCE:` line with the required fields goes right before `OK` or `REJECTED`. A Factory stage writes its own ending.
 
 **Strict projects:** Factory can supply `summary` and `tests`, but not a `commit`, because it does not commit. A project that requires `commit` in `dev` blocks the Factory stage. Tell the person and let them choose: use a design stage, or change their policy.
+
+## What one stage hands to the next
+
+Each stage starts a new conversation. Besides the request, its instruction and the plan of a plan stage, it gets the **last 1000 characters** of the previous stage's answer, without the result line. It can get fewer: the whole prompt has at most 4000 bytes, and the start of the handoff is cut to fit. The text between the plan lines is not part of it. In a strict project the handoff is the `summary` of the evidence instead.
+
+So put what the next stage needs at the end of the answer, and say so in the instruction: the repository and checkout, branch, commit, pull request, what was verified and what is left. A rejecting stage ends with its findings, shortest and most concrete. Long material belongs in the plan, in the pull request or in a file that the handoff names.
+
+## A workspace with several repositories
+
+Factory cannot be used when the project folder holds several repositories: it works on one Git repository, and a stage blocks unless the project folder is its root. The exception is an Etendo workspace, whose `.crew/factory.json` lists them in `repositories`. A plan stage works in any layout.
+
+Crew does not choose a repository for an ordinary stage, so the request has to name both the repository and the local checkout, for example `Repository my-org/api, checkout repos/api. Work there with git -C.` Ask the plan to repeat them, and each stage to end with them. Put the checkouts inside the project folder: the file tools of an unattended stage do not edit outside the folder it starts in.
+
+## Flows the autopilot drives
+
+The [autopilot](autopilot.md) starts the flow named in its `flow` setting, `delivery` by default, and every stage gets the same request, which asks for a pull request that is ready to merge. The instructions are what tell the stages apart.
+
+- **The writing stage is the one whose status is `dev`.** Crew knows it by that name: the plan and design stages must come before it, and a later stage is not expected to push. Give the stage that changes code that status. The board column in `statuses.dev` is a different setting.
+- **Say in `dev` what it pushes and opens.** The request asks for a pull request, while every stage is also told not to merge or publish.
+- **Give `review` and `ship` an `onRejected`.** Without it a rejection stops the flow. The autopilot then retries the same stage over unchanged work and, if it rejects again, discards the flow and starts over. With it, the findings go back to `dev`.
+- **Wait for CI after `dev`.** Put `CREW_WAIT_CI` in the instruction of a later stage, such as `ship`: the pull request exists by then, and a failed check is rejected back to `dev`. Crew accepts a wait in any ordinary stage, so this is advice and nothing enforces it. A flow that waits holds no agent, so the autopilot takes another task.
+
+The stages run unattended, so `flowPolicy.agentCommands` has to list the commands they need. An `interactive` stage or a Factory stage stops to wait for a person; a plan stage does not.
 
 ## Check it, then start it
 
@@ -171,7 +231,9 @@ Write the request so that a planner who knows nothing else can act on it: the pr
 | `starting` that does not change | The scheduler or Dagu is not running |
 | `queued` | Another agent is using the capacity. Wait |
 | Running, with no plan yet | Factory defines the scope first and then plans. Look at the current block |
-| The flow has ordinary stages only | None of them shows a plan. Use option A or B |
+| The flow has ordinary stages and none has `plan: true` | None of them shows a plan. Mark one, or use option A or B |
+| Blocked: the plan stage ended without a plan | The answer had no `CREW_PLAN_BEGIN` and `CREW_PLAN_END` lines. Retry, and check the role does not override them |
+| Blocked: the copy of the plan is missing or changed | Somebody edited `.crew/flows/plans/`. A retry writes it again from the flow record |
 | Blocked: `Falta .crew/factory.json` | The file is missing, invalid, or has no `task` |
 | Blocked: the project must be the root of a repository | Factory cannot work from a subfolder |
 | Blocked: `No changes to review` | The worker changed nothing. Read its last message: the requirement may already be met, or something was missing |

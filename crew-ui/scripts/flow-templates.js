@@ -175,6 +175,7 @@ function flowStepDetail(step,index,steps) {
     badges.append(node);
   };
   badge('Rol · ' + step.agent,'');
+  if (step.plan) badge('Entrega un plan','soft','El plan se muestra en la tarea y pasa a las etapas siguientes sin esperar aprobación.');
   if (step.engine === 'factory') badge('Crew Factory','soft','Crew Factory planifica, escribe, controla y revisa el cambio. El plan espera tu aprobación.');
   badge(step.retryable === false ? 'Sin relanzamiento' : '↻ Relanzable manualmente',step.retryable === false ? '' : 'soft',
     step.retryable === false ? undefined : 'El relanzamiento manual requiere un bloqueo o rechazo explícito y que la etapa siga vigente.');
