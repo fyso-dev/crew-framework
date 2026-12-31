@@ -254,6 +254,7 @@ test('a session declares its task and stage: agent environment, inheritance, sta
     await until(async () => !existsSync(lockPath(p, 'session-planner')))
     const coder = await start(p, {session:'coder', task, stage:'dev'})
     assert.equal(coder.error, false, coder.body)
+    await until(async () => (await p.claude()).filter(item => item.session === 'coder'))
 
     const status = (await p.call('crew_status', {task})).data
     assert.deepEqual([status.taskRef, status.taskKey], [task, 'widgets-54'])
@@ -280,8 +281,8 @@ test('a session declares its task and stage: agent environment, inheritance, sta
     assert.equal((await p.claude()).length, calls)
     const resumed = await p.call('crew_continue_project_session', {session:'planner', agent:'token-saver', model:'sonnet', session_id:planned.data.sessionId, prompt:'go on'})
     assert.equal(resumed.error, false, resumed.body)
-    const last = (await until(async () => { const all = await p.claude(); return all.length > calls && all })).at(-1)
-    assert.deepEqual([last.task, last.stage], [task, 'plan'])
+    const again = await until(async () => (await p.claude()).filter(item => item.session === 'planner' && item.argv.includes('--resume')))
+    assert.deepEqual([again[0].task, again[0].stage], [task, 'plan'])
     await p.release('resume', 'planner')
     await p.release('start', 'coder')
   } finally {
