@@ -15,7 +15,7 @@ import {writeFakeCli} from '../factory/test-support/fake-cli.js'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
-import {saveDecision, takeDecision} from './factory-state.mjs'
+import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -353,6 +353,12 @@ test('a Factory stage validates a correct pull request without approval or chang
   assert.match(await p.log(),/PR #7 validado sin cambios/)
   assert.equal(done.pullRequest,7)
   assert.deepEqual(done.factory.pullRequest,{number:7,url:'https://github.com/owner/repo/pull/7'})
+  // The pull request feed takes the outcome of a run from this record.
+  const kept = async () => {
+    const {head,validated,pushed} = (await readSnapshot(p.state,task)).pullRequest
+    return {head,validated,pushed}
+  }
+  assert.deepEqual(await kept(),{head,validated:head,pushed:false})
   assert.deepEqual((await p.agents()).map(agent => agent.role),['reviewer'])
   assert.equal(p.remote('rev-parse',branch),head)
   assert.equal(await p.pushes(),0)
@@ -373,6 +379,8 @@ test('a Factory stage corrects a pull request only after the approval on the pag
   assert.equal(done.status,'completed',await p.log())
   assert.match(await p.log(),/PR #7 corregido y publicado/)
   assert.equal(p.remote('rev-parse',branch + '^'),head)
+  const {pullRequest} = await readSnapshot(p.state,task)
+  assert.deepEqual([pullRequest.head,pullRequest.validated,pullRequest.pushed],[head,p.remote('rev-parse',branch),true])
   assert.match(p.remote('show',branch + ':src/list.txt'),/edited/)
   assert.deepEqual(await p.directory(),before)
 })
