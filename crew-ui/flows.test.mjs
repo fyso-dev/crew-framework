@@ -492,10 +492,11 @@ test('a lost run at the last stage is replaced and ends before Crew reports the 
 // Real Dagu can keep the replacement queued past one pass and open its next checkpoint in the middle of a later one.
 for (const [stage,options,expected] of [['a middle stage',undefined,['queued',2,1]],
   ['the last stage',{steps:[dev]},['completed',1,0]]]) {
-  for (const late of [1,2,3]) {
-    test('a replacement that moves on after '+late+' reads at '+stage+' is not opened again',async t => {
+  for (const [late,lostResponse] of [[1,false],[2,false],[3,false],[2,true]]) {
+    const after = (lostResponse ? 'a lost response and ' : '')+late+' reads'
+    test('a replacement that moves on after '+after+' at '+stage+' is not opened again',async t => {
       const p = await passedCi(t,options)
-      await finishDev(p,() => { lose(p); p.dagu.queueCompletions = true })
+      await finishDev(p,() => { lose(p); p.dagu.queueCompletions = true; p.dagu.loseMutationResponse = lostResponse })
       await advanceFlows(p.state)
       assert.equal((await p.view()).status,'advancing')
       let reads = 0
