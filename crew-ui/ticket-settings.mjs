@@ -2,13 +2,14 @@
 // The ticket worktree root is the working directory. This module writes <worktree>/.claude/settings.local.json so the
 // agent can read, edit, write and run Git inside the four ticket repositories without per-role rules or extra prompts:
 //   <worktree> (Etendo core), schema-forge, schema_forge_core, modules/com.etendoerp.go.
+// In an ETP-n worktree it also allows reading that ticket with `jira issue view`, with no other ticket or Jira command.
 // Only repositories that really exist as plain directories inside the worktree are listed. The file is merged, never replaced:
 // every existing key, rule and directory is kept, the result is idempotent, and nothing global is touched. Claude's own
 // permission mode, trust and approval behaviour stay as they are; no defaultMode or bypass setting is written.
 // CLI: node ticket-settings.mjs <worktree>   (prints the JSON result; exit 2 on failure)
 import { randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const ticketRepoNames = ['', 'schema-forge', 'schema_forge_core', join('modules', 'com.etendoerp.go')]
@@ -48,6 +49,12 @@ export function repoRules(path) {
   return rules
 }
 
+/** Allow rules to read the ticket a worktree is named after; none for any other directory name. */
+export function ticketRules(worktree) {
+  const ticket = basename(worktree)
+  return /^ETP-[0-9]+$/.test(ticket) ? [`Bash(jira issue view ${ticket})`, `Bash(jira issue view ${ticket} *)`] : []
+}
+
 /** Directory flags for a Claude session whose working directory is not the worktree root (an old native session resumed where it began). */
 export function legacyClaudeFlags(worktree, settingsFile) {
   return ['--add-dir', worktree, '--settings', settingsFile]
@@ -79,7 +86,7 @@ export async function ensureTicketSettings(worktree) {
   if (dirInfo && !inside(root, await realpath(dir))) throw fail(`${dir} resolves outside the worktree`, 'unsafe_settings')
   const file = join(dir, 'settings.local.json')
   const {value, mode, exists} = await readExisting(file)
-  const wanted = repos.flatMap(repo => repoRules(repo.path))
+  const wanted = [...repos.flatMap(repo => repoRules(repo.path)), ...ticketRules(root)]
   const current = Array.isArray(value.permissions?.allow) ? value.permissions.allow : []
   const added = wanted.filter(rule => !current.includes(rule))
   const result = {file, repos:repos.map(repo => repo.name), skipped, added, changed:false}

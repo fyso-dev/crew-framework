@@ -175,6 +175,7 @@ test('#30 a valid worktree runs in the ticket worktree root for every role, with
     const settingsFile = join(code, '.claude', 'settings.local.json')
     const permissions = JSON.parse(await readFile(settingsFile, 'utf8')).permissions.allow
     assert.ok(permissions.includes(`Bash(git -C ${join(code, 'schema-forge')} *)`) && permissions.includes(`Edit(/${code}/**)`))
+    assert.ok(permissions.includes('Bash(jira issue view ETP-1)') && permissions.includes('Bash(jira issue view ETP-1 *)'), 'the ticket is readable at launch')
     const claudeRun = (await until(async () => (await lines(f.logs.claude)).filter(entry => entry.argv))).at(0)
     assert.equal(await realpath(claudeRun.cwd), code, 'the Claude process really ran in the authorized checkout')
     const [evidence] = await until(() => readRunCwds(f.state))
@@ -198,12 +199,17 @@ test('#30 every role gets the same root directory and the same settings; an old 
     assert.equal(await readFile(settingsFile, 'utf8'), afterQa, 'a different role changes nothing')
     // An older session that began in schema-forge (native transcript) is resumed from exactly that directory.
     const old = sid(5)
+    // A worktree prepared before the Jira rule existed: its own settings are kept and the rule is added on resume.
+    await writeFile(settingsFile, JSON.stringify({model:'sonnet', permissions:{allow:['Bash(npm test)'], deny:['Read(./.env)']}}))
     await transcript(f, old, forge)
     await recordSession(f.state, 'ETP-1', 'dev', old)
     await until(async () => !(await lines(f.logs.claude)).length || (await lines(f.logs.claude)).filter(entry => entry.argv).length >= 2)
     const resumed = payload(await call(f.handle, 'crew_continue_session', {ticket:'ETP-1', agent:'qa', model:'sonnet', session_id:old, prompt:'sigue'}))
     assert.equal(resumed.cwd, forge)
     assert.equal(resumed.exception.kind, 'legacy_resume_cwd')
+    const upgraded = JSON.parse(await readFile(settingsFile, 'utf8'))
+    assert.deepEqual([upgraded.model, upgraded.permissions.deny, upgraded.permissions.allow[0]], ['sonnet', ['Read(./.env)'], 'Bash(npm test)'])
+    assert.ok(upgraded.permissions.allow.includes('Bash(jira issue view ETP-1 *)'))
     const runs = (await until(async () => { const all = (await lines(f.logs.claude)).filter(entry => entry.argv); return all.length >= 3 && all })).at(-1)
     assert.equal(await realpath(runs.cwd), forge)
     assert.deepEqual(runs.argv.slice(runs.argv.indexOf('--add-dir'), runs.argv.indexOf('--add-dir') + 4), ['--add-dir', root, '--settings', settingsFile])
