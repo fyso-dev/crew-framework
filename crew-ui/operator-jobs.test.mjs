@@ -239,6 +239,8 @@ test('concurrent global requests see summaries and queue delegation into isolate
   for (const job of globals) {
     assert.equal(job.resume,false)
     assert.match(job.tools,/crew_ask_thread/)
+    assert.match(job.prompt,/crew_read_thread\(\{task\}\).*crew_ask_thread\(\{task,text\}\).*jobId.*crew_read_thread\(\{task\}\)/s)
+    assert.match(job.prompt,/Ticket <key>.*Global.*Acciones/)
     if (job.text==='one') assert.ok(job.input.includes(thread.id))
     else {
       assert.ok(job.input.includes(one.id))
@@ -272,6 +274,9 @@ test('task aliases share one stable FIFO thread and continuations inherit the ta
   await until(async()=> (await p.calls()).length===1)
   const [first] = await p.calls()
   assert.match(first.prompt,/Assigned task: sample-42\./)
+  assert.match(first.prompt,/crew_status\(\{\}\)/)
+  assert.match(first.prompt,/cross-task requests to Global/)
+  assert.doesNotMatch(first.prompt,/crew_ask_thread/)
   const scheduled = await submitJob({...p.options,sessionId:first.id,text:'scheduled'})
   assert.equal(scheduled.task,a.task)
   assert.equal(scheduled.threadId,a.threadId)

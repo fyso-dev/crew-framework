@@ -31,6 +31,96 @@ test('legacy operators, workers and other roles cannot list or call global tools
   }
 })
 
+test('task status and page context follow the live operator assignment across delegation and resumption', async t => {
+  const {workspace} = await project(t)
+  // A live job has a real process whose command carries its native session ID.
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict'
+    import {randomUUID} from 'node:crypto'
+    import {join} from 'node:path'
+    import {createHandler} from './mcp-crew.mjs'
+    import {area,callerDirectory,recordSession,writeJson,writeLaunchRecord,writeUiState,workspaceId} from './operator.mjs'
+    import {processIdentity} from './processes.mjs'
+    import {proposeHumanAction} from './human-actions.mjs'
+    const [workspace,sessionId] = process.argv.slice(1)
+    const state = join(workspace,'.crew'), pid = process.pid
+    const {started} = await processIdentity(pid)
+    const scope = 'thread', thread = randomUUID()
+    const job = {id:randomUUID(),thread,scope,sessionId,pid,started,status:'running',spawned:true,
+      task:'issue-42',delegated:true,at:Date.now(),text:'Check the blocker'}
+    const save = () => writeJson(join(area(state),'jobs.json'),{workspace,jobs:[job],sessions:[sessionId],
+      taskThreads:job.task ? {[job.task]:{thread,sessionId}} : {}})
+    await writeJson(join(callerDirectory(state),pid+'.json'),{kind:'operator',jobThread:true,pid,started,scope,sessionId})
+    for (const task of ['issue-42','issue-43','ETP-7']) {
+      await writeJson(join(state,'sessions',task+'-dev.log'),{})
+      await writeJson(join(state,'flows',task+'.json'),{task,flow:'sample',status:'approval',step:1,
+        steps:[{status:'dev',agent:'developer'}],approval:{id:randomUUID()},createdAt:Date.now()})
+      await proposeHumanAction({workspace,state,createdBy:{session:task,role:'developer'},args:{
+        task,title:'Review '+task,kind:'manual',why:'Check the work',payload:{instructions:'Inspect the result'},
+        expectedProof:'Record what changed',expiresAt:'2099-01-01T00:00:00Z'}})
+    }
+    const browser = {ticket:'issue-43',tickets:['issue-42','issue-43'],at:Date.now(),
+      threads:[{provider:'Claude',sessionId:randomUUID()}],acks:[{id:randomUUID(),ok:true}]}
+    await writeUiState(state,workspaceId(workspace),browser)
+    const handler = etendo => createHandler({workspace,state,chatSession:sessionId,etendo,env:{CREW_MCP_OPERATOR_SCOPE:scope}})
+    const call = async (name,args={}) => {
+      const {result} = await handle({id:1,method:'tools/call',params:{name,arguments:args}})
+      return result.isError ? 'refused' : JSON.parse(result.content[0].text)
+    }
+    let handle = handler(false)
+    await save()
+    const status = await call('crew_status')
+    assert.deepEqual(status.humanActions.pending.map(item=>item.task),['issue-42'])
+    assert.equal(status.taskKey,'issue-42')
+    assert.equal((await call('crew_status',{session:'issue-42-dev'})).taskKey,'issue-42')
+    assert.equal(await call('crew_status',{session:'issue-43'}),'refused')
+    for (const session of ['issue-42-dev','issue-43-dev']) {
+      const id = randomUUID()
+      await recordSession(state,session,'dev',id)
+      await writeLaunchRecord(state,{ticket:session,sessionId:id,adapter:'generic',root:workspace})
+      const wait = await call('crew_wait_session',{session,session_id:id,timeout_s:1})
+      if (session === 'issue-42-dev') assert.equal(wait.sessionId,id)
+      else assert.equal(wait,'refused')
+    }
+    const page = await call('ui_snapshot')
+    assert.deepEqual(page.humanActions.pending.map(item=>item.task),['issue-42'])
+    for (const snapshot of [page,await call('ui_snapshot',{view:'flows'})]) {
+      assert.deepEqual(snapshot.flows.map(run=>run.task),['issue-42'])
+      assert.deepEqual(snapshot.pendingApprovals.map(item=>item.task),['issue-42'])
+    }
+    assert.deepEqual(page.threads,[])
+    assert.ok(!JSON.stringify(page).includes('issue-43'))
+    assert.deepEqual(page.recentActions,[])
+    assert.equal(await call('ui_select_ticket',{ticket:'issue-43'}),'refused')
+    assert.equal(await call('ui_select_session',{session_id:browser.threads[0].sessionId}),'refused')
+    const {queued} = await call('ui_select_ticket',{ticket:'issue-42'})
+    const receipt = {id:queued.id,ok:true}
+    await writeUiState(state,workspaceId(workspace),{...browser,ticket:'issue-42',threads:[],acks:[...browser.acks,receipt]})
+    assert.deepEqual((await call('ui_snapshot')).recentActions,[receipt])
+    assert.equal(await call('ui_snapshot',{view:'flows',task:'issue-43'}),'refused')
+    job.status='done'
+    await save()
+    assert.equal(await call('crew_status'),'refused')
+    assert.equal(await call('ui_snapshot'),'refused')
+    Object.assign(job,{status:'running',task:'ETP-7',delegated:false,scheduled:true,id:randomUUID()})
+    await save()
+    handle = handler(true)
+    const ticket = await call('crew_status')
+    assert.equal(ticket.ticket,'ETP-7')
+    assert.deepEqual(ticket.humanActions.pending.map(item=>item.task),['ETP-7'])
+    const own = randomUUID()
+    await writeUiState(state,workspaceId(workspace),{...browser,ticket:'ETP-7',tickets:['ETP-7','ETP-8'],
+      threads:[{provider:'Claude',session:'ETP-7',sessionId:own},{provider:'Claude',session:'ETP-8',sessionId:randomUUID()}]})
+    assert.deepEqual((await call('crew_status')).resumable,[own])
+    assert.deepEqual((await call('ui_snapshot')).threads.map(item=>item.sessionId),[own])
+    assert.equal(await call('crew_status',{ticket:'ETP-8'}),'refused')
+    assert.equal(await call('crew_read_session',{ticket:'ETP-8',session_id:randomUUID()}),'refused')
+    delete job.task
+    await save()
+    assert.equal((await call('crew_status')).humanActions.pendingCount,3)
+  `,workspace,randomUUID()],{cwd:dirname(fileURLToPath(import.meta.url))})
+})
+
 test('global MCP rechecks active owner for discovery and calls, only queues independent work',async t=>{
   const {workspace} = await project(t)
   // The fixture process itself carries the native UUID on its command line.
