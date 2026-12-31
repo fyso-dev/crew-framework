@@ -145,7 +145,7 @@ test('crew flow check shows the route of a contract or a policy without creating
   for (const name of ['contract', 'policy']) {
     const result = check(name)
     assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stdout, /Flujo codigo-y-docs:[^]*arreglo \(work\)/)
+    assert.match(result.stdout, /Flujo codigo-y-docs[^]*arreglo \(work\)[^]*Fix only the findings\./)
   }
   const refused = check('broken')
   assert.equal(refused.status, 1)

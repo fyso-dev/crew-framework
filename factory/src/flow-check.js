@@ -9,12 +9,13 @@ import { resolveWorkflow } from './workflow.js'
 export function checkFlow(file) {
   const value = JSON.parse(readFileSync(file, 'utf8'))
   const isPolicy = value?.task !== undefined
-  const flow = isPolicy
-    ? resolveWorkflow({ ...taskPolicy(value.task).workflow, criteria: ['Pedido'] }).flow
-    : resolveTask(value).workflow?.flow
+  const workflow = isPolicy
+    ? resolveWorkflow({ ...taskPolicy(value.task).workflow, criteria: ['Pedido'] })
+    : resolveTask(value).workflow
+  const flow = workflow?.flow
   if (!flow) return 'Válido. Sin workflow.flow se usa el recorrido por defecto.'
   return [
-    describeFlow(flow),
+    describeFlow(flow, workflow.maxAttempts),
     ...(isPolicy && flow.stages[0].type !== 'plan'
       ? ['Sin etapa plan: crew request la rechaza sin --allow-auto, y crew mcp también.'] : []),
   ].join('\n')

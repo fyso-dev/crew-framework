@@ -9,8 +9,8 @@ import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
-import { describeFlow, launchesUntilChecks, checksBefore } from './flow.js'
-import { enterStage, flowStage, initialFlowState, runFlow } from './flow-runner.js'
+import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
+import { enterStage, flowStage, initialFlowState, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
 import { closed } from './pr-status.js'
@@ -338,6 +338,14 @@ export async function resumeRun({ directory, root, id, agent }) {
       const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
       if (outside.length) throw new ScopeError(outside)
     }
+    // A review only judges what passed the checks. Any other content in scope goes
+    // back to them, with no worker.
+    if (flow && evidence && !sameCandidate(evidence, state.workspace)) {
+      evidence = undefined
+      stage = checksBefore(flow, stage.id)
+      enterStage(state.flow, stage.id)
+      delete state.flow.checked
+    }
     if (evidence) {
       const { workspace, workerAttempts, checkpoint } = state
       const planMissing = !state.plan && (!flow || flow.stages[0].type === 'plan')
@@ -379,25 +387,23 @@ export async function resumeRun({ directory, root, id, agent }) {
         evidence = { ...evidence, files: actual.files }
       }
     }
-    // After a rejection only a different candidate can go on: it is checked and reviewed again.
-    const rejected = flow && state.flow.rejected
-    if (rejected) {
+    // After a rejection, or a pause without launches left, only a different
+    // candidate can go on, through the checks and with no worker.
+    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
+    if (stopped) {
       verifyWorkspace(root, state.workspace)
       const { digest, tree } = captureCandidate(state.workspace).candidate
-      if (digest === rejected.candidate.digest || (tree && tree === rejected.candidate.tree)) {
-        throw new Error('El candidato no cambió desde el rechazo. Corregí el worktree antes de reanudar.')
+      const { rejected } = state.flow
+      if (digest === stopped.candidate.digest || (tree && tree === stopped.candidate.tree)) {
+        throw new Error('El candidato no cambió desde ' + (rejected ? 'el rechazo.' : 'la pausa. ' +
+          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts)) +
+          ' Corregí el worktree antes de reanudar.')
       }
-      stage = checksBefore(flow, rejected.stage)
+      stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
       enterStage(state.flow, stage.id)
-      delete state.flow.rejected
+      for (const field of ['rejected', 'exhausted', 'feedback', 'candidate', 'checked']) delete state.flow[field]
     }
-    if (flow) {
-      // A worker is launched only when its change can still reach the next checks.
-      if (stage.type === 'work' &&
-          state.task.workflow.maxAttempts - (state.workerAttempts ?? 0) < launchesUntilChecks(flow, stage.id)) {
-        throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
-      }
-    } else if (!evidence && !pendingRecheck(state) && state.task.workflow &&
+    if (!flow && !evidence && !pendingRecheck(state) && state.task.workflow &&
         state.workerAttempts >= state.task.workflow.maxAttempts) {
       throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
     }
@@ -571,6 +577,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       steeringNames: steeringEntries.map(entry => entry.name),
     }
     const receipt = store.reserveWorker(attempt, state.attempt, steering)
+    // A flow keeps the launch guidance for checks that repeat without a worker.
+    if (state.flow) state.flow.steering = steering
     // Persist the checkpoint and retire the pre-dispatch proof together.
     if (remoteRepair) delete state.repair.preDispatch
     checkpoint('executing', attempt, worker, { reservation: receipt.record.token, ...context, ...steering })
@@ -592,7 +600,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
   }
   const awaitApproval = () => {
-    const flow = workflow.flow && describeFlow(workflow.flow)
+    const flow = workflow.flow && describeFlow(workflow.flow, workflow.maxAttempts)
     logOutcome(state, store, log, {
       type: 'awaiting-approval', message: 'Usá crew approve ' + task.id + ' para iniciar la implementación',
       ...(flow && { flow }),
@@ -683,7 +691,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       return await runFlow({
         root, store, state, agent, log, control, roleTask, operatorApproved, checkInterruption, checkpoint,
         reserveLaunch, logOutcome, awaitApproval, watchScope, requireCleanWorkspace, resolveSteering,
-        reusableWorkerSession, worktreeIdentity,
+        reusableWorkerSession, worktreeIdentity, checked,
       })
     }
     if (workflow && !state.plan) {

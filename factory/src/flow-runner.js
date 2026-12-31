@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
 import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from './engine.js'
-import { checksBefore, launchesUntilChecks, nextStage } from './flow.js'
+import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
 import { initialPublication } from './publication.js'
 
@@ -28,7 +28,7 @@ export function flowStage(flow, flowState) {
 }
 
 // The work of another candidate proves nothing about this one.
-function sameCandidate(expected, workspace) {
+export function sameCandidate(expected, workspace) {
   try {
     requireSameCandidate(expected, captureCandidate(workspace))
     return true
@@ -94,21 +94,35 @@ async function planStage(run, stage) {
   finishStage(run, stage, visit, 'ok')
 }
 
+// No worker starts when its change cannot reach the next checks.
+function outOfLaunches(run, stage) {
+  const { state, store, log } = run
+  const { task, workspace } = state
+  state.flow.exhausted = { stage: stage.id, candidate: captureCandidate(workspace).candidate }
+  delete state.flow.candidate
+  delete state.flow.feedback
+  store.save(state)
+  run.logOutcome(state, store, log, {
+    type: 'paused', reason: 'flow-attempts-exhausted', cwd: workspace.cwd,
+    message: launchShortage(run.flow, stage.id, task.workflow.maxAttempts, state.workerAttempts) +
+      // The page shows this message as it is, so it uses neutral Spanish.
+      ' Con el worktree corregido, crew resume ' + task.id + ' lo controla sin lanzar otro worker. Worktree: ' +
+      workspace.cwd,
+  })
+  return 1
+}
+
 async function workStage(run, stage) {
   const { state, store, log, agent, control, checkInterruption, scope } = run
   const { task, workspace } = state
   const { workflow } = task
   const { worker } = stage
   const { visit, feedback } = state.flow
-  if ((state.workerAttempts ?? 0) >= workflow.maxAttempts) {
-    run.logOutcome(state, store, log, {
-      type: 'paused', reason: 'check-exhausted', cwd: workspace.cwd,
-      message: 'Se alcanzó workflow.maxAttempts. Se requiere intervención. Worktree: ' + workspace.cwd,
-    })
-    return 1
-  }
   verifyWorkspace(run.root, workspace)
   scope.verify()
+  if (workflow.maxAttempts - (state.workerAttempts ?? 0) < launchesUntilChecks(run.flow, stage.id)) {
+    return outOfLaunches(run, stage)
+  }
   if (state.flow.candidate && !sameCandidate(state.flow.candidate, workspace)) return candidateChanged(run)
 
   const attemptTask = {
@@ -131,14 +145,12 @@ async function workStage(run, stage) {
   }
   delete state.flow.candidate
   delete state.flow.checked
+  delete run.checked
   state.flow.worker = { provider: worker.provider, model: worker.model }
 
   const steeringEntries = store.steeringEntries()
   attemptTask.steering = steeringEntries.map(entry => entry.instruction)
   const reservation = run.reserveLaunch(worker, steeringEntries, { stageId: stage.id, ...boundary(scope) })
-  state.flow.steering = {
-    steeringHashes: state.checkpoint.steeringHashes, steeringNames: state.checkpoint.steeringNames,
-  }
   const workerLog = event => {
     if (event.type === 'agent-session' && event.role === 'worker' && event.cwd === workspace.cwd &&
         validSessionId(event.sessionId)) sessionId = event.sessionId
@@ -177,6 +189,7 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
     : undefined
   const { candidate } = expected
   delete state.flow.checked
+  delete run.checked
   if (reason) {
     delete state.flow.feedback
     state.flow.rejected = { stage: stage.id, candidate }
@@ -213,6 +226,7 @@ async function checksStage(run, stage) {
   if (state.flow.candidate && !sameCandidate(state.flow.candidate, workspace)) return candidateChanged(run)
   delete state.flow.candidate
   delete state.flow.checked
+  delete run.checked
   const expected = snapshot(workspace, run.allowed, run.stageLog)
   if (!expected.files.length) throw new Error('No changes to review')
   run.checkpoint('verifying', state.workerAttempts, state.flow.worker, {
@@ -229,7 +243,7 @@ async function checksStage(run, stage) {
   checkInterruption()
   delete state.environmentCheck
   if (!result.checkFailure) {
-    state.flow.checked = result
+    state.flow.checked = run.checked = result
     enterStage(state.flow, nextStage(run.flow, stage.id, 'ok').id)
     store.save(state)
     finishStage(run, stage, visit, 'ok')
@@ -266,7 +280,8 @@ async function checksStage(run, stage) {
 // that passed the checks, and nothing changed since.
 function complete(run) {
   const { state, store, log } = run
-  const { task, lastReview, flow: { checked } } = state
+  const { task, lastReview } = state
+  const { checked } = run
   if (!checked || lastReview?.verdict !== 'approved' || lastReview.attempt !== state.workerAttempts ||
       !isDeepStrictEqual(lastReview.candidate, checked.candidate)) {
     throw new Error('El flujo terminó sin una revisión aprobada del candidato controlado')
@@ -284,7 +299,10 @@ async function reviewStage(run, stage) {
   const { state, store, control, checkInterruption, scope } = run
   const { task, workspace } = state
   const { workflow } = task
-  const { visit, checked } = state.flow
+  const { visit } = state.flow
+  // Never the saved copy: what these checks produced, or what a resume validated
+  // against the worktree and the log.
+  const { checked } = run
   verifyWorkspace(run.root, workspace)
   scope.verify()
   if (!checked || !sameCandidate(checked, workspace)) {
