@@ -36,7 +36,7 @@ crew pr-feed --state-root <workspace>             # one pass
 ## What a pass does
 
 1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`; an unreadable switch also waits for you, to repair or delete it.
-2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked run stays until you retry or discard it. A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too: check that Crew is open.
+2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked run stays until you retry or discard it. A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too, and so is a running one after 3 hours without any change in the run or in Factory's record of it: check that Crew is open.
 3. It reads the cards in the configured columns, open or closed, in column order and then board order. Their pull requests are the closing references and the links inside the `<!-- board-sync:pr -->` section of the issue.
 4. It drops, with its reason, every pull request that is closed, a draft, from a fork, in another repository, whose branch and title do not name exactly one `ETP-n`, or whose ticket has an unfinished flow.
 5. It reads the board and the pull request again and starts the flow. A completed run of the same ticket moves to `.crew/flows/completed/`, so a ticket with pull requests in two repositories is validated one after the other.

@@ -11,7 +11,7 @@ import {promisify} from 'node:util'
 import {fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
 import {designMessage} from './design-messages.mjs'
 import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
-import {ownSnapshot, readSnapshot} from './factory-state.mjs'
+import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
 import {flowSpec, flowTemplates, flowViews} from './flows.mjs'
 import {writeJson} from './operator.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
@@ -26,9 +26,10 @@ const statePath = state => join(home(state),'state.json')
 const lastPath = state => join(home(state),'last.json')
 const noticesPath = state => join(home(state),'notices.json')
 
-// Only Crew moves a run out of these. One that stays this long means nobody is running it.
-const waitingForCrew = ['starting','queued','advancing']
-const stalledAfter = 30 * 60 * 1000
+// How long a run may show no progress before a person is told that nobody seems to be running it. Only Crew moves it
+// out of the first three. A running stage can be quiet for long inside one check.
+const stalledAfter = {starting:30,queued:30,advancing:30,running:180}
+const failurePrefix = 'failure:'
 
 // Reasons can quote agents and GitHub, and they reach a terminal and a notification.
 const inert = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu,' ').trim().slice(0,300)
@@ -153,6 +154,14 @@ async function factoryRecord(state, run, repository, number) {
   const pull = ownSnapshot(run,snapshot) ? snapshot.pullRequest : undefined
   return pull?.number === number && String(pull.url).toLowerCase() === pullUrl(repository,number).toLowerCase()
     ? pull : {}
+}
+
+/** The minutes allowed to a run that has gone longer than that without any progress, or 0. */
+async function stalled(state, run, now) {
+  const minutes = stalledAfter[run.status]
+  const quiet = since => now - since >= minutes * 60_000
+  if (!minutes || !quiet(Date.parse(run.updatedAt))) return 0
+  return quiet(await factoryActivity(state,run)) ? minutes : 0
 }
 
 /** The run an interrupted start left, even one that was discarded or replaced before this pass. */
@@ -327,10 +336,10 @@ async function advance(input, data, skipped) {
     if (end?.run) {
       const {run} = end
       if (!waitsForPerson(run)) {
-        if (!waitingForCrew.includes(run.status) || now() - Date.parse(run.updatedAt) < stalledAfter)
-          return {result:'in-progress',pullRequest,ticket}
-        return {result:'needs-person',pullRequest,ticket,attemptId:run.attemptId,
-          reason:'no avanza desde hace más de 30 minutos: comprueba que Crew esté abierto'}
+        const minutes = await stalled(state,run,now())
+        if (!minutes) return {result:'in-progress',pullRequest,ticket}
+        return {result:'needs-person',pullRequest,ticket,attemptId:run.attemptId,reason:'no avanza desde hace más de ' +
+          (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
       }
       const reason = run.status === 'approval' ? 'espera la aprobación del plan'
         : run.status === 'waiting-human' ? 'espera una respuesta'
@@ -401,7 +410,8 @@ async function deliver(state, pass, stuck, notify) {
   const ending = pass.settled && pass.settled.outcome !== 'rejected' && endings[pass.settled.outcome](pass.settled)
   if (ending && !notices.pending.includes(ending)) notices.pending = [...notices.pending,ending].slice(-20)
   const id = situation(pass,stuck)
-  if (!id) notices.told = []
+  // A pass that completed ended any failure, so the same one is told again if it comes back.
+  notices.told = id ? notices.told.filter(item => !item.startsWith(failurePrefix)) : []
   const due = id && !notices.told.includes(id) ? sentences[pass.result](pass) : null
   const news = [...notices.pending,...(due ? [due] : [])]
   // Queued on disk before the first notification.
@@ -421,7 +431,7 @@ export async function noteFailure(state, message, notify) {
   await save(state,lastPath(state),{failure:message})
   if (!notify) return
   const notices = await readNotices(state)
-  const id = digest(['failure',message])
+  const id = failurePrefix + digest(message)
   if (!notices.told.includes(id) && await notify(message))
     await save(state,noticesPath(state),{...notices,told:[...notices.told,id].slice(-50)})
 }

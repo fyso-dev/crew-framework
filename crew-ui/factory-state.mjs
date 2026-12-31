@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process'
 import {constants} from 'node:fs'
 import {promisify} from 'node:util'
 import {createHash} from 'node:crypto'
-import {link, open, readFile, readdir, rm} from 'node:fs/promises'
+import {link, open, readFile, readdir, rm, stat} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 
 import {rolePromptNames, taskPrompt, validateRolePrompts} from '../factory/src/agent-process.js'
@@ -78,6 +78,15 @@ async function factoryDirectory(state,run) {
   const {stdout} = await exec('git',['rev-parse','--path-format=absolute','--git-common-dir'],
     {cwd,timeout:2000,maxBuffer:8192})
   return join(stdout.trim(),'crew-runs')
+}
+
+/** When Factory last wrote about this run, or 0 without a record. An agent at work keeps appending to the journal. */
+export async function factoryActivity(state, run) {
+  const snapshot = await readSnapshot(state,run.task).catch(() => null)
+  if (!ownSnapshot(run,snapshot)) return 0
+  const directory = factoryRequestId.test(snapshot.id) && await factoryDirectory(state,run).catch(() => null)
+  const written = [snapshotFile(state,run.task),...(directory ? [join(directory,snapshot.id + '.jsonl')] : [])]
+  return Math.max(...await Promise.all(written.map(path => stat(path).then(info => info.mtimeMs,() => 0))))
 }
 
 async function factoryJournal(directory, id) {

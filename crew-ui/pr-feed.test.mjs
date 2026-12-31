@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -13,7 +13,7 @@ import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {writeSnapshot} from './factory-state.mjs'
 import {discardFlow} from './flows.mjs'
-import {describeFeed, runFeed} from './pr-feed.mjs'
+import {describeFeed, noteFailure, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
 
 const exec = promisify(execFile)
@@ -168,6 +168,15 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
   assert.deepEqual((await pass(none())).news,[])
   assert.deepEqual((await pass(github([{prs:[{number:1},{number:2},{number:4,draft:true}]}]))).news,[],
     'an unrelated draft is not news')
+  // A failure is told once while it lasts. A completed pass ends it, even while the refusal it keeps silent remains.
+  const failures = []
+  const fail = () => noteFailure(state,'La pasada falló: GitHub',text => failures.push(text))
+  await fail()
+  await fail()
+  assert.equal(failures.length,1)
+  assert.deepEqual((await pass(none())).news,[],'what still waits stays told')
+  await fail()
+  assert.equal(failures.length,2)
 
   const mixed = github([{prs:[{number:1},{number:2},{number:3}]}])
   const refused = await pass(mixed)
@@ -269,6 +278,26 @@ test('one run at a time, until a new head: validated, published, rejected and in
   assert.deepEqual([stalled.result,stalled.needsPerson,stalled.news.length],['needs-person',true,1])
   assert.match(stalled.news[0],/no avanza.*comprueba que Crew esté abierto/)
   assert.deepEqual((await pass(after(45))).news,[])
+  // A running stage is given three hours, counted from whatever Factory wrote last.
+  await change({status:'running'})
+  assert.equal((await pass(after(179))).result,'in-progress')
+  const quiet = await pass(after(181))
+  assert.deepEqual([quiet.result,quiet.news.length],['needs-person',1])
+  assert.match(quiet.news[0],/más de 3 horas/)
+  const {jobId:attemptId} = await run()
+  const request = 'flow-12345678-12345678-1234-1234-1234-123456789012'
+  const stage = fields => writeSnapshot(state,{task:'ETP-7',attemptId,id:request,status:'running',action:null,...fields})
+  await stage()
+  const journal = join(root,'worktrees','ETP-7','schema-forge','.git','crew-runs')
+  await mkdir(journal,{recursive:true})
+  await writeFile(join(journal,request + '.jsonl'),'')
+  const written = new Date(Date.now() + 170 * 60_000)
+  await utimes(join(journal,request + '.jsonl'),written,written)
+  assert.equal((await pass(after(181))).result,'in-progress','the journal shows an agent at work')
+  // A pause is a person's: it keeps its own reason.
+  await stage({action:'resume',reason:'En pausa'})
+  assert.equal((await pass(after(600))).reason,'En pausa')
+  await rm(join(state,'flows','factory','ETP-7.json'))
   await change({status:'approval'})
   const waiting = await pass()
   assert.deepEqual([waiting.result,waiting.needsPerson,waiting.changed],['needs-person',true,true])
