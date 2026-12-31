@@ -262,7 +262,8 @@ function baseDrift(all) {
     if (!before || !row.inWindow) continue
     drift.reruns++
     const pairs = (row.base ?? []).map(now => [before.base?.find(item => item.name === now.name && item.id === now.id), now])
-    if (!pairs.length || pairs.some(([old, now]) => !old || old.unread || now.unread)) { drift.withoutData++; continue }
+    // A repository missing from either attempt leaves the comparison incomplete.
+    if (!pairs.length || before.base?.length !== pairs.length || pairs.some(([old, now]) => !old || old.unread || now.unread)) { drift.withoutData++; continue }
     if (!pairs.some(([old, now]) => old.mergeBase !== now.mergeBase)) continue
     if (pairs.every(([old, now]) => old.patchId === now.patchId)) drift.baseOnly++
     else drift.mixed++

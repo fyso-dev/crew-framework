@@ -70,7 +70,7 @@ Present only when some attempt carries a [base measurement](flows.md#keeping-the
 - `reruns`: how many such pairs there are.
 - `baseOnly`: the merge base changed and the patch ID did not. The re-run came only from the base.
 - `mixed`: both changed. Resolving a conflict changes the patch ID, so some re-runs caused by the base count here.
-- `withoutData`: one of the two was not measured or could not be read.
+- `withoutData`: one of the two was not measured or could not be read, or they do not cover the same repositories.
 - `refreshes`: times the writing stage was sent back before review. A refreshed attempt is not a try of the stage in first-pass yield.
 
 ## Block causes

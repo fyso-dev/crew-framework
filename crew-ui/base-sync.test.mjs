@@ -241,6 +241,9 @@ test('insights counts no re-run for a CI wait, and compares repositories that sh
   assert.equal(waited.reruns,0)
   const again = drift([event('a','rejected',{base}), event('b','succeeded',{base})])
   assert.deepEqual([again.reruns,again.baseOnly,again.mixed,again.withoutData],[1,0,0,0])
+  const moved = {name:'api',id:'a',mergeBase:'3',patchId:'p'}
+  const fewer = drift([event('a','rejected',{base}), event('b','succeeded',{base:{repositories:[moved]}})])
+  assert.deepEqual([fewer.reruns,fewer.baseOnly,fewer.mixed,fewer.withoutData],[1,0,0,1])
 })
 
 test('without the setting nothing is asked or recorded', async t => {
