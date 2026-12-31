@@ -245,15 +245,16 @@ async function start(context) {
 }
 
 // A run marked `rebuild` replaces one that disagreed with Crew: it is opened at the saved stage. Safe to repeat after a
-// crash or a lost response. One that already moved on is left for the caller to judge.
+// crash or a lost response. One that already moved on, even while being polled, is left for the caller to judge.
 async function rebuild(context, from) {
   if (!context.dagu.rebuild) return
+  const movedOn = checkpoint => checkpoint.status === 'succeeded' || checkpoint.step > from
   const found = (await inspect(context, true))?.checkpoint
-  if (found && (found.status === 'succeeded' || found.step > from)) return
-  await openRun(context, from)
+  if (found && movedOn(found)) return
+  await openRun(context, from, movedOn)
 }
 
-async function openRun(context, from) {
+async function openRun(context, from, movedOn = () => false) {
   const {connection, path, dagu, definition} = context
   let snapshot = await inspect(context, true)
   if (!snapshot) {
@@ -264,13 +265,13 @@ async function openRun(context, from) {
     snapshot = undefined
   }
   const reached = ({checkpoint}) => {
-    if (checkpoint && (!(checkpoint.step <= from) || checkpoint.iteration !== 0))
+    if (checkpoint && (!(movedOn(checkpoint) || checkpoint.step <= from) || checkpoint.iteration !== 0))
       throw conflict('Dagu start did not reach the first checkpoint')
     return checkpoint
   }
   let checkpoint = await poll(context, snapshot, reached, true)
   // The earlier checkpoints of the new run are completed, which executes nothing. Safe to repeat after a failure.
-  while (checkpoint.step < from) {
+  while (!movedOn(checkpoint) && checkpoint.step < from) {
     const {stepId} = checkpoint
     await request(connection, `${path}/human-tasks/${stepId}/complete`, {body:{receipt:dagu.runId}, allow:[400, 409]})
     checkpoint = await poll(context, undefined, next => next.checkpoint?.stepId === stepId ? null : reached(next))

@@ -489,8 +489,36 @@ test('a lost run at the last stage is replaced and ends before Crew reports the 
   assert.deepEqual(p.dagu.mutations.map(({verb,nodeId}) => [verb,nodeId]),[['complete','stage_1']])
 })
 
+// Real Dagu can keep the replacement queued past one pass and open its next checkpoint in the middle of a later one.
+for (const [stage,options,expected] of [['a middle stage',undefined,['queued',2,1]],
+  ['the last stage',{steps:[dev]},['completed',1,0]]]) {
+  for (const late of [1,2,3]) {
+    test('a replacement that moves on after '+late+' reads at '+stage+' is not opened again',async t => {
+      const p = await passedCi(t,options)
+      await finishDev(p,() => { lose(p); p.dagu.queueCompletions = true })
+      await advanceFlows(p.state)
+      assert.equal((await p.view()).status,'advancing')
+      let reads = 0
+      p.dagu.inspect = details => {
+        if (++reads <= late) return details
+        const open = details.nodes.findIndex(node => node.statusLabel !== 'succeeded')
+        return {...details,statusLabel:open < 0 ? 'succeeded' : 'waiting',
+          nodes:details.nodes.map((node,index) => index === open ? {...node,statusLabel:'waiting'} : node)}
+      }
+      await advanceFlows(p.state)
+      await advanceFlows(p.state)
+      const run = await p.view()
+      const pending = (await listJobs(p.state)).filter(job => job.status === 'pending')
+      assert.deepEqual([run.status,run.step,pending.length],expected,run.reason)
+      assert.equal(p.dagu.starts.length,2)
+      assert.equal(reconciled(run).length,1)
+      assert.deepEqual(p.dagu.mutations.map(({verb,nodeId}) => [verb,nodeId]),[['complete','stage_1']])
+    })
+  }
+}
+
 for (const lost of ['loseStartResponse','loseMutationResponse']) {
-  test('a replacement survives '+lost+' with one new run and one next job',async t => {
+  test('a replacement survives'+lost+' with one new run and one next job',async t => {
     const p = await passedCi(t)
     await finishDev(p,() => { lose(p); p.dagu[lost] = true })
     await advanceFlows(p.state)
