@@ -17,7 +17,7 @@ const reasons = new Set([
   'operator', 'scope', 'candidate-changed', 'worker-launch-unconfirmed', 'worker-launch-interrupted',
   'worker-spawn-failed', 'check-failed', 'check-repeated', 'check-exhausted', 'check-environment',
   'review-exhausted', 'repair-review-rejected', 'flow-returns-exhausted', 'flow-rejected',
-  'flow-attempts-exhausted',
+  'flow-attempts-exhausted', 'pr-out-of-scope', 'pr-changed', 'pr-unavailable',
 ])
 
 function verifiedUrl(root, state, history) {

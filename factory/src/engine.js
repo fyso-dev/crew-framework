@@ -284,7 +284,8 @@ export async function runChecks({
   const allowed = new Set(task.files)
   const { cwd, branch } = workspace
   const { candidate, files } = expected
-  if (!files.length) throw new Error('No changes to review')
+  // A pull request is validated as it is, so its candidate can have no changes yet.
+  if (!files.length && !task.pullRequest) throw new Error('No changes to review')
   const captureInputs = trackUnchangedInputs(workspace, allowed, files)
   for (const [index, command] of task.checks.entries()) {
     checkInterruption()

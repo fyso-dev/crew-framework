@@ -165,3 +165,18 @@ export function pullRequestContract({ root, policy, id, title, source }) {
     workflow: { ...fixed.workflow, criteria: pullRequest.criteria },
   }
 }
+
+// Why the validated work is no longer what would be merged, or nothing. The page
+// shows these messages as they are, so they use neutral Spanish.
+export function pullRequestChange(root, { repository, source }) {
+  const pr = api(root, ['--method', 'GET', 'repos/' + repository + '/pulls/' + source.number])
+  if (pr?.number !== source.number || typeof pr.state !== 'string' || !objectId(pr.head?.sha)) {
+    fail('GitHub no devolvió el PR')
+  }
+  const outcome = ' No se publicó nada: hay que iniciar otra validación.'
+  if (pr.state !== 'open') return 'El PR #' + source.number + ' se cerró o se mergeó.' + outcome
+  if (pr.head.sha !== source.head || pr.head.ref !== source.branch) {
+    return 'La rama del PR #' + source.number + ' cambió desde que empezó la validación.' + outcome
+  }
+  if (pr.base?.ref !== source.base) return 'El PR #' + source.number + ' cambió de rama base.' + outcome
+}

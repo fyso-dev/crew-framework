@@ -357,9 +357,11 @@ export async function resumeRun({ directory, root, id, agent }) {
     if (evidence) {
       const { workspace, workerAttempts, checkpoint } = state
       const planMissing = !state.plan && (!flow || flow.stages[0].type === 'plan')
+      // A pull request can be checked and reviewed before its first worker.
+      const launches = state.task.pullRequest ? workerAttempts ?? 0 : workerAttempts
       if (!state.workspaceReady || planMissing ||
-          !Number.isInteger(workerAttempts) || workerAttempts < 1 ||
-          workerAttempts !== checkpoint.attempt ||
+          !Number.isInteger(launches) || launches < (state.task.pullRequest ? 0 : 1) ||
+          launches !== checkpoint.attempt ||
           evidence.cwd !== workspace.cwd || evidence.branch !== workspace.branch ||
           evidence.candidate.base !== workspace.base) {
         throw new Error('El checkpoint de revisión no corresponde al worktree o intento registrado')
@@ -372,10 +374,14 @@ export async function resumeRun({ directory, root, id, agent }) {
       requireSameCandidate(evidence, actual)
       const outside = actual.files.filter(file => !state.task.files.includes(file))
       if (outside.length) throw new ScopeError(outside)
-      if (launch?.attempt !== workerAttempts) {
+      if (launches ? launch?.attempt !== launches : launch) {
         throw new Error('El checkpoint de revisión no corresponde al despacho del worker.')
       }
-      if (!Object.hasOwn(launch, 'steering')) {
+      if (!launches) {
+        if (checkpoint.steeringHashes?.length || checkpoint.steeringNames?.length) {
+          throw new Error('Las indicaciones del operador no coinciden con el despacho del worker.')
+        }
+      } else if (!Object.hasOwn(launch, 'steering')) {
         if (workerAttempts >= state.task.workflow.maxAttempts) {
           throw new Error('Falta el registro de las indicaciones del operador y se alcanzó workflow.maxAttempts. Revisá el worktree.')
         }
@@ -404,7 +410,7 @@ export async function resumeRun({ directory, root, id, agent }) {
       const { rejected } = state.flow
       if (digest === stopped.candidate.digest || (tree && tree === stopped.candidate.tree)) {
         throw new Error('El candidato no cambió desde ' + (rejected ? 'el rechazo.' : 'la pausa. ' +
-          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts)) +
+          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts ?? 0)) +
           ' Corregí el worktree antes de reanudar.')
       }
       stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
@@ -676,7 +682,10 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
     if (block) {
       if (!state.workerAttempts) block.prepare()
-    } else if (workflow && !state.workerAttempts && !state.integrating) requireCleanWorkspace(workspace)
+    } else if (workflow && !state.workerAttempts && !state.integrating && !task.pullRequest) {
+      // A pull request can be fixed by hand before any worker: the checks and the review judge it.
+      requireCleanWorkspace(workspace)
+    }
     let roleTask = task
     const inputBytes = task.context ? Buffer.byteLength(task.context, 'utf8') : 0
     if (workflow && task.compressContext && inputBytes > contextCompressionThreshold) {

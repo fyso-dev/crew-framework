@@ -165,7 +165,8 @@ function display(directory, event, { details = false, position } = {}) {
     case 'awaiting-approval': if (event.flow) detail = message + '\n' + event.flow; break
   }
   if (event.stage && type !== 'publication') {
-    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, 'intento ' + event.attempt, event.provider,
+    // Validating a pull request starts before any worker, at attempt zero.
+    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, event.attempt !== 0 && 'intento ' + event.attempt, event.provider,
       event.model, detail].filter(Boolean).join(' · ')
   }
   if (position) detail = [detail, position].filter(Boolean).join(' · ')

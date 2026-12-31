@@ -245,6 +245,13 @@ function shownPlan(run) {
   return [run.plan, '', fence, route, fence].join('\n')
 }
 
+// Which commit of a pull request is known to be good, and whether Crew wrote it.
+function validation(run) {
+  if (run?.phase !== 'review') return { validated: null, pushed: false }
+  // Without fixes the head itself passed. Unpublished fixes are not a commit yet.
+  return { validated: run.outcome.candidate.tree ? null : run.task.pullRequest.source.head, pushed: false }
+}
+
 export async function readRequests(directory, id) {
   const requests = requestDirectory(directory)
   const known = runIds(requests)
@@ -264,6 +271,9 @@ export async function readRequests(directory, id) {
       reason: run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null,
       pr: publicationStatus(run)?.url ?? null,
       ...(request.pullRequest && { pullRequest: { ...request.pullRequest } }),
+      ...(id !== undefined && request.pullRequest && {
+        pullRequest: { ...request.pullRequest, ...validation(run) },
+      }),
       ...(id !== undefined && {
         goal: request.goal, files: request.files ?? null, criteria: request.criteria ?? null, plan: shownPlan(run),
       }),
