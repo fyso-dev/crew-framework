@@ -146,6 +146,17 @@ test('a flow does not start while a session linked to its task is working', asyn
   for (const lock of unrelated) await lock.release()
 })
 
+test('a flow does not reuse a session name that belongs to another task', async t => {
+  const p = await project(t)
+  const options = {...p.options,task:'app-7'}
+  linkTask(p.state,'app-7',{task:'a/other#9'})
+  const refused = /Session app-7 already belongs to task a\/other#9/
+  await assert.rejects(checkStart(options),refused)
+  await assert.rejects(startFlow(options),refused)
+  assert.deepEqual(await flowViews(p.state),[])
+  assert.equal(p.dagu.starts.length,0)
+})
+
 // Exercise the real CLI reservation and scheduler. Dagu and the provider are
 // in-memory fixtures. Even a completed run with a verdict is not a product
 // grade or an independent review of a commit without a PR head binding.

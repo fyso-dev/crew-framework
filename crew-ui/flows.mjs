@@ -368,6 +368,14 @@ export async function flowTaskKeys(state) {
   return keys
 }
 
+// A session keeps its first task, and the stages of a flow report under the session named like the flow's task.
+function requireOwnSession(state, run) {
+  if (run.adapter === 'etendo') return
+  const link = readTaskLinks(state).sessions.get(run.task)
+  if (link && link.key !== run.task)
+    throw Error('Session ' + run.task + ' already belongs to task ' + link.task + '; a flow cannot use that name')
+}
+
 async function requireIdle(state, run) {
   const sessions = sessionNames(run)
   // Numbered projects may predate flow records entirely.
@@ -737,6 +745,7 @@ export async function checkStart({workspace, state, flow, task, prompt, model = 
   const policy = await launchPolicy(state, launch.steps, board)
   if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
+  requireOwnSession(state,run)
   await requireIdle(state,run)
   checkPrompts(state, run, launch.spec)
 }
@@ -783,6 +792,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board},
         {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
+      requireOwnSession(state,run)
       await requireIdle(state,run)
       checkPrompts(state, run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
