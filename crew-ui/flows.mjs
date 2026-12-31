@@ -2667,11 +2667,22 @@ async function localText(state, relative, limit, offset = 0) {
 // Legacy timeline entries lack attemptId. Cache only the exact job identifier,
 // and revalidate the job on every read. Skip ambiguous matches.
 const legacyJobs = new Map()
+// Job names are random UUIDs, so only the file time says which finished last.
+async function recentJobs(state) {
+  const done = join(state,'scheduler','done')
+  const ids = (await readdir(done)).filter(f => f.endsWith('.json')).map(f => f.slice(0,-5))
+    .filter(id => uuidPattern.test(id))
+  if (ids.length <= 512) return ids
+  const dated = await Promise.all(ids.map(id => lstat(join(done,id + '.json'))
+    .then(info => ({id,time:info.mtimeMs}), error => { if (error.code !== 'ENOENT') throw error })))
+  return dated.filter(Boolean).sort((a,b) => b.time - a.time || a.id.localeCompare(b.id))
+    .slice(0,512).map(job => job.id)
+}
+
 async function matchingJob(state, task, event, sessionId) {
   const key = join(state,sessionId)
   const known = event.jobId ?? event.attemptId ?? legacyJobs.get(key)
-  const ids = known ? [known] : (await readdir(join(state,'scheduler','done')))
-    .filter(f => f.endsWith('.json')).slice(-512).map(f => f.slice(0,-5))
+  const ids = known ? [known] : await recentJobs(state)
   let match
   for (const id of ids) {
     if (!uuidPattern.test(id)) continue
