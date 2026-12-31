@@ -45,7 +45,160 @@ caso desde cero con dos commits locales de prueba. No requiere sesión ni tokens
 | `--fixture repair --attempts 1` | El revisor pide cambios y se agota el presupuesto. |
 | `--fixture repair --attempts 2` | La corrección usa el hallazgo recibido dentro de la misma ejecución. |
 
-## Pareja con inferencia real
+## Chat Completions offline
+
+Para probar el protocolo de texto y JSON con respuestas programadas, en Linux con
+Docker local y ambas revisiones del ejemplo disponibles, corré lo siguiente
+desde la raíz de Crew. No agregues claves. Cada prueba tiene su propia reserva.
+
+```sh
+salida=$(mktemp -d)
+node factory/evals/chat.mjs --offline "$salida/control"
+node factory/evals/lab.mjs --report "$salida/control" --export "$salida/informe"
+node factory/evals/chat.mjs --offline "$salida/defecto" --fixture false-positive
+node factory/evals/lab.mjs --report "$salida/defecto" --export "$salida/rechazo"
+```
+
+El control devuelve 0. En el segundo ejemplo, tanto la ejecución como la
+consulta devuelven 1 por diseño. Buscá `opaque-pairs` en los resultados y abrí
+`report.html`. El defecto pasa el check visible y la revisión programada. El
+control externo detecta que dos combinaciones de cliente y clave colisionan.
+Ante un 2, conservá el directorio y consultá los recibos. La opción `--help`
+describe la entrada disponible. No hay selector de URL, cuenta o modelo.
+
+El adaptador local interpreta solicitudes Chat Completions y respuestas de
+texto o JSON con una sola opción. Un intercambio inicial y hasta tres por
+lado ejercitan el protocolo con datos sintéticos. El plan y los archivos
+deben coincidir con las huellas que entrega Factory en la siguiente etapa.
+El proceso que adapta eventos para Factory se llama `codex` sólo por el
+protocolo que hablan estas revisiones. Todas las respuestas se programan
+localmente. Este ensayo no mide modelos, tokens, facturación ni cuota.
+
+Se usa una imagen local común que se arma con Node, Git, `ps` y sus bibliotecas
+del sistema, sin descargas. Cada motor corre en su propio contenedor sin red
+ni montajes del host, como usuario sin privilegios, con raíz de solo lectura
+y un directorio temporal descartable. El informe identifica los motores,
+la imagen y la huella del laboratorio. El SHA del laboratorio queda sin dato
+si hay cambios locales.
+
+Como control separado, fuera de los tiempos de entrega, el monitor de alcance
+ve un archivo temporal durante una sola lectura y otro que permanece. La
+base `687cb065` bloquea ambos. La candidata `feceb246` admite el primero tras
+el cambio de nombre y sigue bloqueando el segundo. Las revisiones sucesivas de
+PR que también cambiaron entre esos commits quedan fuera del caso. El control
+no demuestra una reducción de intervenciones.
+
+## Piloto manual con Groq
+
+El [workflow](../../../.github/workflows/groq-lab.yml) corre una prueba inicial
+de inferencia y, si pasa, un único par. Usá este recorrido para Groq. Requiere
+revisión e integración previa del workflow y sus dependencias en `main`.
+[GitHub sólo permite el despacho manual de workflows en la rama predeterminada](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+Mientras el cambio esté en un PR, el ensayo de Actions usa respuestas programadas.
+El estado verde de ese ensayo deja sin verificar el acceso al proveedor real.
+
+### Antes de lanzar
+
+1. Con la cuenta responsable de la clave de Actions `GROQ_API_KEY`, comprobá en
+   [Billing](https://console.groq.com/settings/organization/billing) que la
+   organización del proyecto está en **Free** y que el proyecto permite
+   [`openai/gpt-oss-120b`](https://console.groq.com/docs/model/openai/gpt-oss-120b).
+   No pegues claves en inputs, comentarios ni archivos del laboratorio.
+   Si el plan es de pago o no podés verificarlo, detenete.
+2. En [Limits](https://console.groq.com/settings/organization/limits) y el consumo
+   del proyecto verificá la [cuota vigente](https://console.groq.com/docs/rate-limits).
+   La referencia Free para este modelo es 10 solicitudes por minuto, 100 por día,
+   8.000 tokens por minuto y 200.000 por día. Puede variar por cuenta.
+   Dejá margen para siete solicitudes y 46.848 tokens del día, con una ventana
+   de un minuto libre antes de arrancar. Evitá uso concurrente de esa cuota.
+3. Conciliá intentos previos del piloto con los recibos de Actions y el registro
+   del proveedor. Si falta una respuesta o hay una reserva sin cerrar, investigá
+   antes de lanzar otro par. Verificá por separado el presupuesto de Actions.
+4. Confirmá que el SHA completo de `main` coincide con el código revisado,
+   incluidos el workflow, las acciones locales y el adaptador. En **Actions →
+   Crew Groq lab → Run workflow** elegí `main`. Cargá `trusted_sha` con ese
+   SHA de 40 caracteres, `free_plan` con `GROQ_FREE_CONFIRMED` y `quota` con
+   `QUOTA_AND_HISTORY_VERIFIED`. Enviá una sola vez y guardá el ID del run.
+   El workflow rechaza un reintento del mismo run. Un nuevo despacho manual
+   crea una identidad nueva. La persona que lo autoriza debe revisar el historial.
+
+### Alcance y presupuesto fijos
+
+La semilla es `68b8851dc9e89c0fc1b331eec5032e9e0dd89354`. Los dos commits
+completos son los del ejemplo inicial. El [cambio de motor](https://github.com/fyso-dev/crew-framework/compare/687cb065b773d5f1cdc0ad3dc6f06fc4b24c11e3...feceb2463c18e4dcf027e5c4273226e10511d65d)
+incluye el monitor de alcance. El par del PR que compara base y head puede
+tener motores idénticos y se informa por separado. Las dos revisiones históricas
+reciben la misma imagen, criterios, configuración y presupuesto, sin memoria ni
+contexto del otro lado. La posición de la base es fija y la muestra es de un caso.
+
+| Etapa | Límite de texto entrante en bytes UTF-8 | Máximo de tokens de salida |
+| --- | ---: | ---: |
+| Prueba inicial, una vez | 96 | 128 |
+| Plan, por motor | 3.072 | 768 |
+| Implementación, por motor | 4.608 | 2.304 |
+| Revisión, por motor | 6.200 | 896 |
+
+Antes de enviar se presupuesta un token por byte de texto y se reservan
+512 tokens para el formato del chat. Con la salida completa, incluido el
+razonamiento, son hasta 736, 4.352, 7.424 y 7.608 tokens respectivamente.
+Es una estimación conservadora. El adaptador verifica luego el uso declarado
+por el proveedor y se detiene si excede la reserva.
+
+El proveedor envía únicamente los datos sintéticos fijados por huella y las
+respuestas previas necesarias del mismo lado a
+[Chat Completions](https://console.groq.com/docs/api-reference).
+Usa esfuerzo bajo, temperatura 0,1, semilla 188, respuesta de texto para el plan
+y JSON para los cambios y la revisión. La semilla no garantiza texto idéntico.
+Sin herramientas, redirecciones, proveedor alternativo ni reintentos.
+Se separan los inicios de solicitudes al menos 61 s y se limita cada respuesta
+a 30 s y 64 KiB. Factory tiene 480 s por motor, un intento y tres llamadas como
+máximo. Los jobs del proveedor y Factory tienen 21 minutos cada uno.
+De la primera a la séptima solicitud transcurren al menos 366 s. Del plan a
+la revisión de un motor hay al menos 122 s. El plazo por lado contempla además
+la pausa desde la última solicitud anterior, tres respuestas y el intercambio
+entre jobs. `quotaWaitMs` mide la espera impuesta por el adaptador y `networkMs`
+la consulta al proveedor. `withoutQuotaWaitMs` descuenta sólo la pausa programada.
+Incluye el traslado de mensajes por Actions y la evaluación. Los tres campos
+quedan sin dato en la simulación.
+
+Se exige una respuesta `OK`, el modelo solicitado, uso verificable y cabeceras
+de cuota compatibles. Se corta ante errores, cuota insuficiente, resultado
+ambiguo o uso superior a 768 tokens iniciales o 7.680 por etapa. Estos últimos
+topes se verifican **al recibir el consumo**. El límite de bytes acota la entrada
+antes del envío. Un corte posterior no anula un consumo ya ocurrido. La prueba
+inicial es una llamada real y se cuenta aparte de cada entrega. Los importes
+siguen sin dato hasta cotejar facturación. Las cabeceras no prueban el plan
+Free, la cuota diaria de tokens ni un costo de cero.
+
+### Separación de procesos y recuperación
+
+Un control local sin clave precede a los dos jobs. Sólo el paso del adaptador en
+`provider` recibe la clave. Ese runner verifica la semilla y arma las solicitudes
+sin leer el repositorio del candidato. En otro runner, `factory` ejecuta
+`chat.mjs --actions` sin clave. Usa contenedores desechables sin red, montajes
+del host ni privilegios, con raíz de solo lectura, memoria de 768 MiB y tope de
+128 procesos. Si Docker no confirma esos controles, no pide la prueba inicial.
+Cada motor llama a un adaptador local que habla el protocolo de eventos de
+`codex` que exigen esas versiones de Factory. No se invoca el CLI real de Codex.
+Factory gobierna el plan, el trabajo, los checks y la revisión. El revisor usa
+otra solicitud del mismo modelo. La aceptación independiente la decide el código.
+
+Los dos jobs intercambian artefactos `tmp-…bin` del mismo run, con un día de
+retención. El saludo inicial contiene una clave pública efímera y la huella del
+manifiesto. Los mensajes posteriores usan X25519, HKDF y AES-GCM, ligados al run,
+intento, SHA, emisor y posición. El proveedor acepta sólo la etapa prevista y
+huellas de sus propias respuestas. Esperar un artefacto no repite la inferencia.
+Si falla el check visible, ese lado omite la revisión sin gastar otra solicitud.
+
+Desde el resumen del run abrí el HTML y descargá el ZIP con `receipts.json`,
+`test-results.json` y `report.md`. Compará la huella `manifest` y cada reserva con
+el archivo `crew-groq-provider-…` del otro runner. `api-status.json` informa
+el estado del intercambio. Que falte el recibo final no demuestra que no hubo
+consumo. Conservá los archivos antes de que expiren a los 14 días. Ante un
+corte, cotejá horarios UTC, tokens y respuestas con los registros de Groq antes
+de decidir. Tiempo de runners y almacenamiento de Actions se controlan aparte.
+
+## Pareja local con Codex
 
 Revisá antes la cuota y el costo de tu sesión habitual de ChatGPT en Codex CLI.
 La ejecución consume inferencia. Con `--live` se deshabilitan las repeticiones

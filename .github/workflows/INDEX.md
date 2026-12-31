@@ -4,6 +4,8 @@
 
 `factory-tests.yml` runs the Factory suite, builds its standalone package and validates the historical eval cases without inference.
 
-`learning-lab.yml` runs one offline Factory pair on the exact PR base and head for relevant changes. Its summary links the standalone HTML report and a separate archive with the Markdown summary, receipts and acceptance tests for that run, attempt and head.
+`learning-lab.yml` runs the exact PR base and head offline on relevant changes. A separate two-runner rehearsal uses fixed historical engines with scripted Chat Completions replies and no secret. Each report links HTML, Markdown, receipts and acceptance tests for the run, attempt and head.
+
+`groq-lab.yml` requires a manual first dispatch on a reviewed main SHA, confirmation of the Free plan, available quota and reconciled history. Only the provider step receives the key. Factory runs on a different runner. See the [pilot guide](../../factory/evals/lab/README.md#piloto-manual-con-groq).
 
 `factory-llmlint.yml` loads Factory audit rules from the pull request base and prepares the Factory diff without inference.

@@ -147,6 +147,8 @@ test('runs exact revisions once, preserves evidence and joins only complete obse
   assert.equal(exported.runs[0].through, report.runs[0].through)
   const markdown = readFileSync(join(published, 'report.md'), 'utf8')
   const html = readFileSync(join(published, 'report.html'), 'utf8')
+  assert.ok(html.includes('El control externo comparó las respuestas de cada entrega'))
+  assert.ok(!html.includes('Factory detuvo al menos una entrega'))
   for (const expected of [fx.candidate, fx.baseline, 'Proveedor simulado', 'Aceptación completa', item.headline, item.base,
     'Sin dato', 'Ahorro sin medir', 'Próximo paso', 'width=device-width', '@media(max-width:', "default-src 'none'"]) {
     assert.ok(html.includes(expected), expected)
@@ -200,7 +202,7 @@ test('independent acceptance rejects a collision despite a green suite and an ap
 // Mutate only the simulated worker's answer, leaving the graded case and its seed intact.
 function faultyAnswer(t, alter) {
   const fx = setup(t)
-  for (const part of ['lab.mjs', 'lab', 'lib']) {
+  for (const part of ['lab.mjs', 'chat.mjs', 'lab', 'lib']) {
     cpSync(join(factory, 'evals', part), join(fx.repo, 'factory/evals', part), { recursive: true })
   }
   const patch = join(fx.repo, 'factory/evals/lab/cases/reservas/reference.patch')

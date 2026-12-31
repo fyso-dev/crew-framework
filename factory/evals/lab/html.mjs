@@ -14,7 +14,17 @@ const actor = { plan: 'Plan', worker: 'Implementación', review: 'Revisión' }
 const turn = { started: 'inicio sin cierre', failed: 'fallo informado', completed: 'cierre informado', unconfirmed: 'sin confirmar' }
 const reason = {
   'provider-filesystem': 'El proveedor informó un problema de acceso al sistema de archivos.',
-  'provider-exit': 'El CLI del proveedor terminó con error. La salida por sí sola no confirma si hubo inferencia.',
+  'provider-exit': 'El proveedor terminó con error. La salida por sí sola no confirma si hubo inferencia.',
+  'provider-unconfirmed': 'Falta una respuesta verificable del proveedor.',
+  'channel-unconfirmed': 'No se pudo verificar el intercambio entre los dos jobs.',
+  'quota-unconfirmed': 'Los límites devueltos por Groq no coinciden con los previstos.',
+  'usage-unconfirmed': 'No se pudo verificar el recibo de tokens.',
+  'token-limit': 'La respuesta superó el presupuesto.',
+  'size-limit': 'El contenido superó el tamaño permitido.',
+  'invalid-edits': 'La respuesta no respetó la lista de archivos.',
+  'invalid-review': 'La revisión no cumplió el formato solicitado.',
+  'invalid-smoke': 'La prueba inicial no devolvió la respuesta esperada.',
+  'unexpected-request': 'El pedido no coincide con la etapa o la huella esperada.',
   'model-unavailable': 'El modelo solicitado no estaba disponible.',
   'transport': 'El proveedor informó un error de conexión.',
   'authentication': 'El proveedor no pudo autenticar la sesión.',
@@ -39,6 +49,11 @@ function comparison(pair, tests, item, multiple) {
     ['Fase de Factory', run => run.reason === 'not-started' ? 'Sin iniciar' : phase[run.phase] ?? unknown],
     ['Revisión final', run => review[run.reviews?.at(-1)?.verdict] ?? unknown],
     ['Tiempo total', run => value(run.elapsedMs, ' ms')],
+    ...('quotaWaitMs' in pair[0] ? [
+      ['Espera por cuota', run => value(run.quotaWaitMs, ' ms')],
+      ['Total sin esa espera', run => value(run.withoutQuotaWaitMs, ' ms')],
+      ['Red y proveedor', run => value(run.networkMs, ' ms')],
+    ] : []),
     ['Tiempo en Factory', run => value(run.factoryMs, ' ms')],
     ['Reintentos', run => value(run.retries)],
     ['Ejecuciones duplicadas', run => value(run.duplicates)],
@@ -72,10 +87,46 @@ function evidence(run) {
     ].join('') + '</dl></details>'
 }
 
+function chatEvidence({ api, config, runs }) {
+  const real = config.provider === 'groq'
+  const smoke = api[0]
+  const error = api.find(row => row.outcome !== 'ok')
+  const last = api.findLast(row => row.rpd !== null)
+  const blocked = flag => flag == null ? unknown : flag ? 'Bloqueó' : 'Permitió'
+  return `<section class="panel">
+    <h2>Groq · ${real ? 'registro del proveedor' : 'ensayo sin inferencia'}</h2>
+    <p class="sub">${real ? 'La prueba inicial se informa aparte. El total sin espera por cuota incluye red, proveedor, intercambio entre jobs y evaluación.' :
+      'Las respuestas están programadas. El tiempo incluye el intercambio de mensajes y no mide la velocidad del modelo.'}</p>
+    <dl>
+      ${entry('Modelo fijado', code(config.model) + ' · Chat Completions · esfuerzo bajo')}
+      ${entry('Prueba inicial', smoke?.outcome === 'ok' ? real ? 'Respuesta OK · ' + value(smoke.total, ' tokens') : 'Respuesta OK simulada' : 'Sin confirmar')}
+      ${entry('Protocolo', api.length + ' de hasta 7 operaciones reservadas, incluida la prueba inicial.' + (real ? '' : ' Sin conexión con Groq.'))}
+      ${entry('Presupuesto', 'Hasta 46.848 tokens en total. Se reserva margen de formato y se incluye el razonamiento en la salida. En modo real hay al menos 61 s entre solicitudes y 30 s de espera máxima por respuesta. Sin reintentos.')}
+      ${entry('Ritmo del piloto', 'Siete solicitudes ocupan al menos 366 s entre el primer y el último inicio. Es una pausa programada por cuota.')}
+      ${real ? entry('Límites observados', last ? value(last.rpd) + ' solicitudes por día y ' + value(last.tpm) + ' tokens por minuto. ' +
+        value(last.remaining) + ' solicitudes diarias restantes en el último recibo.' : unknown) : ''}
+      ${error ? entry('Detención', code(error.outcome) + ' · ' + (reason[error.outcome] ?? 'Resultado incierto.')) : ''}
+      ${entry('Aislamiento', 'Contenedores sin red ni credenciales. ' + (config.resourceLimits ?
+        'Docker informó límites de memoria y procesos disponibles.' : 'Límites de recursos sin verificar.'))}
+      ${entry('Costo de inferencia', real ? 'El operador declaró el plan Free. Los tokens no acreditan el importe facturado. Sin comprobante.' : 'Sin inferencia. El costo de un piloto real sigue sin medirse.')}
+      ${entry('Costo de Actions', 'Cómputo y almacenamiento por separado. Sin comprobante.')}
+    </dl>
+    ${runs.every(run => run.scopeProbe) ? `<h3>Control del motor fuera del tiempo de entrega</h3>
+      <p class="detail">Un editor escribe un archivo temporal y lo renombra al guardar. En otro ensayo deja el archivo fuera del alcance autorizado.</p>
+      <table><thead><tr><th scope="col">Monitor de alcance</th><th scope="col">Base</th><th scope="col">Candidata</th></tr></thead>
+      <tbody>${row('Temporal renombrado', runs.map(r => blocked(r.scopeProbe.temporaryBlocked)))}
+      ${row('Archivo persistente', runs.map(r => blocked(r.scopeProbe.persistentBlocked)))}</tbody></table>
+      <p class="note">La prueba distingue los motores. No mide la frecuencia del problema ni evalúa las revisiones sucesivas de un PR.</p>` : ''}
+  </section>`
+}
+
 // No external assets, scripts or requests. The downloads contain the same projected JSON as the ZIP.
 export function html(report, results, item) {
   const { runs, config, actions, compared } = report
-  const simulated = config.provider === 'fixture'
+  const groq = config.provider === 'groq'
+  const chat = groq || config.provider === 'chat-fixture'
+  const simulated = config.provider === 'fixture' || config.provider === 'chat-fixture'
+  const label = groq ? 'Groq · piloto solicitado' : chat ? 'Groq simulado · sin inferencia' : simulated ? 'Proveedor simulado' : 'Piloto con Codex'
   const accepted = runs.filter(run => run.accepted).length
   const ok = compared && accepted === runs.length
   const pairs = runs.filter(run => run.arm === 'baseline').map(base =>
@@ -84,15 +135,19 @@ export function html(report, results, item) {
   const observed = runs.every(run => run.avoidable !== null)
   const same = runs[0].engine === runs[1].engine
   const first = runs.find(run => run.accepted === null)
-  const scope = simulated
+  const scope = groq ? 'Se solicitó GPT-OSS 120B en Groq. Factory decide las etapas y ejecuta los controles sobre el servicio sintético.' :
+    chat ? 'Factory ejecutó el flujo con respuestas programadas para GPT-OSS 120B. Esta prueba no mide la calidad del modelo.' : simulated
     ? 'La prueba usa Factory y Git con un proveedor simulado. La implementación y los veredictos están programados.'
     : 'Se solicitó Codex en modo de solo texto. Cada etapa usa una sesión efímera y recibe únicamente el contexto del caso.'
   const detail = first
     ? (reason[first.reason] ?? 'Falta un resultado verificable.') +
       (runs.some(run => run.reason === 'not-started') ? ' La comparación se detuvo antes del siguiente lado.' : '')
-    : 'El control externo comparó las respuestas de cada entrega con los resultados esperados.'
+    : results.tests.some(test => Object.values(test.external).includes(null))
+      ? 'Factory detuvo al menos una entrega antes de la aceptación externa.' :
+      'El control externo comparó las respuestas de cada entrega con los resultados esperados.'
   const next = !compared ? 'Revisá el recibo pendiente antes de iniciar otra tarea. Conservá la reserva para evitar un segundo despacho.' :
     !ok ? 'Revisá el primer criterio fallido y la revisión asociada. Conservá este caso como regresión.' :
+    chat && simulated ? 'El piloto real requiere una revisión confiable en main. Verificá el plan Free y la cuota de la organización antes del lanzamiento manual.' :
     simulated ? 'Para evaluar el modelo, corré un par con inferencia autorizada y registrá cada intervención humana.' :
     'Repetí con otros casos equivalentes y observación completa antes de decidir si conviene adoptar el cambio.'
   return `<!doctype html>
@@ -112,7 +167,7 @@ export function html(report, results, item) {
 <main>
   <section class="panel hero">
     <div>
-      <div class="eyebrow">${simulated ? 'Proveedor simulado' : 'Piloto con Codex'} · ${when(runs[0].startedAt)}</div>
+      <div class="eyebrow">${label} · ${when(runs[0].startedAt ?? report.api?.[0]?.startedAt)}</div>
       <h1>${escape(item.headline)}</h1>
       <p class="lead">${escape(item.request)}</p>
     </div>
@@ -145,6 +200,7 @@ export function html(report, results, item) {
       <article class="panel"><h3>Próximo paso</h3><p>${next}</p></article>
     </aside>
   </div>
+  ${chat ? chatEvidence(report) : ''}
   <section class="panel tests" id="pruebas">
     <h2>Pruebas del servicio</h2>
     <p class="sub">La suite visible corre en Factory. Los demás controles se aplican desde fuera del candidato.</p>
@@ -155,7 +211,9 @@ export function html(report, results, item) {
     <dl>
       ${entry('Experimento', code(report.experiment))}
       ${actions ? entry('GitHub Actions', 'Run ' + actions.run + ' · intento ' + actions.attempt) : ''}
-      ${entry('Proveedor', simulated ? 'Simulado · ' + code(config.scenario) + ' · sin modelo' : 'Codex · modelo solicitado ' + code(config.model))}
+      ${entry('Proveedor', groq ? 'Groq · modelo solicitado ' + code(config.model) :
+        simulated ? 'Simulado · ' + code(config.scenario) + ' · sin modelo' : 'Codex · modelo solicitado ' + code(config.model))}
+      ${chat ? entry('Commit del laboratorio', code(config.harnessCommit)) + entry('Imagen SHA-256', code(config.image)) : ''}
       ${entry('Memoria', config.memory.mode === 'off' ? 'Desactivada' : 'Lección aprobada · ' + code(config.memory.digest))}
       ${entry('Límite por lado', config.maxAttempts + (config.maxAttempts === 1 ? ' intento' : ' intentos') + ' · hasta ' + config.maxCalls + ' llamadas · ' + config.timeoutSeconds + ' s de Factory')}
       ${entry('Entorno', 'Node ' + escape(config.node ?? 'sin dato') + ' · Git ' + escape(config.git ?? 'sin dato') + (config.version ? ' · ' + escape(config.version) : ''))}

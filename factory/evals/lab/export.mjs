@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { loadCases, UsageError } from '../lib/harness.mjs'
 import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
+import { errors, limits, model, revisions, stages } from './chat/policy.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
 const number = value => Number.isFinite(value) && value >= 0 ? value : null
@@ -15,7 +16,20 @@ const usage = row => ({ input: number(row.input), cached: number(row.cached), ou
 const reasons = ['accepted', 'acceptance-failed', 'not-started', 'timeout', 'unconfirmed', 'evidence-unavailable',
   'review-exhausted', 'check-exhausted', 'check-repeated', 'run-unconfirmed', 'dispatch-unconfirmed',
   'workspace-mismatch', 'delivery-unconfirmed', 'acceptance-unconfirmed', 'authentication', 'model-unavailable',
-  'quota', 'transport', 'unsupported-cli', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits']
+  'quota', 'transport', 'unsupported-cli', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits', ...errors]
+
+function operation(row) {
+  return {
+    index: number(row.index), manifest: digest(row.manifest), arm: pick(row.arm, ['smoke', 'baseline', 'candidate']),
+    stage: pick(row.stage, ['smoke', ...stages]), request: digest(row.request), response: digest(row.response),
+    startedAt: date(row.startedAt), elapsedMs: number(row.elapsedMs), outcome: pick(row.outcome, ['ok', ...reasons]),
+    model: pick(row.model, [model]), sentAt: date(row.sentAt), httpStatus: number(row.httpStatus),
+    inputBytes: number(row.inputBytes), budgetTokens: number(row.budgetTokens),
+    quotaWaitMs: number(row.quotaWaitMs), networkMs: number(row.networkMs),
+    ...usage(row), total: number(row.total), reasoning: number(row.reasoning),
+    rpd: number(row.rpd), tpm: number(row.tpm), remaining: number(row.remaining), tokens: number(row.tokens),
+  }
+}
 
 function receipt(run) {
   return {
@@ -26,6 +40,11 @@ function receipt(run) {
     accepted: flag(run.accepted), reason: pick(run.reason, reasons), exitCode: number(run.exitCode),
     startedAt: date(run.startedAt), finishedAt: date(run.finishedAt), elapsedMs: number(run.elapsedMs),
     factoryMs: number(run.factoryMs), retries: number(run.retries), duplicates: number(run.duplicates),
+    ...('quotaWaitMs' in run && { quotaWaitMs: number(run.quotaWaitMs), networkMs: number(run.networkMs),
+      withoutQuotaWaitMs: number(run.withoutQuotaWaitMs) }),
+    ...(run.scopeProbe && { scopeProbe: {
+      temporaryBlocked: flag(run.scopeProbe.temporaryBlocked), persistentBlocked: flag(run.scopeProbe.persistentBlocked),
+    } }),
     interventions: number(run.interventions), avoidable: number(run.avoidable), rescues: number(run.rescues),
     humanSeconds: number(run.humanSeconds), ...usage(run),
     attempts: run.attempts.map(row => ({
@@ -44,10 +63,13 @@ function receipt(run) {
   }
 }
 
-function markdown({ experiment, actions, config, runs, compared }, item, tests) {
+function markdown({ experiment, actions, config, runs, compared, api }, item, tests) {
   const show = value => value ?? 'sin dato'
   const result = value => value === true ? 'pasa' : value === false ? 'falla' : 'sin dato'
-  const mode = config.provider === 'fixture' ? 'Simulación del proveedor sin modelo · ' + config.scenario :
+  const real = config.provider === 'groq'
+  const mode = real ? 'Groq · piloto solicitado · ' + model :
+    api ? 'Groq · simulación sin inferencia · ' + config.scenario :
+    config.provider === 'fixture' ? 'Simulación del proveedor sin modelo · ' + config.scenario :
     'Proveedor real solicitado · Codex · ' + config.model + ' · solo texto'
   const rows = [
     '# Laboratorio de Crew · ' + item.id, '', item.summary, '', '**' + mode + '**', '',
@@ -59,6 +81,20 @@ function markdown({ experiment, actions, config, runs, compared }, item, tests) 
     '- Node ' + show(config.node) + ' · Git ' + show(config.git) + (config.version ? ' · ' + config.version : ''),
     '- Memoria ' + config.memory.mode + (config.memory.digest ? ' · ' + config.memory.digest : ''),
     '- Caso y controles SHA-256 `' + config.rubric + '`',
+    ...(api ? [
+      '- Modelo fijado `' + config.model + '` · hasta 7 solicitudes con prueba inicial · intervalo real mínimo de 61 s.',
+      '- Prueba inicial ' + show(api[0]?.outcome) + ' · operaciones reservadas ' + api.length +
+        ' · último resultado ' + show(api.at(-1)?.outcome) + '.',
+      ...runs.map(run => '- ' + run.arm + ' · espera por cuota (ms) ' + show(run.quotaWaitMs) +
+        ' · tiempo sin esa pausa (ms) ' + show(run.withoutQuotaWaitMs) + ' · red y proveedor (ms) ' + show(run.networkMs) + '.'),
+      real ? '- El operador declaró Free y cuota disponible. Los tokens no acreditan el importe facturado.' :
+        '- Respuestas programadas. No se consultó a Groq.',
+      '- Costos de inferencia, cómputo y almacenamiento de Actions sin comprobantes.',
+      '- Commit del laboratorio ' + show(config.harnessCommit) + '. Un checkout con cambios sólo se identifica por la huella del harness.',
+      ...runs.filter(run => run.scopeProbe).map(run => '- Control de alcance de ' + run.arm +
+        ' · temporal renombrado ' + (run.scopeProbe.temporaryBlocked ? 'bloqueado' : 'permitido') +
+        ' · archivo persistente ' + (run.scopeProbe.persistentBlocked ? 'bloqueado' : 'permitido') + '.'),
+    ] : []),
     '- Por lado, hasta ' + config.maxAttempts + (config.maxAttempts === 1 ? ' intento, ' : ' intentos, ') +
       config.maxCalls + ' llamadas y ' + config.timeoutSeconds + ' s de Factory.',
     '', '## Base y candidata', '',
@@ -89,14 +125,26 @@ function markdown({ experiment, actions, config, runs, compared }, item, tests) 
 export function exportEvidence(report, directory) {
   const { config, experiment } = report
   const [item] = loadCases(join(here, 'cases'), [config.case])
-  const provider = pick(config.provider, ['codex', 'fixture'])
+  const provider = pick(config.provider, ['codex', 'fixture', 'chat-fixture', 'groq'])
   if (!provider || config.seed !== item.base || config.criteria !== fingerprint(item.task.criteria) ||
       config.rubric !== rubric(item)) {
     throw new UsageError('El caso local no corresponde a este informe')
   }
   const runs = report.runs.map(receipt)
-  const { LAB_HEAD, LAB_BASE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
+  const chat = provider === 'chat-fixture' || provider === 'groq'
+  if (chat && (config.model !== model || config.memory.mode !== 'off' || fingerprint(config.limits) !== fingerprint(limits) ||
+      runs.length !== 2 || runs[0].commit !== revisions.baseline || runs[1].commit !== revisions.candidate ||
+      !Array.isArray(report.api))) throw new UsageError('Comparación de Groq incompatible')
+  const { LAB_HEAD, LAB_BASE, LAB_TRUSTED_SHA, LAB_MODE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
   let actions = null
+  if (chat && config.run && /^[1-9]\d*$/.test(config.run) && /^[1-9]\d*$/.test(config.actionAttempt)) {
+    actions = { run: config.run, attempt: config.actionAttempt }
+  }
+  if ((LAB_TRUSTED_SHA || LAB_MODE) && (!chat || !actions || actions.run !== GITHUB_RUN_ID ||
+      actions.attempt !== GITHUB_RUN_ATTEMPT || config.harnessCommit !== LAB_TRUSTED_SHA ||
+      LAB_MODE !== (provider === 'groq' ? 'groq' : 'offline'))) {
+    throw new UsageError('El informe de Groq no corresponde a este workflow')
+  }
   if (LAB_HEAD || LAB_BASE) {
     if (!/^\d+$/.test(GITHUB_RUN_ID) || !/^\d+$/.test(GITHUB_RUN_ATTEMPT) || provider !== 'fixture' ||
         config.scenario !== 'reference' || runs.length !== 2 || runs[0].commit !== LAB_BASE || runs[1].commit !== LAB_HEAD) {
@@ -116,10 +164,13 @@ export function exportEvidence(report, directory) {
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
     version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,
-    model: pick(config.model, ['gpt-6.2-sol']), binary: digest(config.binary),
+    model: pick(config.model, ['gpt-6.2-sol', model]), binary: digest(config.binary),
+    ...(chat && { harnessCommit: digest(config.harnessCommit), limits, image: digest(config.image.id.slice(7)),
+      resourceLimits: flag(config.image.resources), freeDeclared: provider === 'groq' ? true : null,
+      billingReceipt: null, actionsCostUsd: null }),
     memory: { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },
     maxAttempts: number(config.maxAttempts), maxCalls: number(config.maxCalls), timeoutSeconds: number(config.timeoutSeconds),
-  }, runs, compared: Boolean(report.comparison) }
+  }, runs, compared: Boolean(report.comparison), ...(chat && { api: report.api.map(operation) }) }
   mkdirSync(directory, { mode: 0o700 })
   save(join(directory, 'receipts.json'), evidence)
   const results = { ...identity, visibleChecks: item.task.checks, tests }

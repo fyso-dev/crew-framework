@@ -1,7 +1,9 @@
-import { existsSync, lstatSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJson, UsageError } from '../lib/harness.mjs'
 import { fingerprint, save } from './isolation.mjs'
+import { hash, limits, model, stages, thread } from './chat/policy.mjs'
 
 const unknown = { interventions: null, avoidable: null, rescues: null, humanSeconds: null }
 const count = n => Number.isSafeInteger(n) && n >= 0
@@ -18,6 +20,88 @@ function read(path) {
   const { sha256, ...record } = data || {}
   if (sha256 !== fingerprint(record)) throw new UsageError('Recibo ausente o alterado')
   return record
+}
+
+export function createPair(dir, config, revisions, repeats = 1) {
+  const slots = []
+  for (let repeat = 1; repeat <= repeats; repeat++) {
+    for (const arm of repeat % 2 ? arms : ['candidate', 'baseline']) {
+      const { commit, engine } = revisions[arm]
+      slots.push({ runId: 'lab-' + randomUUID(), arm, repeat, commit, engine })
+    }
+  }
+  const plan = { version: 1, experiment: randomUUID(), createdAt: new Date().toISOString(), config, slots }
+  seal(join(dir, 'manifest.json'), plan)
+  return plan
+}
+
+export async function executePair(dir, measure) {
+  const plan = read(join(dir, 'manifest.json'))
+  const manifest = fingerprint(plan)
+  for (const slot of plan.slots) {
+    const prefix = join(dir, slot.runId)
+    seal(prefix + '.claim.json', { runId: slot.runId, manifest })
+    const result = await measure(slot, plan.config)
+    seal(prefix + '.json', { ...result, manifest, ...slot })
+    compare(dir) // Detect reused sessions or worktrees before authorizing another slot.
+    if (result.accepted === null || result.duplicates !== 0) break
+  }
+  const report = compare(dir)
+  save(join(dir, 'comparison.json'), report)
+  return report
+}
+
+export function apiRecorder(dir) {
+  const manifest = fingerprint(read(join(dir, 'manifest.json')))
+  return (row, name) => seal(join(dir, 'api-' + row.index + '.' + name + '.json'), { manifest, ...row })
+}
+
+function apiReceipts(dir, manifest, runs, real) {
+  const receipts = []
+  const invalid = () => { throw new UsageError('Recibo de proveedor incompatible') }
+  const pending = new Set(readdirSync(dir).filter(name => name.startsWith('api-')))
+  const seen = new Set()
+  for (let index = 1; index <= limits.calls; index++) {
+    const prefix = join(dir, 'api-' + index)
+    if (!pending.delete('api-' + index + '.claim.json')) break
+    const claim = read(prefix + '.claim.json')
+    const receipt = pending.delete('api-' + index + '.result.json')
+      ? read(prefix + '.result.json') : { ...claim, outcome: 'unconfirmed' }
+    const previous = receipts.at(-1)
+    if (claim.manifest !== manifest || claim.index !== index || Object.keys(claim).some(k => claim[k] !== receipt[k]) ||
+        (previous && previous.outcome !== 'ok') ||
+        (index === 1 && (claim.arm !== 'smoke' || claim.stage !== 'smoke'))) invalid()
+    if (receipt.outcome === 'ok') {
+      if (!/^[a-f0-9]{64}$/.test(receipt.response) || seen.has(receipt.response) ||
+          !/^[a-f0-9]{64}$/.test(receipt.request)) invalid()
+      if (real) {
+        if (receipt.model !== model || receipt.rpd !== 100 || receipt.tpm !== 8000 || receipt.httpStatus !== 200 ||
+            !count(receipt.quotaWaitMs) || !count(receipt.networkMs) ||
+            !count(receipt.inputBytes) || receipt.inputBytes > limits.inputBytes[receipt.stage] ||
+            receipt.budgetTokens !== receipt.inputBytes + limits.formatAllowance + limits.output[receipt.stage] ||
+            !count(receipt.input) || !count(receipt.output) || receipt.total !== receipt.input + receipt.output ||
+            receipt.input > receipt.inputBytes + limits.formatAllowance ||
+            receipt.output > limits.output[receipt.stage] ||
+            receipt.total > (index === 1 ? limits.smokeTokens : limits.stageTokens)) invalid()
+      } else if (receipt.total != null || receipt.model != null) invalid()
+      seen.add(receipt.response)
+    }
+    receipts.push(receipt)
+  }
+  if (pending.size) invalid()
+  let position = 1
+  for (const run of runs) {
+    if (run.accepted === null) break
+    if (run.attempts.length !== (run.reason === 'check-exhausted' ? 2 : 3)) invalid()
+    for (const [i, attempt] of run.attempts.entries()) {
+      const row = receipts[position++]
+      if (row?.arm !== run.arm || row.outcome !== 'ok' || row.stage !== stages[i] || attempt.role !== row.stage ||
+          attempt.session !== hash(thread(row.response)) ||
+          ['input', 'output', 'cached', 'usd'].some(key => (row[key] ?? null) !== attempt[key])) invalid()
+    }
+  }
+  if (runs.every(run => run.accepted !== null) && receipts.length !== position) invalid()
+  return receipts
 }
 
 // Like paired-pilot, only a complete observer bound to the exact end of the run can supply a zero.
@@ -87,6 +171,18 @@ export function compare(dir, observations = []) {
     return { ...run, ...observed(run, observations) }
   })
   const report = { experiment, config, runs, comparison: null }
+  if (config.provider === 'chat-fixture' || config.provider === 'groq') {
+    report.api = apiReceipts(dir, fingerprint(manifest), runs, config.provider === 'groq')
+    for (const run of runs) {
+      // Smoke and inter-run setup are outside each Factory measurement.
+      const rows = report.api.filter(row => row.arm === run.arm)
+      run.quotaWaitMs = sum(rows.map(row => row.quotaWaitMs))
+      run.networkMs = sum(rows.map(row => row.networkMs))
+      run.withoutQuotaWaitMs = count(run.elapsedMs) && count(run.quotaWaitMs) && run.elapsedMs >= run.quotaWaitMs
+        ? run.elapsedMs - run.quotaWaitMs : null
+    }
+    if (!report.api.length || report.api.some(row => row.outcome !== 'ok')) return report
+  }
   if (runs.some(run => run.accepted === null || run.duplicates !== 0)) return report
   const [baseline, candidate] = arms.map(arm => totals(runs.filter(run => run.arm === arm)))
   const delta = Object.fromEntries(Object.keys(baseline).map(key => [key,
@@ -104,10 +200,19 @@ export function summary(report) {
   const lines = [config.case + ' · ' + config.provider + '/' + (config.scenario ?? config.model) +
     ' · memoria ' + config.memory.mode + ' · semilla ' + config.seed]
   const field = value => value ?? 'sin dato'
+  if (report.api) {
+    const smoke = report.api.find(row => row.arm === 'smoke')
+    const outcome = report.api.find(row => row.outcome !== 'ok')
+    lines.push((config.provider === 'groq' ? 'Groq · piloto solicitado' : 'Groq · simulación sin inferencia') +
+      ' · prueba inicial ' + field(smoke?.outcome) + ' · operaciones registradas ' + report.api.length +
+      (outcome ? ' · detención ' + outcome.outcome : ''))
+  }
   for (const run of report.runs) {
     const failed = Object.entries(run.checks ?? {}).filter(([, pass]) => !pass).map(([id]) => id)
     lines.push([run.arm + ' ' + run.repeat, run.commit, 'Factory ' + field(run.phase),
       run.reason + (failed.length ? ' (' + failed.join(', ') + ')' : ''), run.elapsedMs == null ? 'tiempo sin dato' : run.elapsedMs + ' ms',
+      ...(config.provider === 'groq' ? ['espera por cuota (ms) ' + field(run.quotaWaitMs),
+        'tiempo sin pausa por cuota (ms) ' + field(run.withoutQuotaWaitMs)] : []),
       'reintentos ' + field(run.retries), 'intervenciones ' + field(run.interventions),
       'tokens ' + field(run.input) + '/' + field(run.output), 'USD ' + field(run.usd), run.runId].join(' · '))
   }

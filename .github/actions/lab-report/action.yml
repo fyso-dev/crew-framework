@@ -1,0 +1,42 @@
+name: Informe de Groq
+description: Exporta únicamente campos tipados para el informe público del laboratorio.
+runs:
+  using: composite
+  steps:
+    - id: report
+      shell: bash
+      run: |
+        public="$(mktemp -d "$RUNNER_TEMP/groq-XXXXXX")/public"
+        status=0
+        node factory/evals/lab.mjs --report "$RUNNER_TEMP/groq-pair" --export "$public" || status=$?
+        test "$status" -le 2
+        cat "$public/report.md" >> "$GITHUB_STEP_SUMMARY"
+        html="$public/crew-groq-$LAB_MODE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LAB_TRUSTED_SHA.html"
+        mv "$public/report.html" "$html"
+        echo "html=$html" >> "$GITHUB_OUTPUT"
+        echo "dir=$public" >> "$GITHUB_OUTPUT"
+    - id: html
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.report.outputs.html }}
+        archive: false
+        if-no-files-found: error
+        retention-days: 14
+    - id: evidence
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: crew-groq-${{ env.LAB_MODE }}-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.LAB_TRUSTED_SHA }}
+        path: |
+          ${{ steps.report.outputs.dir }}/report.md
+          ${{ steps.report.outputs.dir }}/receipts.json
+          ${{ steps.report.outputs.dir }}/test-results.json
+        if-no-files-found: error
+        retention-days: 14
+    - shell: bash
+      env:
+        REPORT_URL: ${{ steps.html.outputs.artifact-url }}
+        EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
+      run: |
+        printf '\n**[Informe HTML](%s)** · [Recibos y pruebas](%s) · [Run %s, intento %s](%s/%s/actions/runs/%s/attempts/%s)\n' \
+          "$REPORT_URL" "$EVIDENCE_URL" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"

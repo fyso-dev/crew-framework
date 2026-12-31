@@ -4,16 +4,61 @@ on:
   pull_request:
     paths:
       - '.github/workflows/learning-lab.yml'
+      - '.github/workflows/groq-lab.yml'
+      - '.github/actions/lab-*/**'
       - 'factory/bin/**'
       - 'factory/src/**'
       - 'factory/package.json'
       - 'factory/evals/**'
       - 'factory/test/lab.test.js'
+      - 'factory/test/chat-lab.test.js'
+      - 'factory/test/groq-lab.test.js'
 
 permissions:
   contents: read
 
 jobs:
+  groq-offline:
+    name: Groq protocol (${{ matrix.side }}, offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [factory, provider]
+    env:
+      LAB_MODE: offline
+      LAB_SIDE: ${{ matrix.side }}
+      LAB_TRUSTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.LAB_TRUSTED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify checkout, workflow and synthetic task
+        run: node factory/evals/lab/chat/relay.mjs verify
+      - name: Start the scripted exchange without credentials
+        id: exchange
+        run: |
+          (
+            set +e
+            if [ "$LAB_SIDE" = factory ]; then
+              node factory/evals/chat.mjs --actions "$RUNNER_TEMP/groq-pair"
+            else
+              node factory/evals/lab/chat/dispatch.mjs
+            fi
+            echo "$?" > "$RUNNER_TEMP/lab-wire/done"
+          ) </dev/null >/dev/null 2>&1 &
+      - uses: ./.github/actions/lab-exchange
+      - name: Export the simulation on its exact harness revision
+        if: ${{ !cancelled() && matrix.side == 'factory' && steps.exchange.outcome == 'success' }}
+        uses: ./.github/actions/lab-report
+
   comparison:
     name: Inventory service (offline)
     runs-on: ubuntu-latest

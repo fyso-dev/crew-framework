@@ -7,6 +7,8 @@ import { validSessionId } from '../../src/codex.js'
 import { recordUsage } from '../../src/usage.js'
 import { UsageError } from '../lib/harness.mjs'
 import { executable, here, readFiles, save, sha } from './isolation.mjs'
+import { bridgeEvents } from './chat/bridge.mjs'
+import { errors } from './chat/policy.mjs'
 
 export const model = 'gpt-6.2-sol'
 const liveArgs = ['exec', '--json', '--ignore-user-config', '--ephemeral', '--sandbox', 'read-only',
@@ -60,7 +62,8 @@ export function install(box, item, config, live) {
   const options = join(box.root, 'provider.json')
   const visible = readdirSync(box.repo).filter(file => file !== '.git').sort()
   save(options, { root: box.root, visible, files: item.task.files, calls: config.maxCalls,
-    ...(live ? { live } : { scenario: config.scenario, patches: item.path, finding: item.finding }) })
+    ...(live?.bridge ? { bridge: live.bridge } :
+      live ? { live } : { scenario: config.scenario, patches: item.path, finding: item.finding }) })
   const script = '#!' + process.execPath + '\nimport(' + JSON.stringify(wrapper) + ').then(m => m.dispatch(' +
     JSON.stringify(options) + ')).catch(() => process.exitCode = 97)\n'
   writeFileSync(join(box.bin, 'codex'), script, { flag: 'wx', mode: 0o700 })
@@ -169,7 +172,7 @@ function infer({ live, root, visible, files }, role, prompt, slot) {
   return events
 }
 
-export function dispatch(path) {
+export async function dispatch(path) {
   const options = JSON.parse(readFileSync(path))
   const { root, calls } = options
   const args = process.argv.slice(2)
@@ -191,14 +194,15 @@ export function dispatch(path) {
       (slot > 1 && !existsSync(join(root, (slot - 1) + '.done')))) throw Error('unconfirmed')
   save(prefix + '.dispatch', { role, startedAt: new Date().toISOString() })
   try {
-    const events = options.live ? infer(options, role, prompt, slot) : simulate(options, role, prompt, slot)
+    const events = options.bridge ? await bridgeEvents(options.bridge, role, prompt)
+      : options.live ? infer(options, role, prompt, slot) : simulate(options, role, prompt, slot)
     const sessions = events.filter(event => event.type === 'thread.started')
     if (sessions.length !== 1 || !validSessionId(sessions[0].thread_id)) throw Error('unconfirmed')
     save(prefix + '.done', { session: sha(sessions[0].thread_id), finishedAt: new Date().toISOString() })
     for (const event of events) console.log(JSON.stringify(event))
   } catch (error) {
     const safe = ['model-unavailable', 'authentication', 'quota', 'transport', 'provider-exit',
-      'unsupported-cli', 'provider-filesystem', 'provider-changed', 'invalid-edits', 'unconfirmed']
+      'unsupported-cli', 'provider-filesystem', 'provider-changed', 'invalid-edits', 'unconfirmed', ...errors]
     save(prefix + '.error', { reason: safe.includes(error.message) ? error.message : 'unconfirmed' })
     process.exitCode = 97
   }

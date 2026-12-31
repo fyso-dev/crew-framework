@@ -1,0 +1,125 @@
+name: Crew Groq lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      trusted_sha:
+        description: SHA completo de main ya revisado
+        type: string
+        required: true
+      free_plan:
+        description: Escribí GROQ_FREE_CONFIRMED si verificaste el plan Free de la organización de esta clave
+        type: string
+        required: true
+      quota:
+        description: Escribí QUOTA_AND_HISTORY_VERIFIED si comprobaste los límites y que no haya intentos pendientes
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-groq-lab
+  cancel-in-progress: false
+
+env:
+  LAB_MODE: groq
+  LAB_TRUSTED_SHA: ${{ inputs.trusted_sha }}
+  LAB_DEFAULT: ${{ github.event.repository.default_branch }}
+  LAB_FREE: ${{ inputs.free_plan }}
+  LAB_QUOTA: ${{ inputs.quota }}
+
+jobs:
+  preflight:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'fyso-dev/crew-framework' &&
+      github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.sha == inputs.trusted_sha &&
+      inputs.free_plan == 'GROQ_FREE_CONFIRMED' && inputs.quota == 'QUOTA_AND_HISTORY_VERIFIED'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.LAB_TRUSTED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify checkout, workflow and synthetic task
+        run: node factory/evals/lab/chat/relay.mjs verify
+      - name: Verify both engines with scripted answers before any secret is available
+        run: node factory/evals/chat.mjs --offline "$RUNNER_TEMP/control"
+
+  provider:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 21
+    env:
+      LAB_SIDE: provider
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.LAB_TRUSTED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify checkout, workflow and synthetic task
+        run: node factory/evals/lab/chat/relay.mjs verify
+      - name: Start the provider for a single bounded exchange
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          (
+            set +e
+            node factory/evals/lab/chat/dispatch.mjs
+            echo "$?" > "$RUNNER_TEMP/lab-wire/done"
+          ) </dev/null >/dev/null 2>&1 &
+      - uses: ./.github/actions/lab-exchange
+      - name: Preserve provider receipts even if the consumer misses a reply
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crew-groq-provider-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.LAB_TRUSTED_SHA }}
+          path: ${{ runner.temp }}/lab-provider/api-*.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  factory:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 21
+    env:
+      LAB_SIDE: factory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.LAB_TRUSTED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify checkout, workflow and synthetic task
+        run: node factory/evals/lab/chat/relay.mjs verify
+      - name: Start Factory in networkless containers without credentials
+        id: factory
+        run: |
+          (
+            set +e
+            node factory/evals/chat.mjs --actions "$RUNNER_TEMP/groq-pair"
+            echo "$?" > "$RUNNER_TEMP/lab-wire/done"
+          ) </dev/null >/dev/null 2>&1 &
+      - uses: ./.github/actions/lab-exchange
+      - name: Report acceptance and any uncertain calls without replay
+        if: ${{ !cancelled() && steps.factory.outcome == 'success' }}
+        uses: ./.github/actions/lab-report

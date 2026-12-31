@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { children, killTree, loadCases, positive, readJson, UsageError } from './lib/harness.mjs'
 import { exportEvidence } from './lab/export.mjs'
-import { executable, fingerprint, harness, here, revision, rubric, save, sha } from './lab/isolation.mjs'
+import { executable, fingerprint, harness, here, revision, rubric, sha } from './lab/isolation.mjs'
 import { liveProvider, model } from './lab/provider.mjs'
-import { compare, seal, summary } from './lab/report.mjs'
+import { compare, createPair, executePair, summary } from './lab/report.mjs'
 import { contract, interrupt, measure } from './lab/run.mjs'
 
 const help = 'Laboratorio de Crew Factory\n' + [
@@ -115,27 +114,8 @@ async function experiment(options) {
     ...(live ? { provider: 'codex', model, interface: 'text-only', version: live.version, binary: live.binary }
       : { provider: 'fixture', model: null, scenario: options.fixture ?? 'reference' }),
   }
-  const slots = []
-  for (let repeat = 1; repeat <= options.repeat; repeat++) {
-    for (const arm of repeat % 2 ? ['baseline', 'candidate'] : ['candidate', 'baseline']) {
-      const { commit, engine } = revisions[arm]
-      slots.push({ runId: 'lab-' + randomUUID(), arm, repeat, commit, engine })
-    }
-  }
-  const plan = { version: 1, experiment: randomUUID(), createdAt: new Date().toISOString(), config, slots }
-  seal(join(dir, 'manifest.json'), plan)
-  const manifest = fingerprint(plan)
-  for (const slot of slots) {
-    const prefix = join(dir, slot.runId)
-    seal(prefix + '.claim.json', { runId: slot.runId, manifest })
-    const result = await measure(item, revisions[slot.arm], { id: slot.runId, ...task }, config, live)
-    seal(prefix + '.json', { manifest, ...slot, ...result })
-    compare(dir) // Detect reused sessions or worktrees before authorizing another slot.
-    if (result.accepted === null || result.duplicates !== 0) break
-  }
-  const report = compare(dir)
-  save(join(dir, 'comparison.json'), report)
-  return report
+  createPair(dir, config, revisions, options.repeat)
+  return executePair(dir, slot => measure(item, revisions[slot.arm], { id: slot.runId, ...task }, config, live))
 }
 
 async function main(args) {

@@ -37,12 +37,16 @@ export function rubric(item) {
   return fingerprint(files(item.path).map(file => [file, sha(readFileSync(join(item.path, file)))]))
 }
 
-export function harness(item) {
-  const inputs = ['../lab.mjs', '../lib/harness.mjs', '../lib/sockets.mjs', 'report.css',
+export function harnessInputs(item) {
+  return ['../lab.mjs', '../chat.mjs', '../lib/harness.mjs', '../lib/sockets.mjs', 'report.css',
     ...files(here).filter(file => !file.includes('/') && file.endsWith('.mjs')),
+    ...files(join(here, 'chat')).filter(file => /^[a-z-]+\.mjs$/.test(file)).map(file => 'chat/' + file),
     ...files(join(here, '../../src')).map(file => '../../src/' + file),
     ...files(item.path).map(file => 'cases/' + item.id + '/' + file)]
-  return fingerprint(inputs.map(file => [file, sha(readFileSync(join(here, file)))]))
+}
+
+export function harness(item) {
+  return fingerprint(harnessInputs(item).map(file => [file, sha(readFileSync(join(here, file)))]))
 }
 
 const gitEnv = {
@@ -54,6 +58,12 @@ function git(cwd, ...args) {
   return execFileSync(executable('git'), ['-c', 'core.hooksPath=/dev/null', ...args], {
     cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trimEnd()
+}
+
+// Scripts and release metadata in package.json can change without touching the engine.
+export function engineDigest(entries) {
+  return fingerprint(entries.filter(entry => entry.file !== 'package.json')
+    .map(({ file, bytes }) => [file, sha(bytes)]))
 }
 
 // Read raw blobs. Never use the source checkout's index, filters, hooks or working files.
@@ -79,10 +89,7 @@ export function revision(repo, commit) {
       offset = end + Number(length) + 2
     }
     if (offset !== bytes.length) throw Error()
-    // Scripts and release metadata in package.json can change without touching the engine.
-    const engine = fingerprint(entries.filter(entry => entry.file !== 'package.json')
-      .map(({ file, bytes }) => [file, sha(bytes)]))
-    return { commit, entries, engine }
+    return { commit, entries, engine: engineDigest(entries) }
   } catch {
     throw new UsageError('Se requieren commits locales completos con una versión compatible de Factory')
   }
