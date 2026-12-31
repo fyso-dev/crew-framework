@@ -34,7 +34,9 @@ export function readRequestPolicy(path, { allowAuto = false } = {}) {
   // MCP and plain CLI requests always require human approval.
   if (!allowAuto || policy.workflow.mode !== 'auto') policy.workflow.mode = 'supervised'
   // A flow that is valid as auto can lack the plan that the approval needs.
-  if (policy.workflow.flow) resolveWorkflow({ ...policy.workflow, criteria: ['Pedido'] })
+  if (policy.workflow.flow) {
+    resolveWorkflow({ ...policy.workflow, criteria: ['Pedido'] }, { pullRequest: !!policy.pullRequest })
+  }
   return policy
 }
 
@@ -113,6 +115,7 @@ async function requireCapacity(directory) {
 
 export async function startRequest({ directory, root, policy, id, goal, agent, onAccepted = () => {} }) {
   validateId(id)
+  if (policy.pullRequest) throw new Error('Pedido: esta política valida PR existentes; usá --pull-request <número>')
   goal = validateGoal(goal)
   const store = runState(requestDirectory(directory), id)
   return store.withOwner(async () => {

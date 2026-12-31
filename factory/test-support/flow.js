@@ -22,6 +22,22 @@ export const example = () => ({
   ],
 })
 
+// The flow of the specification that validates an existing pull request.
+export const validation = () => ({
+  name: 'validar-pr',
+  stages: [
+    { id: 'controles', type: 'checks', onRejected: 'plan-arreglo', maxReturns: 2 },
+    { id: 'revision', type: 'review', onRejected: 'plan-arreglo', maxReturns: 2 },
+    { id: 'plan-arreglo', type: 'plan', when: 'rejected', next: 'arreglo' },
+    { id: 'arreglo', type: 'work', when: 'rejected', next: 'controles' },
+  ],
+})
+
+export const pullRequestPolicy = () => ({
+  repository: 'owner/repo', push: true, commitTitle: 'Feature {ticket}: Address review findings',
+  criteria: ['The change does what the pull request describes.'],
+})
+
 export const stage = (flow, id) => flow.stages.find(item => item.id === id)
 
 // What each simulated agent does is read from script.json:

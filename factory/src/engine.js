@@ -4,6 +4,7 @@ import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { validateRolePrompts } from './agent-process.js'
 import { validateDelivery } from './delivery.js'
+import { validatePullRequest } from './pull-request.js'
 import { createWorkspace } from './git.js'
 import { trackScopeBoundary, trackUnchangedInputs } from './scope-monitor.js'
 import { networkPolicy, resolveAgent, resolveWorkflow } from './workflow.js'
@@ -24,7 +25,8 @@ function validate(task) {
     throw new Error('Invalid task id')
   }
   if (typeof task.title !== 'string' || !task.title.trim()) throw new Error('Missing task title')
-  if (!Array.isArray(task.files) || !task.files.length || !task.files.every(validPath)) {
+  // A pull request can be validated even when the policy lets nobody edit it.
+  if (!Array.isArray(task.files) || (!task.files.length && task.pullRequest === undefined) || !task.files.every(validPath)) {
     throw new Error('Expected relative file paths in task.files')
   }
   if (!Array.isArray(task.checks) || !task.checks.length || !task.checks.every(validCommand)) {
@@ -216,6 +218,7 @@ export function resolveTask(task) {
   }
   if (task.workflow === undefined) {
     if (Object.hasOwn(task, 'delivery')) throw new Error('Delivery requires a workflow')
+    if (Object.hasOwn(task, 'pullRequest')) throw new Error('pullRequest requires a workflow')
     const agent = resolveAgent(task)
     return { id, title, files, checks, ...agent, ...networkPolicy(agent.provider, task.network), ...instructions }
   }
@@ -223,18 +226,28 @@ export function resolveTask(task) {
     throw new Error('Configurá el proveedor y modelo en workflow.worker')
   }
   if (task.network !== undefined) throw new Error('Configurá network en workflow.worker')
-  const workflow = resolveWorkflow(task.workflow)
+  const pullRequest = Object.hasOwn(task, 'pullRequest') ? validatePullRequest(task.pullRequest) : undefined
+  const workflow = resolveWorkflow(task.workflow, { pullRequest: !!pullRequest })
   const delivery = Object.hasOwn(task, 'delivery') ? validateDelivery(task.delivery) : undefined
   if (delivery?.base === 'crew/' + id) throw new Error('Delivery base must differ from the Crew head')
+  if (pullRequest) {
+    if (delivery || workflow.blocks || !workflow.flow) {
+      throw new Error('pullRequest requiere workflow.flow y no se combina con delivery ni workflow.blocks')
+    }
+    if (pullRequest.source.branch === 'crew/' + id) throw new Error('La rama del PR no puede ser la rama de Crew')
+    if (!files.every(file => pullRequest.source.files.includes(file))) {
+      throw new Error('task.files debe estar entre los archivos que cambia el PR')
+    }
+  }
   const { provider, model } = workflow.worker
-  return { id, title, files, checks, provider, model, workflow, ...instructions, ...(delivery && { delivery }) }
+  return { id, title, files, checks, provider, model, workflow, ...instructions, ...(delivery && { delivery }), ...(pullRequest && { pullRequest }) }
 }
 
 export function logPlan(task, log) {
-  const { title, files, checks, provider, model, network, workflow, delivery } = task
+  const { title, files, checks, provider, model, network, workflow, delivery, pullRequest } = task
   log({
     type: 'plan', title, files, checks, provider, model, ...(network !== undefined && { network }),
-    ...(workflow && { workflow }), ...(delivery && { delivery }),
+    ...(workflow && { workflow }), ...(delivery && { delivery }), ...(pullRequest && { pullRequest }),
   })
 }
 

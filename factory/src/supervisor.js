@@ -19,7 +19,7 @@ import { ProcessGroupInterrupted, stopOrphan } from './process-group.js'
 import { BusyError, runState } from './run-state.js'
 import { scopeBaselineChanged, startScopeMonitor } from './scope-monitor.js'
 
-export async function startRun({ directory, root, task, agent, deferInspection }) {
+export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false }) {
   const store = runState(directory, task.id)
   return store.withOwner(async () => {
     if (store.read() || hasEvents(directory, task.id)) {
@@ -27,8 +27,12 @@ export async function startRun({ directory, root, task, agent, deferInspection }
     }
     let workspace
     try {
+      // Only crew request reads and checks a pull request, so a written contract cannot name one.
+      if (task?.pullRequest !== undefined && !pullRequest) {
+        throw new Error('Un PR existente solo se valida con crew request <política> <id> --pull-request <número>')
+      }
       task = resolveTask(task)
-      workspace = planWorkspace(root, task.id)
+      workspace = planWorkspace(root, task.id, task.pullRequest?.source.head)
     } catch (error) {
       openRun(directory, task.id)({ type: 'failed', message: error.message })
       return 1
