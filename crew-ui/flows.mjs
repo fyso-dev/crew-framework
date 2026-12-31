@@ -403,11 +403,12 @@ async function requireFree(state, run) {
   }
 }
 
-async function stop(state, run, reason, retryAllowed = false) {
+async function stop(state, run, reason, retryAllowed = false, cause) {
   delete run.grant
   delete run.approval
   run.retryAllowed = retryAllowed
   record(run, 'blocked', reason)
+  if (cause) run.timeline.at(-1).cause = cause
   run.status = 'blocked'
   run.reason = reason
   await writeJson(file(state, run.task), run)
@@ -1043,7 +1044,7 @@ async function check(state, run) {
   // The claim can move back to pending between the two directory reads.
   if (!job && await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
   if (usesDagu(run) && job?.id === jobId && job.status === 'failed' && job.errorCode === 'dagu_conflict')
-    return daguConflict(state,run)
+    return daguConflict(state,run,job.error)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === planChanged)
     return stop(state,run,planChanged)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === lostStagePlan)
@@ -1509,7 +1510,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
     if (error.code === 'unavailable') return
-    if (error.code === 'dagu_conflict') return daguConflict(state,run)
+    if (error.code === 'dagu_conflict') return daguConflict(state,run,error.message)
     throw error
   }
   run.ciWait = {...wait,attemptId:run.jobId}
@@ -1535,7 +1536,7 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
     if (error.code === 'unavailable') return
-    if (error.code === 'dagu_conflict') return daguConflict(state,run)
+    if (error.code === 'dagu_conflict') return daguConflict(state,run,error.message)
     throw error
   }
   const round = run.timeline.filter(event => event.event === 'waiting-human').length + 1
@@ -1587,7 +1588,7 @@ async function confirmWait(state,run,attemptId,outcome) {
   await requireFree(state,run)
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
-    if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run))
+    if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run,error.message))
     throw error
   }
   // The wait stays open: the person can move the card back and try again.
@@ -2318,9 +2319,10 @@ async function deferDagu(state,run,reason) {
   return view(run)
 }
 
-async function daguConflict(state,run) {
+// `cause` is the message of a dagu_conflict. Those are fixed texts: nothing Dagu or the connection sent is in them.
+async function daguConflict(state,run,cause) {
   run.dagu = {...run.dagu,status:'conflict'}
-  return stop(state,run,'Dagu workflow state conflicts with Crew.')
+  return stop(state,run,'Dagu workflow state conflicts with Crew.',false,cause)
 }
 
 async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
@@ -2344,7 +2346,8 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'dagu_service') return stop(state,run,error.message)
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
-    return daguConflict(state,run)
+    // Any other error may carry paths or response text, so only a conflict's own message is kept.
+    return daguConflict(state,run,error.code === 'dagu_conflict' ? error.message : undefined)
   }
   const {status,step:next,stepId,iteration} = remote ?? {}
   if (!Number.isSafeInteger(iteration) || iteration < 0) return daguConflict(state,run)
@@ -2516,7 +2519,7 @@ async function advanceCiWait(state,task,now,ensureDagu) {
     if (error.code !== 'dagu_conflict') return
     return withTaskClaim(state,task,async () => {
       const run = await ciWaitingRun(state,task)
-      if (run && JSON.stringify(run) === JSON.stringify(claimed)) await daguConflict(state,run)
+      if (run && JSON.stringify(run) === JSON.stringify(claimed)) await daguConflict(state,run,error.message)
     })
   }
   return withTaskClaim(state,task,async () => {
