@@ -790,8 +790,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           result = {...await inspectDelivery({workspace,state,task,urls,etendo}), links:urls}
         }
       } else {
-        const {previewRepositoryPlan} = await import('./repository-plan.mjs')
-        result = {...await previewRepositoryPlan({workspace,state,task,etendo,adapters:await launchAdapters()}), checkedAt:new Date().toISOString()}
+        const {inspectTaskDiff, previewRepositoryPlan} = await import('./repository-plan.mjs')
+        const options = {workspace,state,task,etendo,adapters:await launchAdapters()}
+        result = kind === 'diff' ? await inspectTaskDiff(options)
+          : {...await previewRepositoryPlan(options), checkedAt:new Date().toISOString()}
       }
       const latest = await currentInspectionTargets(task,coldInspection)
       if (!Object.hasOwn(latest, task) || JSON.stringify(latest[task]) !== JSON.stringify(urls))
@@ -799,7 +801,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       return json(200, result)
     } catch (error) {
       if (error.status === 400 || error.status === 409) return json(error.status, {error:error.message})
-      return json(503, {error:kind === 'delivery' ? 'No se pudo consultar la entrega.' : 'No se pudo consultar el plan de repositorios.'})
+      return json(503, {error:kind === 'delivery' ? 'No se pudo consultar la entrega.' : kind === 'diff'
+        ? 'No se pudieron consultar los cambios.' : 'No se pudo consultar el plan de repositorios.'})
     } finally { inspections.delete(kind) }
   }
   let pendingFeed, pendingEvents
@@ -854,7 +857,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
     }
-    const inspection = /^\/task-inspection\/(delivery|repositories)(?:\?|$)/.exec(req.url ?? '')
+    const inspection = /^\/task-inspection\/(delivery|repositories|diff)(?:\?|$)/.exec(req.url ?? '')
     if (inspection) return inspectTask(req,send,host,inspection[1])
     const taskAction = /^\/review-queue\/(pause-task|continue-task|archive-task)\/(ETP-[0-9]+)$/.exec(req.url ?? '');
     if (etendo && (taskAction || ['/review-queue/pause','/review-queue/continue'].includes(req.url))) {
