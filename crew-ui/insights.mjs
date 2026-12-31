@@ -73,16 +73,19 @@ export function classify(text, rules) {
 
 // ---------- flow inputs ----------
 
-/** Reads flows/*.json, flows/completed and every file in flows-archive, in sorted order. Contents are returned raw so they can be hashed. */
-export function readFlowInputs(crew) {
+/**
+ * Reads flows/*.json, flows/completed and every file in flows-archive, in sorted order. Contents are returned raw so
+ * they can be hashed. `discarded` adds flows/discarded: its tokens were spent, but it is not part of the report.
+ */
+export function readFlowInputs(crew, {discarded = false} = {}) {
   const files = []
   // A completed run replaced by a new one still delivered its work, so its figures stay.
-  for (const dir of ['flows', 'flows/completed', 'flows-archive']) {
+  for (const dir of ['flows', 'flows/completed', 'flows-archive', ...(discarded ? ['flows/discarded'] : [])]) {
     let names
     try { names = readdirSync(join(crew, dir)).sort() } catch (error) { if (error.code === 'ENOENT') continue; throw error }
     for (const name of names) {
       if (dir !== 'flows-archive' && !name.endsWith('.json')) continue
-      if (dir === 'flows/completed' && name.endsWith('.design.json')) continue
+      if (dir !== 'flows-archive' && dir !== 'flows' && name.endsWith('.design.json')) continue
       const path = join(crew, dir, name)
       if (!statSync(path).isFile()) continue
       files.push({path: `${dir}/${name}`, raw: readFileSync(path)})

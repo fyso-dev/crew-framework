@@ -40,11 +40,12 @@ export function ticketBudget(state, limits) {
 // The autopilot names later rounds of a ticket `<key>-r2`, `<key>-r3`. They are all the same ticket.
 const ticketKey = task => task.replace(/-r\d{1,3}$/, '')
 
-/** The flows of one ticket and their attempts, every round and archived run included, oldest attempt first. */
+/** The flows of one ticket and their attempts, every round, archived and discarded run included, oldest attempt first. */
 function ticketHistory(state, task, home) {
   const rules = loadRules()
   const key = ticketKey(task)
-  const flows = readFlowInputs(state).flatMap(file => {
+  // A discarded run spent its tokens too: without it, discarding and starting again would reset the budget.
+  const flows = readFlowInputs(state,{discarded:true}).flatMap(file => {
     try {
       const doc = JSON.parse(file.raw.toString('utf8'))
       return typeof doc?.session === 'string' && ticketKey(doc.session) === key && Array.isArray(doc.timeline)

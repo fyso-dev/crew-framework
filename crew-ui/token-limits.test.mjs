@@ -8,9 +8,9 @@ import {test} from 'node:test'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {step} from './autopilot.mjs'
-import {advanceCiWaits, advanceFlows, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, discardFlow, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
 import {listHumanActions} from './human-actions.mjs'
-import {buildInsights, loadRules, renderMarkdown} from './insights.mjs'
+import {buildInsights, loadRules, readFlowInputs, renderMarkdown} from './insights.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {runDue} from './scheduler.mjs'
 import {workflow} from './task-status.mjs'
@@ -138,6 +138,22 @@ test('a later round of a ticket shares its budget, what was accepted and the spl
   const first = (await flowViews(p.state)).find(run => run.task === task)
   await retryFlow({state:p.state,task,attemptId:first.attemptId,source:'ui'})
   assert.equal(limitBreach(p.state,next,{ticketTokens:5000}),null)
+})
+
+test('discarding a run and starting it again does not reset the budget', async t => {
+  const p = await project(t,{ticketTokens:5000})
+  await startFlow(p.options)
+  await p.stage(6000)
+  const actions = () => listHumanActions({workspace:p.options.workspace,state:p.state})
+  await discardFlow({state:p.state,task,attemptId:(await p.view()).attemptId})
+  await startFlow(p.options)
+  await p.stage(100)
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason,run.limit.used],['blocked',ticketBudgetReason,6000])
+  assert.equal(p.dispatched.length,1)
+  assert.equal((await actions()).length,1)
+  // The report keeps leaving discarded runs out.
+  assert.equal(readFlowInputs(p.state).some(file => file.path.startsWith('flows/discarded/')),false)
 })
 
 test('a CI continuation over the cap pauses, and the retry opens a new conversation', async t => {

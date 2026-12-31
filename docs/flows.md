@@ -310,7 +310,7 @@ A project can cap the context of a session and the tokens of a ticket with the o
 | Key | Meaning |
 |---|---|
 | `sessionInputTokens` | Largest input of a single request (input, cache read and cache write) in the ticket's previous stage attempt |
-| `ticketTokens` | Total tokens of the ticket, archived runs included: input, cache read, cache write and output |
+| `ticketTokens` | Total tokens of the ticket, archived and discarded runs included: input, cache read, cache write and output |
 | `ticketMedianRatio` | Budget as a multiple of the median of delivered tickets, read from the stored `.crew/optimization/insights.json`. It applies from 5 delivered tickets with tokens |
 
 A ticket includes all its rounds: `<key>`, `<key>-r2`, `<key>-r3` count together, share what a person accepted and have one split proposal.
