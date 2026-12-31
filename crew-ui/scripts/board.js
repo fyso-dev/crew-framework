@@ -51,7 +51,7 @@ function boardLink(value, label) {
       link.rel = 'noopener noreferrer';
       return link;
     }
-  } catch { /* Browser storage may be blocked; the page works without it. */ }
+  } catch { /* Not a valid URL: show the label as plain text. */ }
   return element('span',label);
 }
 function updateBoardTaskLink(link) {
