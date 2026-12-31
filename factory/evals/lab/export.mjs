@@ -1,0 +1,120 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { loadCases, UsageError } from '../lib/harness.mjs'
+import { fingerprint, here, save } from './isolation.mjs'
+import { html } from './html.mjs'
+
+// Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
+const number = value => Number.isFinite(value) && value >= 0 ? value : null
+const digest = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) ? value : null
+const flag = value => typeof value === 'boolean' ? value : null
+const date = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? value : null
+const id = value => typeof value === 'string' && /^(?:lab-)?[a-f0-9-]{36}$/.test(value) ? value : null
+const pick = (value, allowed) => allowed.includes(value) ? value : null
+const usage = row => ({ input: number(row.input), cached: number(row.cached), output: number(row.output), usd: number(row.usd) })
+const reasons = ['accepted', 'acceptance-failed', 'not-started', 'timeout', 'unconfirmed', 'evidence-unavailable',
+  'review-exhausted', 'check-exhausted', 'check-repeated', 'run-unconfirmed', 'dispatch-unconfirmed',
+  'workspace-mismatch', 'delivery-unconfirmed', 'acceptance-unconfirmed', 'authentication', 'model-unavailable',
+  'quota', 'transport', 'unsupported-cli', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits']
+
+function receipt(run) {
+  return {
+    runId: id(run.runId), through: digest(run.through), arm: pick(run.arm, ['baseline', 'candidate']),
+    commit: digest(run.commit), engine: digest(run.engine), repeat: number(run.repeat),
+    candidate: digest(run.candidate?.digest), tree: digest(run.candidate?.tree), worktree: digest(run.worktree),
+    phase: pick(run.phase, ['review', 'paused', 'failed', 'interrupted', 'awaiting-approval', 'active']),
+    accepted: flag(run.accepted), reason: pick(run.reason, reasons), exitCode: number(run.exitCode),
+    startedAt: date(run.startedAt), finishedAt: date(run.finishedAt), elapsedMs: number(run.elapsedMs),
+    factoryMs: number(run.factoryMs), retries: number(run.retries), duplicates: number(run.duplicates),
+    interventions: number(run.interventions), avoidable: number(run.avoidable), rescues: number(run.rescues),
+    humanSeconds: number(run.humanSeconds), ...usage(run),
+    attempts: run.attempts.map(row => ({
+      role: pick(row.role, ['plan', 'worker', 'review']), attempt: number(row.attempt), session: digest(row.session),
+      startedAt: date(row.startedAt), finishedAt: date(row.finishedAt), error: pick(row.error, reasons), ...usage(row),
+    })),
+    reviews: run.reviews?.map(row => ({
+      verdict: pick(row.verdict, ['approved', 'changes-requested']), attempt: number(row.attempt),
+      candidate: digest(row.candidate), findings: row.findings?.map(digest) ?? null,
+    })) ?? null,
+  }
+}
+
+function markdown({ experiment, actions, config, runs, compared }, item, tests) {
+  const show = value => value ?? 'sin dato'
+  const result = value => value === true ? 'pasa' : value === false ? 'falla' : 'sin dato'
+  const mode = config.provider === 'fixture' ? 'Simulación del proveedor sin modelo · ' + config.scenario :
+    'Proveedor real solicitado · Codex · ' + config.model + ' · solo texto'
+  const rows = [
+    '# Laboratorio de Crew · ' + item.id, '', item.summary, '', '**' + mode + '**', '',
+    'Experimento `' + experiment + '`' + (actions ? ' · GitHub Actions ' + actions.run + ', intento ' + actions.attempt : ''),
+    '', '## Requerimiento y aceptación', '',
+    ...Object.values(item.acceptance).map(label => '- ' + label), '',
+    '## Configuración común', '',
+    '- Semilla `' + config.seed + '`', '- Harness SHA-256 `' + config.harness + '`',
+    '- Node ' + show(config.node) + ' · Git ' + show(config.git) + (config.version ? ' · ' + config.version : ''),
+    '- Memoria ' + config.memory.mode + (config.memory.digest ? ' · ' + config.memory.digest : ''),
+    '- Por lado, hasta ' + config.maxAttempts + ' intentos, ' + config.maxCalls + ' llamadas y ' + config.timeoutSeconds + ' s de Factory.',
+    '', '## Base y candidata', '',
+    ...(runs[0].engine && runs[0].engine === runs[1].engine
+      ? ['Las dos revisiones contienen el mismo código en bin y src. Este par sirve de control.', ''] : []),
+    '| Lado | Par | Commit de Crew | Fase | Aceptación | Motivo | Tiempo total (ms) | Reintentos | Duplicados |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...runs.map(r => '| ' + [r.arm, r.repeat, '`' + r.commit + '`', show(r.phase), result(r.accepted),
+      show(r.reason), show(r.elapsedMs), show(r.retries), show(r.duplicates)].join(' | ') + ' |'),
+    '', '| Lado | Par | Intervenciones | Evitables | Rescates | Tokens de entrada | En caché | Salida | USD |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...runs.map(r => '| ' + [r.arm, r.repeat, r.interventions, r.avoidable, r.rescues, r.input,
+      r.cached, r.output, r.usd].map(show).join(' | ') + ' |'), '',
+    compared ? 'Aceptadas, base → candidata ' + ['baseline', 'candidate'].map(arm => {
+      const side = runs.filter(run => run.arm === arm)
+      return side.filter(run => run.accepted).length + '/' + side.length
+    }).join(' → ') : 'Comparación incompleta. No relances una tarea incierta.',
+    '', '## Pruebas por ejecución', '',
+    ...tests.map((test, i) => '- ' + runs[i].arm + ' `' + test.runId + '` · suite visible ' + result(test.visible) +
+      ' · ' + Object.entries(test.external).map(([key, value]) => key + ' ' + result(value)).join(' · ')),
+    '', '## Evidencia y límites', '',
+    '`receipts.json` contiene los intentos y la revisión de cada candidato. `test-results.json` contiene las pruebas del servicio y los controles externos de este par. Las suites generales de CI se informan por separado.',
+    '', 'Sin dato significa que falta observación. Un veredicto favorable no garantiza aceptación. Esta muestra no demuestra un ahorro de intervenciones ni evalúa el handoff del panel, un PR real o un merge.', '',
+  ]
+  return rows.join('\n')
+}
+
+export function exportEvidence(report, directory) {
+  const { config, experiment } = report
+  const [item] = loadCases(join(here, 'cases'), [config.case])
+  const provider = pick(config.provider, ['codex', 'fixture'])
+  if (!provider || config.seed !== item.base || config.criteria !== fingerprint(item.task.criteria)) {
+    throw new UsageError('El caso local no corresponde a este informe')
+  }
+  const runs = report.runs.map(receipt)
+  const { LAB_HEAD, LAB_BASE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
+  let actions = null
+  if (LAB_HEAD || LAB_BASE) {
+    if (!/^\d+$/.test(GITHUB_RUN_ID) || !/^\d+$/.test(GITHUB_RUN_ATTEMPT) || provider !== 'fixture' ||
+        config.scenario !== 'reference' || runs.length !== 2 || runs[0].commit !== LAB_BASE || runs[1].commit !== LAB_HEAD) {
+      throw new UsageError('El par no corresponde al evento de GitHub Actions')
+    }
+    actions = { run: GITHUB_RUN_ID, attempt: GITHUB_RUN_ATTEMPT }
+  }
+  const identity = { experiment: id(experiment), actions, case: item.id, seed: item.base }
+  const tests = report.runs.map((run, i) => ({
+    runId: runs[i].runId, commit: runs[i].commit, through: runs[i].through, visible: flag(run.visible),
+    external: Object.fromEntries(Object.keys(item.acceptance).map(key => [key, flag(run.checks?.[key])])),
+  }))
+  const evidence = { ...identity, config: {
+    seed: item.base, harness: digest(config.harness), task: digest(config.task), criteria: digest(config.criteria),
+    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive']),
+    node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
+    git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
+    version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,
+    model: pick(config.model, ['gpt-6.2-sol']), binary: digest(config.binary),
+    memory: { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },
+    maxAttempts: number(config.maxAttempts), maxCalls: number(config.maxCalls), timeoutSeconds: number(config.timeoutSeconds),
+  }, runs, compared: Boolean(report.comparison) }
+  mkdirSync(directory, { mode: 0o700 })
+  save(join(directory, 'receipts.json'), evidence)
+  const results = { ...identity, visibleChecks: item.task.checks, tests }
+  save(join(directory, 'test-results.json'), results)
+  writeFileSync(join(directory, 'report.html'), html(evidence, results, item), { flag: 'wx', mode: 0o600 })
+  writeFileSync(join(directory, 'report.md'), markdown(evidence, item, tests), { flag: 'wx', mode: 0o600 })
+}

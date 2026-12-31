@@ -1,0 +1,1 @@
+- The source-only [Factory learning lab](factory/evals/lab/README.md) runs a fresh inventory requirement against two pinned Crew revisions, checks acceptance independently and reports each attempt. Fixtures run offline. Real inference requires an explicit opt-in.

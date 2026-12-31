@@ -565,6 +565,20 @@ resultado del control es solo informativo. Podés guardar los resultados con `--
 con una corrida previa usando `--baseline <archivo>`. [evals/README.md](evals/README.md) describe los casos y las
 opciones.
 
+### Laboratorio de aprendizaje
+
+Desde el checkout de Factory, corré `npm run lab -- --baseline "$BASE" --candidate "$HEAD_SHA" --out "$DESTINO"`.
+Usá dos SHA completos de Crew Framework y un directorio privado nuevo. El
+[laboratorio](evals/lab/README.md) compara los dos motores de Factory sobre el mismo
+servicio de reservas. Por defecto simula al proveedor y ejecuta los checks y la
+aceptación externa. `--live` consume inferencia en Codex, hasta seis llamadas
+por par con el presupuesto predeterminado. Usá `npm run lab -- --report "$DESTINO"`
+para consultar los recibos sin relanzar el trabajo. Agregá `--export "$INFORME"`
+para generar un informe HTML autónomo, un resumen Markdown y JSON saneados.
+En PRs relevantes, Actions ofrece el HTML como descarga directa y la evidencia en
+un ZIP, identificados por ejecución, intento y SHA del head. El laboratorio
+solo está disponible en el código fuente.
+
 ### Registro de cambios
 
 `npm run change:record -- <id> [--name <nombre>]` exporta el plan de un workflow

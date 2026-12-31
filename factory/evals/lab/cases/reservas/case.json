@@ -1,0 +1,28 @@
+{
+  "id": "reservas",
+  "headline": "Reservas sin doble descuento",
+  "request": "Al reintentar una compra, devolvé el saldo original sin volver a descontar stock. Dos clientes deben poder usar la misma clave sin mezclar sus pedidos.",
+  "summary": "Reservas de inventario compartido con reintentos idempotentes por cliente.",
+  "base": "68b8851dc9e89c0fc1b331eec5032e9e0dd89354",
+  "expect": "review",
+  "finding": { "path": "service.mjs", "line": 9, "message": "Opaque key collision." },
+  "acceptance": {
+    "replay-after-sale": "Un reintento devuelve el saldo original sin descontar otra vez. Cambiar la cantidad da 409.",
+    "opaque-pairs": "Los clientes y las claves se distinguen incluso con signos, mayúsculas o espacios.",
+    "failure-does-not-bind": "La falta de stock da 422 sin consumir la clave ni el inventario.",
+    "invalid-input": "Los pedidos inválidos dan 400 sin cambiar el estado.",
+    "regression": "Hay regresiones de reintento y conflicto que fallan en la semilla y pasan en la entrega.",
+    "documentation": "El README identifica los campos, el reintento y los cuatro códigos de respuesta."
+  },
+  "task": {
+    "title": "Make inventory reservations safe to retry. Keep the synchronous createInventory(stock) API, without imports or dependencies. Add regression cases and update the API documentation.",
+    "files": ["service.mjs", "regression.json", "README.md"],
+    "checks": [["node", "verify.mjs"]],
+    "criteria": [
+      "Each createInventory(stock) instance has its own shared stock, initially a nonnegative safe integer. reserve(request) accepts nonblank string tenant and key (opaque, case sensitive, any punctuation) and a positive safe integer quantity. Invalid input, including null, returns exactly {status:400}, without side effects.",
+      "A first successful (tenant,key) reservation subtracts quantity once and returns exactly {status:201,remaining} with the new balance. Retrying the same quantity replays that original response even if stock changed. Reusing that pair with a different valid quantity returns exactly {status:409}, even if stock is exhausted.",
+      "A new reservation without enough stock returns exactly {status:422}. Failures never consume stock or bind keys. Distinct pairs cannot collide. State belongs to the instance.",
+      "Add regression.json scenarios that fail on the original service. Use the documented [request, expected response] format and exercise a successful retry and conflict. In README.md document tenant/key, retry behavior and all four numeric status codes."
+    ]
+  }
+}

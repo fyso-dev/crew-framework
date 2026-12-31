@@ -1,0 +1,378 @@
+import assert from 'node:assert/strict'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadCases, readJson } from '../evals/lib/harness.mjs'
+import { grade } from '../evals/lab/cases/reservas/check.mjs'
+import { exportEvidence } from '../evals/lab/export.mjs'
+import { cleanup, here, prepare, revision, sha } from '../evals/lab/isolation.mjs'
+import { install, model } from '../evals/lab/provider.mjs'
+import { compare, seal, totals } from '../evals/lab/report.mjs'
+
+const factory = fileURLToPath(new URL('..', import.meta.url))
+const cli = join(factory, 'evals/lab.mjs')
+const [item] = loadCases(join(here, 'cases'), ['reservas'])
+
+test('the original seed is a measured negative even when reserve(null) throws', () => {
+  const source = Object.fromEntries(item.task.files.map(file => [file, readFileSync(join(item.path, 'seed', file), 'utf8')]))
+  const checks = grade(source)
+  assert.equal(checks['invalid-input'], false)
+  assert.equal(checks['replay-after-sale'], false)
+  assert.equal(checks.regression, false)
+  assert.equal(checks.documentation, false)
+})
+
+// No history requirement on CI. Both commits contain an actual Factory CLI.
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(), 'crew-lab-test-'))
+  const repo = join(root, 'source')
+  const temp = join(root, 'tmp')
+  const bin = join(root, 'bin')
+  const out = join(root, 'experiment')
+  for (const dir of [repo, temp, bin]) mkdirSync(dir)
+  const marker = join(root, 'real-provider')
+  const env = { HOME: root, TMPDIR: temp, PATH: bin + delimiter + process.env.PATH,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', CI: '1',
+    OPENAI_API_KEY: 'secret-marker', CREW_SESSION: 'prior-session', CREW_STATE_ROOT: root }
+  for (const name of ['codex', 'claude']) {
+    writeFileSync(join(bin, name), '#!' + process.execPath + '\nrequire("node:fs").writeFileSync(' +
+      JSON.stringify(marker) + ',"called")\nprocess.exit(98)\n', { mode: 0o700 })
+  }
+  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test',
+    '-c', 'user.email=test@example.com', ...args], { cwd: repo, env, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'main', '--template=')
+  for (const name of ['bin', 'src', 'package.json']) cpSync(join(factory, name), join(repo, 'factory', name), { recursive: true })
+  function commit(message) {
+    git('add', 'factory')
+    git('commit', '-qm', message)
+    return git('rev-parse', 'HEAD')
+  }
+  const baseline = commit('Baseline')
+  const engine = join(repo, 'factory/bin/crew.js')
+  const original = readFileSync(engine, 'utf8')
+  const guard = [
+    'if (process.env.OPENAI_API_KEY || process.env.CREW_SESSION || process.env.CREW_STATE_ROOT) process.exit(90)',
+    'if (process.argv[2] === "run") {',
+    '  const fs = await import("node:fs")',
+    '  if (fs.existsSync("check.mjs") || fs.existsSync("reference.patch") || fs.existsSync(".crew")) process.exit(91)',
+    '}',
+  ].join('\n')
+  writeFileSync(engine, original.replace('\n', '\n' + guard + '\n'))
+  const candidate = commit('Check isolation')
+  writeFileSync(engine, 'throw Error("uncommitted engine must not run")')
+  writeFileSync(join(repo, '.env'), 'secret-marker')
+  const args = [cli, '--repo', repo, '--baseline', baseline, '--candidate', candidate, '--out', out, '--json']
+  const options = { cwd: root, env, encoding: 'utf8', timeout: 90_000 }
+  const invoke = (flags = [], status = 0, base = args) => {
+    const result = spawnSync(process.execPath, [...base, ...flags], options)
+    assert.equal(result.status, status, result.error?.message ?? (result.stderr + result.stdout))
+    assert.doesNotMatch(result.stdout + result.stderr, /secret-marker|prior-session/)
+    return result.stdout && JSON.parse(result.stdout)
+  }
+  t.after(() => {
+    const invoked = existsSync(marker)
+    rmSync(root, { recursive: true, force: true })
+    assert.equal(invoked, false, 'the fixture must never resolve a provider on the caller PATH')
+  })
+  return { root, repo, temp, marker, out, git, baseline, candidate, engine, commit, args, options, invoke }
+}
+
+test('runs exact revisions once, preserves evidence and joins only complete observations through each receipt', async t => {
+  const fx = setup(t)
+  const start = () => new Promise(resolve => {
+    execFile(process.execPath, fx.args, fx.options, (error, stdout) => resolve({ code: error?.code ?? 0, stdout }))
+  })
+  const both = await Promise.all([start(), start()])
+  assert.deepEqual(both.map(r => r.code).sort(), [0, 3])
+  const report = JSON.parse(both.find(r => r.code === 0).stdout)
+  assert.equal(report.config.provider, 'fixture')
+  assert.equal(report.config.memory.mode, 'off')
+  assert.equal(report.config.model, null)
+  assert.deepEqual(report.runs.map(run => run.commit), [fx.baseline, fx.candidate])
+  assert.equal(new Set(report.runs.map(run => run.engine)).size, 2)
+  assert.equal(new Set(report.runs.map(run => run.worktree)).size, 2)
+  assert.equal(new Set(report.runs.map(run => run.runId)).size, 2)
+  assert.equal(new Set(report.runs.flatMap(run => run.attempts.map(a => a.session))).size, 6)
+  for (const run of report.runs) {
+    assert.equal(run.seed, item.base)
+    assert.equal(run.phase, 'review')
+    assert.equal(run.accepted, true)
+    assert.equal(run.retries, 0)
+    assert.equal(run.duplicates, 0)
+    assert.deepEqual(run.attempts.map(a => a.role), ['plan', 'worker', 'review'])
+    assert.equal(run.reviews[0].candidate, run.candidate.digest)
+    for (const field of ['input', 'output', 'usd', 'interventions', 'avoidable', 'rescues']) assert.equal(run[field], null)
+  }
+  assert.equal(report.comparison.delta.avoidable, null)
+  assert.deepEqual(readJson(join(fx.out, 'comparison.json')), report)
+  const observations = join(fx.root, 'observer.json')
+  const records = report.runs.map(({ runId, through }, i) => ({
+    runId, through, coverage: 'complete',
+    interventions: i === 0 ? [{ kind: 'assistance', seconds: 40, rescue: true, avoidable: true }] : [],
+  }))
+  writeFileSync(observations, JSON.stringify(records))
+  const read = [cli, '--report', fx.out, '--json', '--observations', observations]
+  const measured = fx.invoke([], 0, read)
+  assert.equal(measured.comparison.baseline.rescues, 1)
+  assert.equal(measured.comparison.candidate.interventions, 0)
+  assert.equal(measured.comparison.delta.avoidable, -1)
+  assert.equal(measured.comparison.delta.humanSeconds, -40)
+  records[1].through = records[0].through
+  writeFileSync(observations, JSON.stringify(records))
+  fx.invoke([], 3, read)
+  assert.deepEqual(compare(fx.out), report)
+  assert.equal(fx.git('rev-parse', 'HEAD'), fx.candidate)
+  assert.equal(readFileSync(fx.engine, 'utf8'), 'throw Error("uncommitted engine must not run")')
+  assert.deepEqual(readdirSync(fx.temp), [])
+  assert.ok(!existsSync(fx.marker))
+  const evidence = readdirSync(fx.out).map(name => readFileSync(join(fx.out, name), 'utf8')).join('')
+  assert.ok(!evidence.includes(fx.root))
+  assert.doesNotMatch(evidence, /secret-marker|prior-session|reference.patch|service\.mjs/)
+  const published = join(fx.root, 'published')
+  const publish = [cli, '--report', fx.out, '--json', '--export', published]
+  Object.assign(fx.options.env, { LAB_BASE: fx.baseline, LAB_HEAD: fx.baseline, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '2' })
+  fx.invoke([], 3, publish)
+  assert.equal(existsSync(published), false)
+  fx.options.env.LAB_HEAD = fx.candidate
+  fx.invoke([], 0, publish)
+  assert.deepEqual(readdirSync(published).sort(), ['receipts.json', 'report.html', 'report.md', 'test-results.json'])
+  const exported = readJson(join(published, 'receipts.json'))
+  assert.deepEqual(exported.actions, { run: '42', attempt: '2' })
+  assert.equal(exported.runs[1].commit, fx.candidate)
+  assert.equal(exported.runs[0].through, report.runs[0].through)
+  const markdown = readFileSync(join(published, 'report.md'), 'utf8')
+  const html = readFileSync(join(published, 'report.html'), 'utf8')
+  for (const expected of [fx.candidate, fx.baseline, 'Proveedor simulado', 'Aceptación completa', item.headline, item.base,
+    'Sin dato', 'Ahorro sin medir', 'Próximo paso', 'width=device-width', '@media(max-width:', "default-src 'none'"]) {
+    assert.ok(html.includes(expected), expected)
+  }
+  assert.doesNotMatch(html, /<(?:script|iframe|img|link)\b|https?:\/\//i)
+  for (const [, file, data] of html.matchAll(/download="([^"]+)" href="data:application\/json;charset=utf-8,([^"]+)"/g)) {
+    assert.deepEqual(JSON.parse(decodeURIComponent(data)), readJson(join(published, file)))
+  }
+  for (const expected of [fx.candidate, fx.baseline, 'Simulación', item.base, 'sin dato', '1/1 → 1/1']) {
+    assert.ok(markdown.includes(expected))
+  }
+  const file = join(fx.out, report.runs[1].runId + '.json')
+  const { sha256, ...receipt } = readJson(file)
+  assert.equal(sha256, report.runs[1].through)
+  receipt.attempts[0].session = report.runs[0].attempts[0].session
+  rmSync(file)
+  seal(file, receipt)
+  assert.throws(() => compare(fx.out), /Sesión repetida/)
+})
+
+test('independent acceptance rejects a collision despite a green suite and an approving reviewer', t => {
+  const { invoke, root } = setup(t)
+  const report = invoke(['--fixture', 'false-positive'], 1)
+  for (const run of report.runs) {
+    assert.equal(run.visible, true)
+    assert.equal(run.reviews[0].verdict, 'approved')
+    assert.equal(run.accepted, false)
+    assert.equal(run.checks['opaque-pairs'], false)
+    assert.equal(run.checks.regression, true)
+    assert.equal(run.checks.documentation, true)
+  }
+  assert.equal(report.comparison.baseline.accepted, 0)
+  assert.equal(report.comparison.candidate.accepted, 0)
+  const projected = join(root, 'shared')
+  report.runs[0].phase = 'secret-marker'
+  report.runs[0].attempts[0].error = 'secret-marker'
+  report.runs[0].checks.extra = 'secret-marker'
+  report.config.key = 'secret-marker'
+  exportEvidence(report, projected)
+  const results = readJson(join(projected, 'test-results.json'))
+  assert.match(readFileSync(join(projected, 'report.html'), 'utf8'), /Hubo rechazos/)
+  assert.equal(results.tests[0].external['opaque-pairs'], false)
+  assert.equal(results.tests[0].visible, true)
+  for (const file of readdirSync(projected)) assert.doesNotMatch(readFileSync(join(projected, file), 'utf8'), /secret-marker/)
+})
+
+test('the PR job publishes one pinned offline pair with an HTML download and a separate evidence archive', () => {
+  const workflow = readFileSync(join(factory, '../.github/workflows/learning-lab.yml'), 'utf8')
+  assert.doesNotMatch(workflow, /--live|pull_request_target|secrets\.|: write\b|overwrite: true/)
+  assert.match(workflow, /permissions:\n  contents: read/)
+  assert.match(workflow, /persist-credentials: false/)
+  assert.equal(workflow.match(/--fixture reference/g).length, 1)
+  assert.match(workflow, /--baseline "\$LAB_BASE" --candidate "\$LAB_HEAD"/)
+  assert.equal(workflow.match(/uses: actions\/upload-artifact@[0-9a-f]{40} /g).length, 2)
+  assert.match(workflow, /crew-lab-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT-\$LAB_HEAD\.html/)
+  assert.match(workflow, /archive: false/)
+  assert.match(workflow, /steps\.html\.outputs\.artifact-url/)
+  assert.match(workflow, /name: crew-lab-.*github\.run_id.*github\.run_attempt.*env\.LAB_HEAD/)
+  assert.match(workflow, /artifact-url/)
+  assert.match(workflow, /GITHUB_STEP_SUMMARY/)
+  const files = workflow.split('          path: |\n')[1].split('          if-no-files-found:')[0]
+  assert.deepEqual(files.trim().split('\n').map(line => line.split('/').pop()), ['report.md', 'receipts.json', 'test-results.json'])
+})
+
+test('a review that requests changes consumes the budget without creating a second run', t => {
+  const { invoke } = setup(t)
+  const report = invoke(['--fixture', 'repair', '--attempts', '1'], 1)
+  for (const run of report.runs) {
+    assert.equal(run.reason, 'review-exhausted')
+    assert.equal(run.phase, 'paused')
+    assert.equal(run.visible, true)
+    assert.equal(run.checks, null)
+    assert.equal(run.accepted, false)
+    assert.equal(run.attempts.length, 3)
+    assert.equal(run.retries, 0)
+    assert.equal(run.duplicates, 0)
+  }
+})
+
+test('review evidence for different bytes leaves acceptance unknown and the second slot unstarted', t => {
+  const { invoke, engine, git, commit, args } = setup(t)
+  writeFileSync(engine, git('show', 'HEAD:factory/bin/crew.js') + '\n' + [
+    'import { readFileSync as readState, writeFileSync as writeState } from "node:fs"',
+    'process.on("exit", () => {',
+    '  if (process.argv[2] !== "run") return',
+    '  const path = ".git/crew-runs/" + JSON.parse(readState(process.argv[3])).id + "/state.json"',
+    '  const state = JSON.parse(readState(path))',
+    '  state.lastReview.candidate.digest = "different"',
+    '  writeState(path, JSON.stringify(state))',
+    '})',
+  ].join('\n'))
+  const flags = [...args]
+  flags[flags.indexOf('--baseline') + 1] = commit('Invalidate approval')
+  const report = invoke([], 2, flags)
+  assert.equal(report.runs[0].accepted, null)
+  assert.equal(report.runs[0].reason, 'delivery-unconfirmed')
+  assert.equal(report.runs[1].reason, 'not-started')
+  assert.equal(report.comparison, null)
+})
+
+test('repeats on clean seeds in alternating order with one pinned lesson and bounded native corrections', t => {
+  const { invoke, root, out } = setup(t)
+  const file = join(root, 'lesson.json')
+  const memory = { approved: true, approvedBy: 'operator', evidence: 'owner-review', lesson: 'private-lesson-marker' }
+  const bytes = JSON.stringify(memory)
+  writeFileSync(file, bytes)
+  const flags = ['--approved-memory', file, '--memory-sha256']
+  invoke([...flags, sha('stale')], 3)
+  writeFileSync(file, JSON.stringify({ ...memory, approved: false }))
+  invoke([...flags, sha(readFileSync(file))], 3)
+  writeFileSync(file, bytes)
+  const report = invoke([...flags, sha(bytes), '--fixture', 'repair', '--repeat', '2'])
+  assert.deepEqual(report.config.memory, { mode: 'approved', digest: sha(bytes) })
+  assert.deepEqual(report.runs.map(run => run.arm), ['baseline', 'candidate', 'candidate', 'baseline'])
+  assert.equal(new Set(report.runs.flatMap(run => run.attempts.map(a => a.session))).size, 20)
+  for (const run of report.runs) {
+    assert.equal(run.accepted, true)
+    assert.equal(run.retries, 1)
+    assert.equal(run.duplicates, 0)
+    assert.deepEqual(run.reviews.map(review => review.verdict), ['changes-requested', 'approved'])
+    assert.notEqual(run.reviews[0].candidate, run.reviews[1].candidate)
+  }
+  for (const name of readdirSync(out)) assert.ok(!readFileSync(join(out, name), 'utf8').includes(memory.lesson))
+})
+
+test('uncertain execution stops the pair, keeps its claim and supports read-only recovery', t => {
+  const { invoke, root, engine, commit, out, args, temp } = setup(t)
+  const marker = join(root, 'starts')
+  writeFileSync(engine, 'import { appendFileSync } from "node:fs"\nappendFileSync(' + JSON.stringify(marker) +
+    ', "started")\nsetTimeout(() => {}, 60000)\n')
+  const slow = commit('Simulate an interrupted launch')
+  const flags = [...args]
+  flags[flags.indexOf('--baseline') + 1] = slow
+  const report = invoke(['--timeout', '2'], 2, flags)
+  assert.equal(report.runs[0].reason, 'timeout')
+  assert.equal(report.runs[0].accepted, null)
+  assert.equal(report.runs[0].retries, null)
+  assert.equal(report.runs[1].reason, 'not-started')
+  assert.equal(report.comparison, null)
+  const receipt = join(out, report.runs[0].runId + '.json')
+  rmSync(receipt)
+  const recovered = invoke([], 2, [cli, '--report', out, '--json'])
+  assert.equal(recovered.runs[0].reason, 'unconfirmed')
+  assert.equal(recovered.comparison, null)
+  invoke([], 3, flags)
+  assert.equal(readFileSync(marker, 'utf8'), 'started')
+  assert.deepEqual(readdirSync(temp), [])
+  writeFileSync(receipt, '{"accepted":true}')
+  assert.throws(() => compare(out), /alterado/)
+  rmSync(receipt)
+  seal(receipt, { ...report.runs[0], manifest: 'another-pair' })
+  assert.throws(() => compare(out), /fuera del experimento/)
+})
+
+test('rejects moving refs, invalid cases, unsafe output, invalid budgets and inference in CI before dispatch', t => {
+  const { invoke, args, marker, out, git, repo } = setup(t)
+  const nested = [...args]
+  nested[nested.indexOf('--out') + 1] = join(repo, 'receipts')
+  invoke([], 3, nested)
+  assert.equal(existsSync(join(repo, 'receipts')), false)
+  for (const input of ['main', 'HEAD', '1234', git('rev-parse', 'HEAD:factory/package.json')]) {
+    const flags = [...args]
+    flags[flags.indexOf('--candidate') + 1] = input
+    invoke([], 3, flags)
+  }
+  for (const flags of [['--live'], ['--live', '--fixture', 'repair'], ['--case', '../reservas'],
+    ['--timeout', '0'], ['--attempts', '3'], ['--repeat', '11'], ['--approved-memory', 'missing']]) invoke(flags, 3)
+  assert.equal(existsSync(out), false)
+  assert.equal(existsSync(marker), false)
+  assert.equal(totals([{ input: 5, usd: 0 }, { input: null, usd: null }]).usd, null)
+  assert.equal(totals([{ input: 5 }, { input: null }]).input, null)
+})
+
+test('clean seed has one commit and no upstream, rejects a wrong pin, symlinks and editable checks', t => {
+  const fx = setup(t)
+  const rev = revision(fx.repo, fx.baseline)
+  const box = prepare(item, rev)
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: box.repo, env: box.env, encoding: 'utf8' }).trim()
+    assert.equal(git('rev-list', '--count', 'HEAD'), '1')
+    assert.equal(git('rev-parse', 'HEAD'), item.base)
+    assert.equal(git('remote'), '')
+    assert.equal(git('status', '--porcelain'), '')
+    assert.deepEqual(readdirSync(box.repo).sort(), ['.git', ...readdirSync(join(item.path, 'seed')).sort()])
+    assert.ok(!JSON.stringify(box.env).includes('CODEX_HOME'))
+  } finally {
+    cleanup(box)
+  }
+  assert.throws(() => prepare({ ...item, base: fx.baseline }, rev), /semilla/)
+  assert.throws(() => prepare({ ...item, task: { ...item.task, files: ['verify.mjs'] } }, rev), /checks/)
+  const path = join(fx.root, 'case')
+  cpSync(item.path, path, { recursive: true })
+  symlinkSync(fx.engine, join(path, 'seed/leak'))
+  assert.throws(() => prepare({ ...item, path }, rev), /enlaces/)
+})
+
+test('text adapter enforces files and call limit with a fake binary and no provider login', t => {
+  const fx = setup(t)
+  const box = prepare(item, revision(fx.repo, fx.baseline))
+  try {
+    const path = join(fx.root, 'simulator')
+    const fake = '#!' + process.execPath + '\n' + [
+      'const fs = require("node:fs")',
+      'const args = process.argv.slice(2)',
+      'const input = fs.readFileSync(0, "utf8")',
+      'if (!args.includes("--ephemeral") || !args.includes("--ignore-user-config") || !args.includes("read-only") ||',
+      '    !args.includes("shell_tool") || !input.includes("service.mjs") || input.includes("opaque-pairs") ||',
+      '    process.env.OPENAI_API_KEY || process.env.CREW_SESSION || fs.existsSync("service.mjs")) process.exit(99)',
+      'console.log(JSON.stringify({type:"thread.started",thread_id:require("node:crypto").randomUUID()}))',
+      'const text = args.includes("--output-schema") ? JSON.stringify({"../escape":"bad"}) : "plan"',
+      'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text}}))',
+      'console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:17,output_tokens:8}}))',
+    ].join('\n')
+    writeFileSync(path, fake, { mode: 0o700 })
+    install(box, item, { maxCalls: 3 }, { path, binary: sha(fake), auth: fx.root })
+    const call = worker => spawnSync(join(box.bin, 'codex'), ['exec', '--json', '--ephemeral', '--model=' + model,
+      '--sandbox', ...(worker ? ['workspace-write', '-c', 'sandbox_workspace_write.network_access=false'] : ['read-only']), '-'],
+    { cwd: box.repo, env: box.env, input: worker ? 'Implement the task' : 'Inspect this worktree', encoding: 'utf8' })
+    const plan = call(false)
+    assert.equal(plan.status, 0, plan.stderr)
+    assert.match(plan.stdout, /input_tokens":17/)
+    assert.equal(call(true).status, 97)
+    assert.equal(readJson(join(box.root, '2.error')).reason, 'invalid-edits')
+    assert.equal(readJson(join(box.root, '2.usage')).input, 17)
+    assert.equal(call(true).status, 97)
+    assert.equal(existsSync(join(box.root, '3.dispatch')), false)
+    assert.equal(existsSync(join(box.root, 'escape')), false)
+  } finally {
+    cleanup(box)
+  }
+})
