@@ -1,9 +1,12 @@
 // One pass of the pull request feed: it takes the owner's board cards and starts at most one validation of an open
 // pull request. It judges nothing about the pull request: Factory does, and a person approves and merges.
+import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {constants} from 'node:fs'
-import {lstat, mkdir, open, realpath} from 'node:fs/promises'
-import {join} from 'node:path'
+import {access, lstat, mkdir, open, realpath} from 'node:fs/promises'
+import {delimiter, dirname, isAbsolute, join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
 
 import {fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
 import {designMessage} from './design-messages.mjs'
@@ -333,4 +336,83 @@ export function describeFeed(pass) {
     sentences[pass.result](pass),
     ...pass.skipped.map(({url,reason}) => 'Omitido ' + url + ': ' + reason.replace(/\.?$/,'.')),
   ].filter(Boolean)
+}
+
+const usage = 'Usage: crew pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] | ' +
+  'crew pr-feed [--state-root <path>] --print-dag'
+
+// Dagu has no name field here: it takes the one of the file.
+export async function feedDag({workspace, env = process.env}) {
+  const paths = (env.PATH ?? '').split(delimiter).filter(isAbsolute)
+  const find = async name => {
+    for (const directory of paths) {
+      const path = join(directory,name)
+      if (await access(path,constants.X_OK).then(() => true,() => false)) return path
+    }
+    throw Error('No se encontró ' + name + ' en el PATH')
+  }
+  const node = process.execPath, cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
+  const needed = [dirname(node),dirname(await find('gh')),dirname(await find('git'))]
+  workspace = await realpath(workspace)
+  // Dagu expands $ and backticks in a definition, and a control character would not survive it.
+  const expanded = value => /[$`\x00-\x1f\x7f]/.test(value)
+  const unsafe = [node,cli,workspace,...needed].find(expanded)
+  if (unsafe) throw Error('Dagu cambiaría esta ruta, que tiene $, comillas invertidas o caracteres de control: ' + inert(unsafe))
+  // The rest of the PATH stays for what bin/worktree runs.
+  const path = [...new Set([...needed,...paths.filter(entry => !expanded(entry))])].join(delimiter)
+  const quoted = JSON.stringify
+  return [
+    '# Guarda este archivo como crew-pr-feed.yaml en la carpeta de DAGs de tu Dagu.',
+    'schedule: "*/10 * * * *"',
+    'overlap_policy: skip',
+    'env:',
+    '  - PATH: ' + quoted(path),
+    'steps:',
+    '  - name: pr-feed',
+    '    action: exec',
+    '    with:',
+    '      command: ' + quoted(node),
+    '      args:',
+    ...[cli,'pr-feed','--state-root',workspace,'--notify'].map(argument => '        - ' + quoted(argument)),
+  ].join('\n')
+}
+
+// The text travels as an argument, never as part of the script.
+async function notify(text) {
+  await promisify(execFile)('osascript',['-e','on run argv','-e','display notification (item 1 of argv) with title "Crew"',
+    '-e','end run',text],{timeout:10_000}).catch(() => console.error('No se pudo mostrar la notificación.'))
+}
+
+const failureText = message => message.startsWith('GitHub board source: ')
+  ? 'no se pudo leer GitHub (' + message.slice(21) + ')' : designMessage(message,'') || message
+
+/** `crew pr-feed`. Returns the exit code: 0 for any normal outcome, 1 for a failure. */
+export async function prFeedCli(workspace, args, {env = process.env} = {}) {
+  const flags = new Set(args)
+  if (flags.size !== args.length || args.some(flag => !['--dry-run','--json','--notify','--print-dag'].includes(flag)) ||
+      (flags.has('--print-dag') && flags.size !== 1)) {
+    console.error(usage)
+    return 1
+  }
+  const dryRun = flags.has('--dry-run'), json = flags.has('--json'), announce = flags.has('--notify') && !dryRun
+  const state = join(workspace,'.crew')
+  try {
+    if (flags.has('--print-dag')) {
+      console.log(await feedDag({workspace,env}))
+      return 0
+    }
+    const pass = await runFeed({workspace,state,dryRun,env})
+    console.log(json ? JSON.stringify(pass,null,2) : describeFeed(pass).join('\n'))
+    if (announce) for (const news of feedNews(pass)) await notify(news)
+    return 0
+  } catch (error) {
+    const reason = inert('La pasada falló: ' + failureText(error.message))
+    if (json) console.log(JSON.stringify({result:'error',reason},null,2))
+    else console.error(reason)
+    if (dryRun || flags.has('--print-dag')) return 1
+    // A failure that cannot be recorded is said every time.
+    const changed = await noteFailure(state,reason).catch(() => true)
+    if (announce && changed) await notify(reason)
+    return 1
+  }
 }

@@ -184,7 +184,7 @@ A Factory stage can check an open pull request instead of writing a new change, 
 }
 ```
 
-`crew start ETP-1234 --repo schema-forge --flow validate --pull-request 12` pins the number to the run. The flow, chosen with `--flow` or `defaultFlow`, must have exactly one stage, with `"engine":"factory"`: any other stage would run on the ticket directory, without the pull request, and could publish from it. The ticket requirements are optional here: the title and description of the pull request reach the roles as reference. A run of the ticket that already exists and validates something else is refused.
+`crew start ETP-1234 --repo schema-forge --flow validate --pull-request 12` pins the number to the run. The flow, chosen with `--flow` or `defaultFlow`, must have exactly one stage, with `"engine":"factory"`: any other stage would run on the ticket directory, without the pull request, and could publish from it. The ticket requirements are optional here: the title and description of the pull request reach the roles as reference. A run of the ticket that already exists and validates something else is refused. [`crew pr-feed`](pr-feed.md) starts these validations from a GitHub project, and is the only caller that replaces a completed run.
 
 With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
 

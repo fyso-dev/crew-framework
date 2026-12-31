@@ -16,6 +16,7 @@ The [Steward audit](audit.md) shows configuration verdicts, project criteria, pl
 - [GitHub data source](board-source.md) describes the fields, issue links and change detection.
 - [Scheduled tasks](scheduled-tasks.md) covers single runs, recurring checks, cancellation and recovery.
 - [Board PM template](../templates/board-pm.md) gives a project role a read-only reporting contract.
+- [Pull request feed](pr-feed.md) validates, one at a time, the open pull requests of your board cards.
 
 [MCP for outside agents](mcp-client.md) describes `crew mcp`, which lets an agent that Crew did not launch read flow status and start a saved flow.
 

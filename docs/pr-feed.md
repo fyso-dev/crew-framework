@@ -1,0 +1,54 @@
+# Pull request feed
+
+`crew pr-feed` looks at the cards of a GitHub project that are assigned to you and starts, one at a time, a [validation of an existing pull request](flows.md#validating-an-existing-pull-request). It judges nothing: Crew Factory validates, and you approve each correction plan and merge.
+
+It never merges, approves, closes or comments on a pull request, never edits issues or the board, never pushes, never approves a plan and never stops or retries a run. It writes only under `.crew`.
+
+## Configure
+
+The project needs what a validation needs: a `pullRequest` policy per repository in `.crew/factory.json` and a flow with a single Factory stage. Then add `.crew/pr-feed.json`. All fields are required and unknown ones are refused.
+
+```json
+{
+  "project": {"owner": "etendo-ai", "number": 3},
+  "statuses": ["Requiere humano", "Completado"],
+  "assignee": "your-github-login",
+  "flow": "validar-pr",
+  "repositories": {"etendo-ai/etendo_schema_forge": "schema-forge"}
+}
+```
+
+`repositories` maps each accepted GitHub repository to its name in `.crew/factory.json`. `gh` must be logged in with access to the project.
+
+## Run
+
+```bash
+crew pr-feed --state-root <workspace> --dry-run   # what it would start; writes nothing
+crew pr-feed --state-root <workspace>             # one pass
+```
+
+`--json` prints the whole result. `--notify` shows a macOS notification when something waits for you, when a pull request ends validated or corrected, and on a new failure. The exit code is 0 for any normal outcome, including nothing to do, and 1 for a failure such as GitHub being unreachable. An unreadable board is a failure, never an empty board.
+
+`--dry-run` does not ask Crew whether it would accept the start, so a real pass can still refuse it and continue with the next pull request.
+
+## What a pass does
+
+1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`.
+2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked run stays until you retry or discard it.
+3. It reads the cards in the configured columns, open or closed, in column order and then board order. Their pull requests are the closing references and the links inside the `<!-- board-sync:pr -->` section of the issue.
+4. It drops, with its reason, every pull request that is closed, a draft, from a fork, in another repository, whose branch and title do not name exactly one `ETP-n`, or whose ticket has an unfinished flow.
+5. It reads the card and the pull request again and starts the flow. A completed run of the same ticket moves to `.crew/flows/completed/`, so a ticket with pull requests in two repositories is validated one after the other.
+
+A head is handled once: validated, corrected and published by Crew, or rejected by you (you discarded its run). New commits make it eligible again. `.crew/pr-feed/state.json` keeps this; delete it only to start over.
+
+The runs advance only while the Crew server of the project is running (`crew ui`).
+
+## Schedule
+
+```bash
+crew pr-feed --state-root <workspace> --print-dag > <your Dagu DAGs folder>/crew-pr-feed.yaml
+```
+
+The DAG runs every 10 minutes and calls `crew pr-feed --notify` with absolute paths. Two passes never work at once, whatever Dagu does. It carries the `PATH` of the shell that printed it, which `gh`, `git` and `bin/worktree` use: print it again if those move. Crew does not install it.
+
+A board with many completed cards costs many GitHub reads. A refresh stops with a failure after 100 requests or two minutes.

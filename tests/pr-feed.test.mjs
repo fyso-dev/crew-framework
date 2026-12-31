@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict'
+import {execFile} from 'node:child_process'
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {delimiter, dirname, join} from 'node:path'
+import {test} from 'node:test'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
+
+const exec = promisify(execFile)
+const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
+const repo = 'etendo-ai/etendo_schema_forge'
+const at = '2026-12-01T12:00:00Z', head = 'a'.repeat(40)
+const done = {pageInfo:{hasNextPage:false,endCursor:null}}
+
+const row = {id:'PVTI_1',isArchived:false,updatedAt:at,linked:null,
+  status:{__typename:'ProjectV2ItemFieldSingleSelectValue',name:'Completado'},
+  content:{__typename:'Issue',id:'I_1',state:'CLOSED',number:4,url:`https://github.com/${repo}/issues/4`,
+    repository:{nameWithOwner:repo},title:'Card',body:'',createdAt:at,
+    comments:{pageInfo:{hasPreviousPage:false,startCursor:null},nodes:[]},
+    assignees:{...done,nodes:[{login:'owner'}]},
+    closedByPullRequestsReferences:{...done,nodes:[{url:`https://github.com/${repo}/pull/7`}]}}}
+const board = {data:{repositoryOwner:{login:'etendo-ai',projectV2:{id:'PVT_1',number:3,closed:false,
+  statusDefinition:{__typename:'ProjectV2SingleSelectField'},items:{...done,totalCount:1,nodes:[row]}}}}}
+const pulls = {data:{r0:{pullRequest:{number:7,url:`https://github.com/${repo}/pull/7`,repository:{nameWithOwner:repo},
+  state:'OPEN',headRefOid:head,headRefName:'feature/ETP-9',title:'Change "$(x)"\u001b[2J',isCrossRepository:false,
+  baseRefName:'develop',baseRef:{target:{oid:head}},mergeable:'MERGEABLE',reviewDecision:null,updatedAt:at,mergedAt:null,
+  isDraft:false,mergeCommit:null,commits:{nodes:[{commit:{oid:head,committedDate:at,statusCheckRollup:null}}]}}}}}
+
+test('crew pr-feed reads GitHub through gh, notifies a repeated failure once and prints a DAG Dagu keeps intact', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(),'crew-pr-feed-cli-')))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const workspace = join(root,'my "work" space'), bin = join(root,'bin')
+  await mkdir(workspace)
+  await mkdir(bin)
+  const env = {...process.env,PATH:[bin,dirname(process.execPath),'/usr/bin','/bin'].join(delimiter)}
+  const crew = (...args) => exec(process.execPath,[cli,...args],{cwd:workspace,env})
+  const failed = async (...args) => crew(...args).then(() => assert.fail('it should fail'),error => error)
+  const gh = body => writeFile(join(bin,'gh'),'#!/usr/bin/env node\n' + body,{mode:0o700})
+  const answer = `const query = process.argv.find(value => value.startsWith('query='))
+console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(board))} : ${JSON.stringify(JSON.stringify(pulls))})`
+  await gh(answer)
+  await writeFile(join(bin,'osascript'),'#!/usr/bin/env node\nrequire("fs").appendFileSync(' +
+    JSON.stringify(join(root,'notified')) + ',JSON.stringify(process.argv.slice(2))+"\\n")',{mode:0o700})
+  await crew('init')
+  await writeFile(join(workspace,'.crew','pr-feed.json'),JSON.stringify({project:{owner:'etendo-ai',number:3},
+    statuses:['Completado'],assignee:'owner',flow:'validate',repositories:{[repo]:'schema-forge'}}))
+
+  for (const args of [['--nope'],['--print-dag','--json'],['--json','--json']])
+    assert.match((await failed('pr-feed',...args)).stderr,/Usage: crew pr-feed/,args.join(' '))
+  const preview = await crew('pr-feed','--dry-run')
+  assert.equal(preview.stdout,'Se iniciaría la validación de PR ' + repo + '#7 (ETP-9).\n')
+  assert.equal(JSON.parse((await crew('pr-feed','--dry-run','--json')).stdout).pullRequest.number,7)
+
+  const notified = async () => (await readFile(join(root,'notified'),'utf8').catch(() => '')).split('\n').filter(Boolean)
+  await gh('process.exit(1)')
+  for (let pass = 0; pass < 2; pass++)
+    assert.match((await failed('pr-feed','--notify')).stderr,/La pasada falló: no se pudo leer GitHub/)
+  assert.equal((await notified()).length,1)
+  // The text is an argument of the script, never part of its source.
+  const sent = JSON.parse((await notified())[0])
+  assert.match(sent.at(-1),/^La pasada falló/)
+  assert.ok(!sent.slice(0,-1).join(' ').includes('GitHub'))
+  await rm(join(workspace,'.crew','pr-feed.json'))
+  assert.match((await failed('pr-feed','--notify')).stderr,/Falta \.crew\/pr-feed\.json/)
+  assert.equal((await notified()).length,2)
+
+  await writeFile(join(bin,'git'),'#!/bin/sh\n',{mode:0o700})
+  const dag = (await crew('pr-feed','--print-dag')).stdout
+  const values = [...dag.matchAll(/^(?:        - |      command: |  - PATH: )(".*")$/gm)].map(match => JSON.parse(match[1]))
+  assert.deepEqual(values.slice(1),[process.execPath,cli,'pr-feed','--state-root',workspace,'--notify'])
+  assert.ok([bin,dirname(process.execPath)].every(directory => values[0].split(delimiter).includes(directory)))
+  assert.match(dag,/^schedule: "\*\/10 \* \* \* \*"\noverlap_policy: skip$/m)
+})
