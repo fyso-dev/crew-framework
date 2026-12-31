@@ -87,10 +87,11 @@ let taskInspection = null, repoPlans = null, inspectionContext = null, openInspe
 const inspectionDialog = document.querySelector('#task-inspection');
 const inspectDeliveryButton = document.querySelector('#inspect-delivery');
 const inspectRepositoriesButton = document.querySelector('#inspect-repositories');
+const inspectBranchDiffButton = document.querySelector('#inspect-branch-diff');
 const inspectRefresh = document.querySelector('#refresh-inspection');
 const inspectStatus = document.querySelector('#task-inspection-status');
 const inspectResult = document.querySelector('#task-inspection-result');
-const inspectionTitles = {delivery:'Estado de entrega',repositories:'Plan de repositorios'};
+const inspectionTitles = {delivery:'Estado de entrega',repositories:'Plan de repositorios',diff:'Diff de la rama'};
 const inspectionLevels = new Map([
   ['ready','Listo'], ['blocked','Bloqueado'], ['pending','Pendiente'], ['unknown','Sin verificar'],
   ['merged','Fusionado'], ['closed','Cerrado'], ['missing','Falta preparar'],
@@ -155,6 +156,87 @@ function renderInspectionRepository(repo) {
     ['HEAD local',inspectionSha(repo.head)],
   ],repo.action,repo.reason ? [repo.reason] : []);
 }
+function renderDiffPatch(patch) {
+  const frame = element('pre',undefined,'branch-diff-patch');
+  frame.tabIndex = 0;
+  frame.setAttribute('aria-label','Diff unificado');
+  const code = element('code');
+  const lines = patch.replace(/\n$/,'').split('\n');
+  for (const line of lines) {
+    const kind = line.startsWith('diff --git ') || line.startsWith('+++ ') || line.startsWith('--- ') ? 'file'
+      : line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : 'context';
+    code.append(element('span',line,'branch-diff-' + kind));
+  }
+  frame.append(code);
+  return frame;
+}
+
+function renderBranchDiff(repositories, current) {
+  const panel = element('section',undefined,'branch-diff');
+  const toolbar = element('div',undefined,'branch-diff-toolbar');
+  const repoLabel = element('label','Repositorio');
+  const repo = element('select');
+  for (const entry of repositories) {
+    const option = element('option',entry.id);
+    option.value = entry.id;
+    repo.append(option);
+  }
+  repoLabel.append(repo);
+  const viewLabel = element('label','Cambios');
+  const view = element('select');
+  for (const [key, label] of [['committed','Commits de la rama'],['local','Sin commit']]) {
+    const option = element('option',label);
+    option.value = key;
+    view.append(option);
+  }
+  viewLabel.append(view);
+  toolbar.append(repoLabel,viewLabel);
+  const body = element('div',undefined,'branch-diff-content');
+  const defaultMode = entry => !entry.committed?.patch && (entry.local?.patch || entry.local?.untracked?.length) ? 'local' : 'committed';
+  const entry = repositories.find(item => item.id === current.diffRepo) ??
+    repositories.find(item => item.committed?.patch || item.local?.patch || item.local?.untracked?.length) ??
+    repositories.find(item => item.status === 'ready') ?? repositories[0];
+  repo.value = entry.id;
+  view.value = current.diffMode ?? defaultMode(entry);
+  const draw = () => {
+    const selected = repositories.find(item => item.id === repo.value) ?? entry;
+    const mode = view.value === 'local' ? 'local' : 'committed';
+    current.diffRepo = selected.id;
+    current.diffMode = mode;
+    const diff = selected[mode];
+    const comparison = element('p',undefined,'branch-diff-comparison');
+    comparison.append(element('code',mode === 'local' ? 'HEAD' : selected.base ?? 'Base sin definir'),
+      ' → ',element('code',mode === 'local' ? 'Worktree' : selected.branch ?? 'HEAD'));
+    const content = [comparison];
+    if (selected.reason) content.push(element('p',selected.reason,'muted'));
+    if (diff?.truncated) content.push(element('p','El diff supera el límite de vista y se muestra parcialmente.','branch-diff-truncated'));
+    if (diff?.patch) content.push(renderDiffPatch(diff.patch));
+    else if (diff?.patch === '' && !diff.truncated) content.push(element('p',mode === 'local' ? 'Sin cambios locales en archivos versionados.' : 'Sin cambios en la rama respecto de la base.'));
+    else if (!selected.reason && !diff?.truncated) content.push(element('p','No se pudo obtener este diff.'));
+    if (mode === 'local' && diff?.untracked?.length) {
+      const list = element('ul');
+      list.append(...diff.untracked.map(path => {
+        const item = element('li');
+        item.append(element('code',path));
+        return item;
+      }));
+      const extra = element('details',undefined,'branch-diff-untracked');
+      extra.append(element('summary','Archivos sin seguimiento (' + diff.untracked.length + (diff.untrackedTruncated ? '+' : '') + ')'),list);
+      content.push(extra);
+    }
+    body.replaceChildren(...content);
+  };
+  repo.onchange = () => {
+    const selected = repositories.find(item => item.id === repo.value);
+    if (selected) view.value = defaultMode(selected);
+    draw();
+  };
+  view.onchange = draw;
+  panel.append(toolbar,body);
+  draw();
+  return panel;
+}
+
 function resetInspection() {
   openInspection?.controller?.abort();
   openInspection = null;
@@ -166,8 +248,9 @@ function renderTaskInspection(ticket) {
   const plan = known && (etendo && /^ETP-[0-9]+$/.test(key) ? repoPlans?.etendo : repoPlans?.generic);
   inspectDeliveryButton.hidden = !urls.length;
   inspectRepositoriesButton.hidden = !plan;
+  inspectBranchDiffButton.hidden = !plan;
   inspectionContext = {task:key, signature:inspectionLinkKey(urls), urls, plan};
-  if (openInspection && (openInspection.task !== key || (openInspection.kind === 'repositories' && !plan))) {
+  if (openInspection && (openInspection.task !== key || (openInspection.kind !== 'delivery' && !plan))) {
     resetInspection();
     inspectionDialog.close();
   } else if (openInspection?.kind === 'delivery' && openInspection.signature !== inspectionContext.signature) {
@@ -185,7 +268,8 @@ async function refreshTaskInspection() {
   const {task,kind,signature} = current;
   const controller = current.controller = new AbortController();
   inspectRefresh.disabled = true;
-  inspectStatus.textContent = kind === 'delivery' ? 'Consultando PR y CI en GitHub…' : 'Leyendo la configuración y los repositorios locales…';
+  inspectStatus.textContent = kind === 'delivery' ? 'Consultando PR y CI en GitHub…'
+    : kind === 'diff' ? 'Calculando el diff de los repositorios locales…' : 'Leyendo la configuración y los repositorios locales…';
   inspectResult.replaceChildren();
   try {
     const response = await fetch('task-inspection/' + kind + '?task=' + encodeURIComponent(task), {
@@ -206,7 +290,8 @@ async function refreshTaskInspection() {
     const stamp = element('time',time.toLocaleString('es-AR'));
     stamp.dateTime = result.checkedAt;
     inspectStatus.replaceChildren('Consulta del ',stamp);
-    inspectResult.append(...(rows.length ? rows.map(isDelivery ? renderInspectionPull : renderInspectionRepository) :
+    if (rows.length && kind === 'diff') inspectResult.append(renderBranchDiff(rows,current));
+    else inspectResult.append(...(rows.length ? rows.map(isDelivery ? renderInspectionPull : renderInspectionRepository) :
       [element('p',isDelivery ? 'La tarea no tiene PR vinculados.' : 'El proyecto no tiene repositorios configurados para esta tarea.')]));
   } catch (error) {
     if (openInspection === current && inspectionDialog.open) inspectStatus.textContent =
@@ -222,6 +307,7 @@ function showTaskInspection(kind) {
   const {task, signature, urls, plan} = inspectionContext ?? {};
   if (!task || (kind === 'delivery' ? !urls?.length : !plan) || inspectionDialog.open) return;
   openInspection = {task,kind,signature,controller:null};
+  inspectionDialog.className = kind === 'diff' ? 'branch-diff-dialog' : '';
   document.querySelector('#task-inspection-title').textContent = inspectionTitles[kind] + ' · ' + task;
   const fromMenu = ticketMenu.open;
   if (fromMenu) {
@@ -233,6 +319,7 @@ function showTaskInspection(kind) {
 }
 inspectDeliveryButton.onclick = () => showTaskInspection('delivery');
 inspectRepositoriesButton.onclick = () => showTaskInspection('repositories');
+inspectBranchDiffButton.onclick = () => showTaskInspection('diff');
 inspectRefresh.onclick = refreshTaskInspection;
 document.querySelector('#close-inspection').onclick = () => inspectionDialog.close();
 inspectionDialog.onclose = () => { if (!inspectionDialog.open) resetInspection(); };
