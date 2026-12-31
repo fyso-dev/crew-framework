@@ -32,7 +32,7 @@ export const humanActionTool = 'mcp__crew__human_action_propose'
 const baseTools = ['mcp__crew__crew_status', ...flowTools, 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status', humanActionTool]
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree',factoryStartTool, 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
-const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
+const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session', 'mcp__crew__crew_wait_session']
 export const boardSnapshotTool = 'mcp__crew__crew_board_snapshot'
 export const boardSubmitReviewTool = 'mcp__crew__crew_board_submit_review'
 export const boardToolEnabled = async (workspace, state) => import('./board-operations.mjs')

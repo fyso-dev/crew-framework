@@ -187,7 +187,7 @@ test('a non-Etendo project starts and continues a named session from the project
   const p = await project()
   try {
     const tools = (await p.rpc('tools/list')).result.tools
-    assert.deepEqual(tools.map(tool => tool.name).slice(-2), ['crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(tools.map(tool => tool.name).slice(-3), ['crew_start_project_session', 'crew_continue_project_session', 'crew_wait_session'])
     assert.deepEqual(tools.find(tool => tool.name === 'crew_start_project_session').inputSchema.properties.agent.enum, ['reviewer', 'token-saver'])
     assert.equal(tools.some(tool => tool.name === 'crew_start_session'), false, 'ticket tools stay Etendo only')
 
@@ -231,6 +231,63 @@ test('a non-Etendo project starts and continues a named session from the project
     const second = (await until(async () => { const all = await p.claude(); return all.length > 1 && all })).at(-1)
     assert.deepEqual([second.cwd, second.stdin, second.argv[second.argv.indexOf('--resume') + 1], second.argv.includes('--session-id')], [p.workspace, 'keep going', sessionId, false])
     await p.release('resume')
+  } finally { await p.close() }
+})
+
+test('one call waits for a session to end, without stopping it or holding back other calls, and only for its own name', async () => {
+  const p = await project()
+  try {
+    const {sessionId} = (await start(p)).data
+    await until(p.claude)
+    const waitFor = (args = {}) => p.call('crew_wait_session', {session:'crew-optimization', session_id:sessionId, ...args})
+
+    const expired = (await waitFor({timeout_s:1})).data
+    assert.deepEqual([expired.state, expired.timedOut, expired.lastMessage], ['running', true, null])
+    assert.equal((await p.call('crew_status', {session:'crew-optimization'})).data.running, true, 'the wait left it running')
+
+    for (const bad of [{session:'CREW-IMPROVE'}, {session_id:'11111111-2222-4333-8444-555555555555'}, {session_id:'x'}, {session:undefined}, {ticket:'ETP-1'}, {session:undefined, ticket:'ETP-1'}, {timeout_s:0}, {timeout_s:601}, {timeout_s:'5'}])
+      assert.equal((await waitFor(bad)).error, true, JSON.stringify(bad))
+
+    const folder = join(p.root, 'claude-config', 'projects', p.workspace.replace(/[^a-zA-Z0-9]/g, '-'))
+    await mkdir(folder, {recursive:true})
+    await writeFile(join(folder, sessionId + '.jsonl'), JSON.stringify({type:'assistant', sessionId, cwd:p.workspace, timestamp:new Date().toISOString(),
+      message:{id:'m1', content:[{type:'text', text:'all done'}]}}) + '\n')
+
+    let settled = false
+    const pending = waitFor({timeout_s:60}).then(result => { settled = true; return result })
+    assert.equal((await p.call('crew_status', {session:'crew-optimization'})).data.running, true)
+    assert.equal(settled, false, 'status answered while the wait was still pending')
+    await p.release('start')
+    const done = (await pending).data
+    assert.deepEqual([done.state, done.timedOut, done.exitCode, done.lastMessage.text], ['completed', false, 0, 'all done'])
+  } finally { await p.close() }
+})
+
+test('a wait reports a failed run, refuses a ticket of another session, and an Etendo ticket goes through its own authorization', async () => {
+  const p = await project({etendo:true})
+  try {
+    const ticket = await p.call('crew_start_session', {ticket:'ETP-1', agent:'token-saver', model:'sonnet', prompt:'ticket work'})
+    const generic = await start(p)
+    await until(async () => (await p.claude()).length > 1)
+    const refused = [
+      await p.call('crew_wait_session', {ticket:'ETP-1', session_id:generic.data.sessionId}),
+      await p.call('crew_wait_session', {session:'crew-optimization', session_id:ticket.data.sessionId}),
+      await p.call('crew_wait_session', {ticket:'crew-optimization', session_id:generic.data.sessionId}),
+    ]
+    assert.deepEqual(refused.map(item => item.error), [true, true, true])
+
+    const waiting = (await p.call('crew_wait_session', {ticket:'ETP-1', session_id:ticket.data.sessionId, timeout_s:1})).data
+    assert.deepEqual([waiting.ticket, waiting.state, waiting.timedOut], ['ETP-1', 'running', true])
+
+    // A launch whose process is gone without an END row is over, not running.
+    const record = await readLaunchRecord(p.state, 'crew-optimization', generic.data.sessionId)
+    process.kill(-record.pid, 'SIGKILL')
+    const killed = (await p.call('crew_wait_session', {session:'crew-optimization', session_id:generic.data.sessionId, timeout_s:60})).data
+    assert.deepEqual([killed.timedOut, ['failed', 'interrupted'].includes(killed.state)], [false, true], JSON.stringify(killed))
+
+    await p.release('start', 'ETP-1')
+    const done = (await p.call('crew_wait_session', {ticket:'ETP-1', session_id:ticket.data.sessionId, timeout_s:60})).data
+    assert.deepEqual([done.state, done.timedOut, done.lastMessage], ['completed', false, null])
   } finally { await p.close() }
 })
 
@@ -447,8 +504,8 @@ test('an extension cannot override the core guard, role, model or credential var
 
 // Crew process sessions (steward-sessions.mjs): the allow list, its wider MCP and its read-only command permissions.
 const stewardTools = {
-  etendo:['crew_status', 'human_action_propose', 'crew_continue_session', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
-  plain:['crew_status', 'human_action_propose', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
+  etendo:['crew_status', 'human_action_propose', 'crew_continue_session', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session', 'crew_wait_session'],
+  plain:['crew_status', 'human_action_propose', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session', 'crew_wait_session'],
 }
 const argAfter = (argv, flag) => argv.slice(argv.indexOf(flag) + 1)
 const allowedTools = argv => argAfter(argv, '--allowedTools').slice(0, argAfter(argv, '--allowedTools').findIndex(item => item.startsWith('--')))
