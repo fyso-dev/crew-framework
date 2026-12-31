@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -100,7 +100,8 @@ const read = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').f
 export const sourceCli = fileURLToPath(new URL('../../crew.mjs', import.meta.url))
 
 export function fixture(t, cli = sourceCli) {
-  const root = mkdtempSync(join(tmpdir(), 'crew-queue-'))
+  // Match the worker's physical cwd even when TMPDIR goes through a symlink.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'crew-queue-')))
   const state = join(root, 'state')
   const work = join(root, 'work')
   const bin = join(root, 'bin')

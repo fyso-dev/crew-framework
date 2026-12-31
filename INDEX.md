@@ -17,9 +17,9 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | `skills/` | Procedures shared by projects | `skills/INDEX.md` | live |
 | `templates/` | Prompts and flow templates that projects adapt | `templates/INDEX.md` | live |
 | `docs/` | Operator guides, designs and measurements | `docs/INDEX.md` | live |
-| `tests/` | CLI, tools and package tests; dashboard tests live in `crew-ui/` | `tests/INDEX.md` | live |
+| `tests/` | Test selection, shared fixtures, CLI, tools and package tests. Dashboard tests live in `crew-ui/` | `tests/INDEX.md` | live |
 | `.crew/` | This repository's own Crew project configuration | `.crew/INDEX.md` | live |
-| `.github/` | CI: runs `npm test` with Dagu | `.github/workflows/ci.yml` | live |
+| `.github/` | CI runs the full Framework and Factory suites on pull requests and pushes to main | `.github/workflows/INDEX.md` | live |
 | `debug.mjs` | Read-only Codex turn with private tracing | `debug.mjs` | live |
 | `watch` | Shows public agent messages or a private session trace | `watch` | live |
 
