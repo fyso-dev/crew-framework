@@ -66,6 +66,14 @@ corrección, Crew puede continuar la conversación de implementación de Codex
 cuando coinciden el intento, el modelo, el worktree y el candidato. Si
 falta esa evidencia, abre una sesión nueva. Claude conserva su modo efímero.
 
+## Red del worker
+
+El worker de Codex corre en el sandbox `workspace-write` con la red habilitada por defecto, así puede consultar o instalar dependencias. Crew pasa el valor de forma explícita en cada lanzamiento, también al reanudar una sesión del worker, por lo que la política de la tarea tiene prioridad sobre `~/.codex/config.toml`. Para quitarla usá `workflow.worker.network: false`, o `"network": false` en la raíz de una tarea sin `workflow`. El planificador, la revisión y la propuesta de alcance siguen en solo lectura y sin red. El worker de Claude no tiene una herramienta de shell, así que la opción no le aplica y Crew no la registra. Los controles son procesos locales comunes y ya tienen red.
+
+**Riesgo:** con la red habilitada, el worker puede enviar afuera todo lo que puede leer, incluidas las credenciales de tu directorio personal, como tokens en `~/.npmrc` o claves, y usarlas contra servicios externos. El sandbox limita dónde escribe, no lo que lee. Usá `false` si no confiás en la tarea, el repositorio o sus dependencias.
+
+El plan muestra `worker con red` o `worker sin red`. Las ejecuciones registradas antes de que existiera la opción se aprobaron sin red y siguen así al aprobarlas, reanudarlas o repararlas.
+
 ## Planificación y revisión
 
 Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar el candidato.

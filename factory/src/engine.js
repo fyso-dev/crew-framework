@@ -6,7 +6,7 @@ import { validateRolePrompts } from './agent-process.js'
 import { validateDelivery } from './delivery.js'
 import { createWorkspace } from './git.js'
 import { trackScopeBoundary, trackUnchangedInputs } from './scope-monitor.js'
-import { resolveAgent, resolveWorkflow } from './workflow.js'
+import { networkPolicy, resolveAgent, resolveWorkflow } from './workflow.js'
 
 function validPath(file) {
   return typeof file === 'string' && !/[\\\x00-\x1f:]/.test(file) &&
@@ -192,20 +192,26 @@ export function resolveTask(task) {
   }
   if (task.workflow === undefined) {
     if (Object.hasOwn(task, 'delivery')) throw new Error('Delivery requires a workflow')
-    return { id, title, files, checks, ...resolveAgent(task), ...instructions }
+    const agent = resolveAgent(task)
+    return { id, title, files, checks, ...agent, ...networkPolicy(agent.provider, task.network), ...instructions }
   }
   if (task.provider !== undefined || task.model !== undefined) {
     throw new Error('Configurá el proveedor y modelo en workflow.worker')
   }
+  if (task.network !== undefined) throw new Error('Configurá network en workflow.worker')
   const workflow = resolveWorkflow(task.workflow)
   const delivery = Object.hasOwn(task, 'delivery') ? validateDelivery(task.delivery) : undefined
   if (delivery?.base === 'crew/' + id) throw new Error('Delivery base must differ from the Crew head')
-  return { id, title, files, checks, ...workflow.worker, workflow, ...instructions, ...(delivery && { delivery }) }
+  const { provider, model } = workflow.worker
+  return { id, title, files, checks, provider, model, workflow, ...instructions, ...(delivery && { delivery }) }
 }
 
 export function logPlan(task, log) {
-  const { title, files, checks, provider, model, workflow, delivery } = task
-  log({ type: 'plan', title, files, checks, provider, model, ...(workflow && { workflow }), ...(delivery && { delivery }) })
+  const { title, files, checks, provider, model, network, workflow, delivery } = task
+  log({
+    type: 'plan', title, files, checks, provider, model, ...(network !== undefined && { network }),
+    ...(workflow && { workflow }), ...(delivery && { delivery }),
+  })
 }
 
 export async function runAttempt({

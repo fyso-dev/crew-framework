@@ -102,7 +102,8 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
   function blockTask(block, childId) {
     return {
       id: childId, title: block.goal, files: block.files,
-      checks: block.checks.map(name => workflow.blocks.checks[name]), ...workflow.worker,
+      checks: block.checks.map(name => workflow.blocks.checks[name]),
+      provider: workflow.worker.provider, model: workflow.worker.model,
       workflow: {
         criteria: block.criteria.length ? block.criteria.map(number => workflow.criteria[number - 1]) : [block.goal],
         mode: 'auto', worker: workflow.worker, maxAttempts: workflow.maxAttempts,

@@ -48,7 +48,7 @@ process.stdin.on('end', async () => {
   }
   const task = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1))
   const launches = seen().filter(event => event.role === 'start' && event.id === task.id).length
-  trace({ role: 'start', id: task.id, prompt })
+  trace({ role: 'start', id: task.id, prompt, network: process.argv.find(arg => arg.includes('network_access')) })
   console.log(JSON.stringify({ type: 'turn.started' }))
   const started = id => seen().some(event => event.role === 'start' && event.id === id)
   if (scenario === 'barrier' && ['A-1', 'B-1'].includes(task.id)) await until(() => started('A-1') && started('B-1'))
@@ -187,8 +187,13 @@ test('independent blocks overlap, dependents wait and one review covers the inte
 })
 
 test('a third independent block waits for capacity', t => {
-  const f = fixture(t, { blocks: [block('a'), block('b'), block('c'), block('d')] })
+  const f = fixture(t, {
+    blocks: [block('a'), block('b'), block('c'), block('d')], workflow: { worker: { network: false } },
+  })
   ok(f.run('barrier'))
+  for (const { network } of f.trace().filter(event => event.role === 'start')) {
+    assert.equal(network, 'sandbox_workspace_write.network_access=false')
+  }
   let active = 0
   let peak = 0
   for (const { role } of f.trace()) {

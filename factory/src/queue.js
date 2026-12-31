@@ -91,6 +91,15 @@ function stores(directory) {
   return { state: runState(queue, 'state'), runner: runState(queue, 'runner') }
 }
 
+// A run recorded before the network option existed was approved without it.
+function matchesDefinition(task, definition) {
+  const expected = resolveTask(definition)
+  if (isDeepStrictEqual(task, expected)) return true
+  if ((definition.workflow?.worker ?? definition).network !== undefined) return false
+  delete (expected.workflow?.worker ?? expected).network
+  return isDeepStrictEqual(task, expected)
+}
+
 function phase(directory, entry, reservation, run) {
   if (!run) {
     const recorded = latestPhase(directory, entry.runId)
@@ -98,7 +107,7 @@ function phase(directory, entry, reservation, run) {
   }
   const { architecture, ...task } = run.task
   if (reservation && (run.workspace.base !== reservation.base ||
-      !isDeepStrictEqual(task, resolveTask(entry.task)))) return 'intervention'
+      !matchesDefinition(task, entry.task))) return 'intervention'
   return run.phase
 }
 

@@ -21,6 +21,8 @@ Uso: crew [-C <ruta>] <comando>
   projects inbox <proyectos.json> [--once]  Sincronizar bases y procesar inboxes en serie
   projects status <proyectos.json> [--json]  Leer el estado local de todos los proyectos
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
+                     El worker de Codex tiene red. workflow.worker.network: false la quita
+                     Sin workflow se usa network en la raíz de la tarea
   request <proyecto.json> <id> <objetivo> [--allow-auto]  Pedir una tarea en texto libre
                      Un agente propone archivos y criterios dentro de task.scope
                      Espera aprobación con crew approve <id>

@@ -277,9 +277,20 @@ test('supervised queue workflow plans first, then verifies an independent approv
   assert.equal(run.plan, 'Update app.txt')
   assert.equal(run.workerAttempts ?? 0, 0)
 
+  // As recorded before the network option existed: it still matches its reservation and stays offline.
+  const { runId } = status()
+  for (const name of [join(runId, 'state.json'), join(runId, 'initial-plan.json'), runId + '.jsonl']) {
+    const path = join(repo.directory, name)
+    const recorded = readFileSync(path, 'utf8')
+    assert.match(recorded, /,"network":true/, name)
+    writeFileSync(path, recorded.replaceAll(',"network":true', ''))
+  }
+  assert.equal(status().status, 'awaiting-approval')
+
   ok(repo.crew('approve', status().runId))
   assert.equal(status().status, 'review')
   const calls = repo.calls()
+  assert.ok(calls[1].args.includes('sandbox_workspace_write.network_access=false'))
   assert.deepEqual(calls.map(call => call.role), ['planner', 'worker', 'reviewer'])
   assert.equal(calls[1].cwd, calls[2].cwd)
   assert.ok(calls[2].args.includes('read-only'))
