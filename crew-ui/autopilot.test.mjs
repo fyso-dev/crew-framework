@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import {acquireLock} from './task-locks.mjs'
+import {ticketStatus} from './ticket-status.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {request as httpRequest} from 'node:http'
 import {appendFile,chmod,mkdir,mkdtemp,readFile,readdir,realpath,rm,stat,writeFile} from 'node:fs/promises'
@@ -12,7 +14,7 @@ import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   isActive,oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
-import {advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
+import {closeMergedFlow,advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createEntry} from './human-action-store.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -68,14 +70,16 @@ function world() {
     return value
   }
   const repository = repo => ({name:repo,owner:{login:extraOwner.get(repo) ?? owner}})
+  const mergedAt = p => p?.state === 'MERGED' ? p.mergedAt ?? '2026-05-05T00:00:00Z' : null
   const extraOwner = new Map()
   const node = item => ({id:item.itemId,isArchived:false,status:item.status ? {name:item.status,updatedAt:item.statusAt} : null,
     execution:item.execution ? {name:item.execution} : null,
     content:{__typename:item.type === 'pr' ? 'PullRequest' : 'Issue',id:item.id,number:item.number,state:item.state,title:item.title,
       createdAt:item.createdAt,repository:repository(item.repo),assignees:{totalCount:item.assigned},
+      ...(item.type === 'pr' ? {mergedAt:mergedAt(item)} : {}),
       [item.type === 'pr' ? 'closingIssuesReferences' : 'closedByPullRequestsReferences']:
         {pageInfo:{hasNextPage:Boolean(item.moreLinks)},...nodes(item.links.map(n => ({number:Number(String(n).split('#').at(-1)),
-        state:pulls.get(n)?.state ?? 'OPEN',repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}}})
+        state:pulls.get(n)?.state ?? 'OPEN',mergedAt:mergedAt(pulls.get(n)),repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}}})
   const openIssue = (number,extra = {}) => {
     const repo = extra.repo ?? 'app'
     const item = {id:'content-' + repo + '-' + number,number,title:'t',state:'OPEN',association:'OWNER',assigned:0,labels:[],pulls:[],
@@ -136,9 +140,9 @@ function world() {
       const said = own ?? issues.get(ref)
       return {repository:{issue:{state:said?.state ?? 'OPEN',stateReason:said?.stateReason ?? null,authorAssociation:authors.get(ref) ?? 'OWNER',
         closedByPullRequestsReferences:{pageInfo:{hasNextPage:Boolean(own?.moreLinks)},
-          nodes:[...closing].map(p => ({number:p.number,state:p.state,repository:repository(p.repo)}))},
+          nodes:[...closing].map(p => ({number:p.number,state:p.state,mergedAt:mergedAt(p),repository:repository(p.repo)}))},
         timelineItems:{pageInfo:{hasNextPage:Boolean(own?.moreReferences),endCursor:'x'},nodes:found.map(p => ({source:{
-          __typename:'PullRequest',number:p.number,state:p.state,createdAt:p.createdAt ?? '2026-01-01T00:00:00Z',isCrossRepository:p.fork,
+          __typename:'PullRequest',number:p.number,state:p.state,mergedAt:mergedAt(p),createdAt:p.createdAt ?? '2026-01-01T00:00:00Z',isCrossRepository:p.fork,
           authorAssociation:p.author ?? 'OWNER',headRefName:p.headRef,body:p.body ?? '',
           closingIssuesReferences:{totalCount:p.closes ?? 0},repository:repository(p.repo)}}))}}}}
     }
@@ -206,6 +210,7 @@ function engine(state) {
     retryFlow:async args => { asked.push(['retry',args.task,args.source]); await save(args.task,{...await load(args.task),status:'running',reason:'',jobId:randomUUID()}) },
     discardFlow:async args => { asked.push(['discard',args.task,args.source]); await rm(join(state,'flows',args.task + '.json')) },
     submitJob:async args => { asked.push(['job',args.autopilot,args.scope]); const job = {id:randomUUID(),autopilot:args.autopilot,status:'queued',answer:''}; jobs.push(job); return job },
+    closeMergedFlow:async args => { const done = await closeMergedFlow(args); if (done) asked.push(['merged',args.task,done]); return done },
     listJobs:async () => jobs,
     drainOperatorJobs:async () => {},
   }
@@ -3530,6 +3535,30 @@ for (const [what,numbers,change] of [
   assert.deepEqual([p.columns(),p.board.writes.length],[columns,writes])
 })
 
+test('enqueue reads every issue of the task again before moving any',async t => {
+  for (const [what,change] of [['assigned',issue => { issue.assigned = 1 }],['labelled',issue => { issue.labels = ['epic'] }],
+    ['closed',issue => { issue.state = 'CLOSED' }]]) {
+    const p = await enqueueing(t,{skipLabels:['Epic']})
+    const cards = [1,2].map(number => p.board.card('issue',number,'Plan',{links:[5]}))
+    p.board.pull(5,{state:'CLOSED'})
+    p.board.openIssue(1)
+    const sibling = p.board.openIssue(2)
+    p.board.gh.before = async query => { if (query.startsWith('query($id:ID!){node(id:$id){... on Issue{id')) change(sibling) }
+    const result = await p.run()
+    assert.deepEqual([cards.map(card => card.status),result.queued,p.board.writes.length],[['Plan','Plan'],[],0],what)
+    assert.match(why(result)['app#1'],/app#2/,what)
+  }
+})
+
+test('enqueue does not queue a task that a closed card in a frozen column would hold',async t => {
+  const p = await enqueueing(t)
+  p.board.card('issue',1,'Plan',{links:[5]}); p.board.card('issue',2,'Plan',{links:[5],state:'CLOSED'})
+  p.board.pull(5,{state:'CLOSED'})
+  p.board.openIssue(1)
+  const result = await p.run()
+  assert.deepEqual([result.queued,why(result),p.board.writes.length],[[],{'app#1':'su tarjeta cerrada app#2 sigue en Plan'},0])
+})
+
 test('a pull request card of an excluded repository is never the one a task goes by, nor moved',async t => {
   for (const execution of ['','In progress']) {
     const p = await setup(t,{exclude:['biz#*']})
@@ -3590,6 +3619,18 @@ test('an issue excluded while the conditions are read is not closed by the merge
   }
   await p.tick()
   assert.equal(p.merges().length,0)
+})
+
+test('a pull request retargeted between the two reads of the gate is not merged',async t => {
+  const p = await mergeable(t)
+  let last = ''
+  p.board.gh.before = async query => {
+    if (query.includes('pullRequest(number') && !query.includes('mergeCommitAllowed') && last.includes('mergeCommitAllowed'))
+      p.pull.base = 'release'
+    last = query
+  }
+  await p.tick()
+  assert.deepEqual([p.pull.base,p.merges().length],['release',0])
 })
 
 test('a merge settled after its task was excluded is recorded, and its cards left alone',async t => {
@@ -4036,4 +4077,102 @@ test('enqueue leaves a stopped task alone: its issue, its place and a half queue
   const result = await p.run()
   assert.deepEqual([p.columns(),result.waiting,result.queued,p.board.writes.length],[['Dev','Plan'],0,[],writes])
   assert.equal(why(result)['app#9'],'ya tiene un flujo')
+})
+
+/** The task's flow waits for CI, or whatever `run` says, when a person merges its pull request and the issue closes. */
+async function mergedByPerson(t,run = {},found = {}) {
+  const p = await setup(t,{merge:{app:['main']}})
+  const issue = p.board.card('issue',1,'Dev',{state:'CLOSED'})
+  p.board.pull(5,{state:'MERGED',headRef:'crew/5',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],closing:[1],
+    body:'Closes #1',...found})
+  await p.save('app-1',runFile(p.state,'app-1',{status:'waiting-ci',reason:'',prompt:'Autopilot task app-1, repository acme/app.',
+    createdAt:'2026-05-02T00:00:00Z',...run}))
+  return {...p,issue}
+}
+
+test('a person merged the pull request of a flow that waits: it ends, shows as merged and nothing is launched', async t => {
+  const p = await mergedByPerson(t)
+  await p.tick()
+  const run = await p.load('app-1')
+  assert.deepEqual([run.status,run.reason,run.completionJobs],['completed','El PR se mergeó fuera del flujo',[]])
+  assert.equal(ticketStatus({flow:run}).label,'Mergeada')
+  assert.equal(p.issue.status,'Merged')
+  assert.deepEqual((await autopilotStatus(p.state)).waiting,[])
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.map(item => item[0]),['merged'])
+})
+
+test('with its stage still working the flow is marked once, and shows as merged', async t => {
+  const p = await mergedByPerson(t,{status:'running'})
+  const lock = await acquireLock(p.state,'app-1',process.pid,'session-app-1')
+  await p.tick(); p.later(); await p.tick()
+  await lock.release()
+  const run = await p.load('app-1')
+  assert.deepEqual([run.status,run.mergedOutside,ticketStatus({flow:run}).label],['running',true,'Mergeada'])
+  assert.deepEqual(p.asked,[['merged','app-1','marked']])
+})
+
+for (const [name,found,extra] of [
+  ['another pull request of the task is still open',{},{second:true}],
+  ['its pull request was closed without merging',{state:'CLOSED'},{}]])
+  test('a waiting flow is left alone when ' + name, async t => {
+    const p = await mergedByPerson(t,{},found)
+    if (extra.second) p.board.pull(6,{headRef:'crew/6',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],closing:[1],body:'Closes #1'})
+    await p.tick()
+    assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+    assert.notEqual((await p.load('app-1')).status,'completed')
+  })
+
+test('a waiting flow is left alone when the merged one is only a part and the issue stays open', async t => {
+  const p = await partial(t,{},{state:'MERGED'})
+  await p.round('app-1',{status:'waiting-ci',reason:''})
+  await p.tick()
+  assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+  assert.equal((await p.load('app-1')).status,'waiting-ci')
+})
+
+test('a flow that could not be closed is closed by a later pass, also with its card already in Merged', async t => {
+  const p = await mergedByPerson(t)
+  p.issue.status = 'Merged'
+  const close = p.api.closeMergedFlow
+  p.api.closeMergedFlow = async () => { throw Error('Dagu has not ended the run yet') }
+  await p.tick()
+  assert.equal((await p.load('app-1')).status,'waiting-ci')
+  p.api.closeMergedFlow = close
+  p.later(); await p.tick()
+  assert.equal((await p.load('app-1')).status,'completed')
+})
+
+test('a stopped flow is not ended for a merged pull request; relaunched before the merge, it is', async t => {
+  const p = await mergedByPerson(t,{status:'stopping'})
+  await p.tick()
+  await p.save('app-1',{...await p.load('app-1'),status:'stopped'})
+  p.later(); await p.tick()
+  assert.deepEqual([(await p.load('app-1')).status,p.asked,await needsOf(p)],['stopped',[],[]])
+  await p.save('app-1',{...await p.load('app-1'),status:'waiting-ci',relaunch:{at:'2026-05-02T01:00:00Z'}})
+  p.later(); await p.tick()
+  assert.equal((await p.load('app-1')).status,'completed')
+  assert.deepEqual(p.asked,[['merged','app-1','closed']])
+})
+
+for (const [name,run,found] of [
+  ['was relaunched after the merge',{relaunch:{at:'2026-05-06T00:00:00Z'}},{}],
+  ['was started after the merge',{createdAt:'2026-05-06T00:00:00Z'},{}],
+  ['cannot be placed before the merge, its time unknown',{},{mergedAt:''}]])
+  test('a waiting flow is left alone when it ' + name, async t => {
+    const p = await mergedByPerson(t,run,found)
+    await p.tick()
+    assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+    assert.equal((await p.load('app-1')).status,'waiting-ci')
+  })
+
+test('an open pull request of the task without a checkout keeps the flow from ending, and a person is asked once', async t => {
+  const p = await mergedByPerson(t)
+  p.board.pull('other#6',{headRef:'crew/6',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'})
+  await p.tick(); p.later(); await p.tick()
+  assert.equal((await p.load('app-1')).status,'waiting-ci')
+  assert.deepEqual((await autopilotStatus(p.state)).needs.map(item => item.reason),
+    ['El PR other#6 es parte del issue y su repositorio no tiene checkout configurado.'])
+  assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+  assert.equal(p.board.comments.get('content-app-1')?.length,1)
 })

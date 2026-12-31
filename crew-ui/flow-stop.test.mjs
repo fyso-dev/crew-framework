@@ -17,7 +17,7 @@ import {buildUnits, checkConfig, decide} from './autopilot.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
 import {askServer, serveDaguRequests} from './dagu-requests.mjs'
 import {designMessage} from './design-messages.mjs'
-import {advanceCiWaits, advanceFlows, discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, closeMergedFlow, discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
 import {instructionProblem, maxInstruction} from './flow-stop.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createHandler} from './mcp-crew.mjs'
@@ -794,10 +794,23 @@ test('a relaunched flow runs all its stages, also when its pull request had been
   const p = await project(t)
   await p.start()
   await p.stop()
-  // What fix/flow-of-merged-pr leaves on a run so that it ends after its current stage.
-  await p.save({mergedOutside:{at:new Date().toISOString()}})
+  // What a merge seen while a stage worked leaves on a run, so that it ends after that stage.
+  await p.save({mergedOutside:true})
+  assert.equal(ticketStatus({flow:await p.run()}).label,'Detenida')
+  assert.equal(await closeMergedFlow({state:p.state,task}),false)
   assert.equal((await p.relaunch()).status,'queued')
   assert.equal((await p.run()).mergedOutside,undefined)
+})
+
+test('a merge decided on what a flow was before its relaunch does not end it', async t => {
+  const p = await project(t)
+  await p.start()
+  await p.stop()
+  await p.relaunch()
+  // Neither the flow before the stop nor the relaunched one need have a job yet.
+  await p.save({status:'starting',jobId:undefined})
+  assert.equal(await closeMergedFlow({state:p.state,task}),false)
+  assert.equal((await p.run()).status,'starting')
 })
 
 test('a process the agent left in its group is ended when it carries the conversation of the run', async t => {

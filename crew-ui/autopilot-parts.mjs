@@ -2,13 +2,14 @@
 // links nothing: it is taken from the issue's cross references, only when it says so itself and the task's own flow
 // made it. A mention is never enough, and nothing is guessed. Every issue of the task is read, with a card or not: that
 // is also how the pull requests that close an issue without a card are seen.
+import {endableFlows} from './flows.mjs'
 import {buildUnits,closed,excluded,flowFor,isActive,knownTask,refOf,roundOf,trusted} from './autopilot.mjs'
 
 export const partsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){
   state stateReason authorAssociation
-  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state repository{name owner{login}}}}
+  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state mergedAt repository{name owner{login}}}}
   timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){pageInfo{hasNextPage endCursor} nodes{
-    ... on CrossReferencedEvent{source{__typename ... on PullRequest{number state createdAt isCrossRepository authorAssociation
+    ... on CrossReferencedEvent{source{__typename ... on PullRequest{number state createdAt mergedAt isCrossRepository authorAssociation
       headRefName body closingIssuesReferences(first:1){totalCount} repository{name owner{login}}}}}}}}}}`
 
 // GitHub's clock and this one may differ a little.
@@ -72,7 +73,8 @@ export async function findParts({gh,activity,config,key,home,issues,flows,now = 
           author:data.authorAssociation})
         for (const node of closing.nodes.filter(mine)) if (!seen.has(node.repository.name + '#' + node.number)) {
           seen.add(node.repository.name + '#' + node.number)
-          found.closing.push({repo:node.repository.name,number:node.number,state:node.state})
+          found.closing.push({repo:node.repository.name,number:node.number,state:node.state,
+            ...(node.mergedAt ? {mergedAt:node.mergedAt} : {})})
         }
         if (closing.pageInfo?.hasNextPage) found.truncated = true
       }
@@ -105,7 +107,7 @@ export async function findParts({gh,activity,config,key,home,issues,flows,now = 
     if (why) { ignore(why); continue }
     if (!during(Date.parse(source.createdAt)) && !given(repo,number) &&
         !(source.state === 'OPEN' && await pushed(repo,source.headRefName))) { ignore('no es del flujo de esta tarea'); continue }
-    const item = {repo,number,state:source.state}
+    const item = {repo,number,state:source.state,...(source.mergedAt ? {mergedAt:source.mergedAt} : {})}
     if ([repo + '#*',ref,repo + '-' + number].some(name => config.exclude.includes(name))) found.outside.push(item)
     else if (!Object.hasOwn(config.checkouts,repo)) ignore('su repositorio no tiene checkout configurado',
       source.state === 'OPEN' ? {homeless:true} : {})
@@ -141,7 +143,8 @@ export async function linkParts({gh,activity,config,board,flows,memory,now}) {
         !knownTask(memory,unit.key,run) && (column || !unit.prs.some(pr => pr.state === 'MERGED')))) continue
     // A task that is over and was found to hold nothing more is not asked about again until something of it changes.
     const signature = [run.jobId,run.updatedAt,card.state,card.status].join('|')
-    if (over && memory.quiet?.[unit.key] === signature) continue
+    // A flow still unfinished is asked about every time: it has yet to be ended with what is found here.
+    if (over && !endableFlows.includes(run.status) && memory.quiet?.[unit.key] === signature) continue
     const found = await findParts({gh,activity,config,key:unit.key,home:unit.repo,issues:unit.issueRefs,flows,now})
     // What the autopilot merged itself is merged, however late GitHub says so.
     const done = [memory.parts?.[unit.key] ?? [],memory.merged?.[unit.key] ?? []].flat().map(part => part.repo + '#' + part.pr)
