@@ -105,7 +105,8 @@ function outOfLaunches(run, stage) {
   run.logOutcome(state, store, log, {
     type: 'paused', reason: 'flow-attempts-exhausted', cwd: workspace.cwd,
     message: launchShortage(run.flow, stage.id, task.workflow.maxAttempts, state.workerAttempts) +
-      ' Corregí el worktree y usá crew resume ' + task.id + ' para controlarlo sin lanzar otro worker. Worktree: ' +
+      // The page shows this message as it is, so it uses neutral Spanish.
+      ' Con el worktree corregido, crew resume ' + task.id + ' lo controla sin lanzar otro worker. Worktree: ' +
       workspace.cwd,
   })
   return 1
