@@ -352,8 +352,8 @@ const devOK = devRecord+'\nCREW_RESULT: OK'
 const waitRequest = {repo:'example/repo',pr:42,sha:'a'.repeat(40),check:'Tests',minutes:1}
 const waitOutput = 'CI is running.\nCREW_WAIT_CI: '+JSON.stringify(waitRequest)+'\nCREW_RESULT: WAIT_CI\n'
 
-async function waitingForCi(t,{strict = false,launchedFor} = {}) {
-  const p = await project(t,[{...dev,model:'haiku'},review])
+async function waitingForCi(t,{strict = false,launchedFor,steps = [{...dev,model:'haiku'},review]} = {}) {
+  const p = await project(t,steps)
   const workspace = p.options.workspace
   const path = process.env.PATH
   process.env.PATH = workspace + ':' + path
@@ -438,6 +438,130 @@ test('a saved CI result survives Dagu downtime and queue contention',async t => 
   assert.notEqual(resumed.attemptId,p.initial.attemptId)
   assert.deepEqual(resumed.dagu,p.initial.dagu)
   assert.equal(resumed.timeline.filter(event => event.event === 'ci-result').length,1)
+})
+
+// The stage that waited for CI ran again and returned OK. Crew has not told Dagu yet.
+async function passedCi(t,options) {
+  const p = await waitingForCi(t,options)
+  await p.remote()
+  await p.poll()
+  assert.equal((await p.view()).status,'queued')
+  const [{dagRunId:first}] = p.dagu.starts
+  return {...p,first}
+}
+const reconciled = run => run.timeline.filter(event => event.event === 'dagu-reconciled')
+const lose = p => { p.dagu.hidden = id => id === p.first }
+// Dagu starts to disagree while the resumed stage works, after Crew checked the checkpoint to launch it.
+const finishDev = (p,fault) => p.tick(() => { fault(p); return 'Done\nCREW_RESULT: OK\n' })
+
+const disagreements = {
+  'the run is gone':['Dagu no longer has the run',lose],
+  'Dagu is at another checkpoint':['Dagu advanced outside the pending workflow intent',p => {
+    p.dagu.inspect = details => details.dagRunId !== p.first ? details : {...details,statusLabel:'succeeded',
+      nodes:details.nodes.map(node => ({...node,statusLabel:'succeeded'}))}
+  }],
+  'Dagu refuses the completion':['Dagu refused the workflow request',p => { p.dagu.refusals = 1 }],
+}
+for (const [fault,[cause,disagree]] of Object.entries(disagreements)) {
+  test('a flow with a passed CI wait goes on when '+fault,async t => {
+    const p = await passedCi(t)
+    await finishDev(p,disagree)
+    await advanceFlows(p.state)
+    await p.tick()
+    await advanceFlows(p.state)
+    const run = await p.view()
+    assert.equal(run.status,'completed')
+    assert.deepEqual(p.dispatched.filter(job => job.flow).map(job => job.target.agent),['developer','developer','reviewer'])
+    assert.equal(p.dagu.starts.length,2)
+    assert.notEqual(run.dagu.runId,p.first)
+    const [event,...others] = reconciled(run)
+    assert.deepEqual([event.reason,event.replaced.runId,others.length],[cause,p.first,0])
+  })
+}
+
+test('a lost run at the last stage is replaced and ends before Crew reports the flow completed',async t => {
+  const p = await passedCi(t,{steps:[dev]})
+  await finishDev(p,lose)
+  await advanceFlows(p.state)
+  const run = await p.view()
+  assert.deepEqual([run.status,run.dagu.status],['completed','succeeded'])
+  assert.equal(reconciled(run).length,1)
+  assert.deepEqual(p.dagu.mutations.map(({verb,nodeId}) => [verb,nodeId]),[['complete','stage_1']])
+})
+
+for (const lost of ['loseStartResponse','loseMutationResponse']) {
+  test('a replacement survives '+lost+' with one new run and one next job',async t => {
+    const p = await passedCi(t)
+    await finishDev(p,() => { lose(p); p.dagu[lost] = true })
+    await advanceFlows(p.state)
+    await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status,run.step],['queued',2])
+    assert.equal(p.dagu.starts.length,2)
+    assert.equal(reconciled(run).length,1)
+    assert.equal((await listJobs(p.state)).filter(job => job.status === 'pending').length,1)
+  })
+}
+
+test('a run lost while the passed CI result waits is replaced and the stage resumes once',async t => {
+  const p = await waitingForCi(t)
+  p.first = p.dagu.starts[0].dagRunId
+  lose(p)
+  await p.remote()
+  await p.poll()
+  assert.equal((await p.view()).status,'waiting-ci')
+  await p.poll()
+  const run = await p.view()
+  assert.equal(run.status,'queued')
+  assert.equal(run.sessionId,p.initial.sessionId)
+  assert.notEqual(run.dagu.runId,p.first)
+  assert.equal(reconciled(run).length,1)
+  assert.equal(p.dagu.starts.length,2)
+  // Confirmed, so losing the new run is not hidden.
+  p.dagu.hidden = () => true
+  await p.tick()
+  assert.equal(p.dispatched.length,1)
+  await advanceFlows(p.state)
+  await blockedByDagu(p,'Dagu no longer has the run')
+})
+
+for (const [fault,pull] of [['changed head',{headRefOid:'b'.repeat(40)}],['red CI',{conclusion:'FAILURE'}],
+  ['closed pull request',{state:'CLOSED'}]]) {
+  test('a lost run stays blocked with a '+fault,async t => {
+    const p = await passedCi(t)
+    await finishDev(p,lose)
+    await p.remote(pull)
+    await advanceFlows(p.state)
+    await blockedByDagu(p,'Dagu no longer has the run')
+    assert.equal(p.dagu.starts.length,1)
+  })
+}
+
+test('a second conflict in the same attempt blocks',async t => {
+  const p = await passedCi(t)
+  // The old run and then its replacement are in a state Crew cannot act on.
+  await finishDev(p,() => { p.dagu.inspect = details => ({...details,statusLabel:'failed'}) })
+  await advanceFlows(p.state)
+  await blockedByDagu(p,'Dagu run is no longer actionable')
+  assert.equal(p.dagu.starts.length,2)
+  assert.equal(reconciled(await p.view()).length,1)
+})
+
+test('a lost run waits while GitHub cannot be read, and a push-back is never reconciled',async t => {
+  const p = await passedCi(t)
+  await finishDev(p,lose)
+  await rm(join(p.options.workspace,'pull.json'))
+  await advanceFlows(p.state)
+  const waiting = await p.view()
+  assert.deepEqual([waiting.status,waiting.reason],['advancing','GitHub could not be read. Workflow reconciliation will retry.'])
+  await p.remote()
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).step,2)
+  p.dagu.hidden = () => true
+  await p.tick('REJECTED')
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'blocked')
+  assert.equal(reconciled(await p.view()).length,1)
 })
 
 for (const outcome of ['failed','timeout']) test('CI '+outcome+' resumes without mutating the waiting checkpoint',async t => {

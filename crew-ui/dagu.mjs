@@ -13,6 +13,9 @@ const transientRuns = new Set(['not_started', 'queued', 'running'])
 const nodeStates = new Set(['not_started', 'running', 'waiting', 'succeeded'])
 const allowedError = Symbol('allowed Dagu HTTP error')
 const conflict = message => Object.assign(Error(message), {code:'dagu_conflict'})
+// Dagu's state for the run disagrees with Crew's. Crew may open a new run when it can prove the work, unlike a conflict
+// about the identity, the definition, the service, the credentials or a response it cannot read.
+const mismatch = message => Object.assign(conflict(message), {reconcilable:true})
 const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
 const pending = () => Object.assign(unavailable('Dagu has not reached the next checkpoint yet'), {pending:true})
 
@@ -79,7 +82,8 @@ async function request(connection, path, {body, allow = [], empty = false} = {})
     if (allow.includes(response.status)) return allowedError
     if (response.status >= 500 || [408, 425, 429].includes(response.status))
       throw unavailable('Dagu API is temporarily unavailable')
-    throw conflict('Dagu refused the workflow request')
+    const refused = path.includes('/human-tasks/') && [400, 409].includes(response.status)
+    throw (refused ? mismatch : conflict)('Dagu refused the workflow request')
   }
   let content
   try {
@@ -153,7 +157,7 @@ async function inspect(context, allowMissing = false) {
     await readEstablishedRun(connection, path)
   if (response === allowedError) {
     if (allowMissing) return null
-    throw conflict('Dagu no longer has the run')
+    throw mismatch('Dagu no longer has the run')
   }
   const details = response?.dagRunDetails
   if (details?.name !== dagu.name || details?.dagRunId !== dagu.runId)
@@ -162,7 +166,7 @@ async function inspect(context, allowMissing = false) {
   const {statusLabel:status, nodes, humanTaskResumePending} = details
   const transient = transientRuns.has(status)
   if (!transient && status !== 'waiting' && status !== 'succeeded')
-    throw conflict('Dagu run is no longer actionable')
+    throw mismatch('Dagu run is no longer actionable')
   // A queued DAG can be recorded before its worker has constructed any nodes.
   if (transient && Array.isArray(nodes) && !nodes.length) return {checkpoint:null, nodes:new Map()}
   if (!Array.isArray(nodes) || nodes.length !== definition.steps.length) throw conflict('Dagu graph does not match the flow')
@@ -175,9 +179,9 @@ async function inspect(context, allowMissing = false) {
   const firstOpen = ordered.findIndex(node => node.statusLabel !== 'succeeded')
   const openNode = ordered[firstOpen]
   if (firstOpen >= 0 && ordered.slice(firstOpen + 1).some(node => node.statusLabel !== 'not_started'))
-    throw conflict('Dagu returned out-of-order checkpoints')
+    throw mismatch('Dagu returned out-of-order checkpoints')
   if (ordered.some((node, index) => index > 0 && nodeIteration(ordered[index - 1]) > nodeIteration(node)))
-    throw conflict('Dagu returned out-of-order checkpoint iterations')
+    throw mismatch('Dagu returned out-of-order checkpoint iterations')
 
   // Dagu can still report a waiting run after persisting an action and
   // before the queue opens a new checkpoint. Checkpoint data remains the
@@ -189,12 +193,12 @@ async function inspect(context, allowMissing = false) {
     // shared iteration. A waiting checkpoint must still own that suffix.
     const iteration = nodeIteration(openNode)
     if (ordered.slice(firstOpen).some(node => nodeIteration(node) !== iteration))
-      throw conflict('Dagu returned checkpoints from different iterations')
+      throw mismatch('Dagu returned checkpoints from different iterations')
     checkpoint = {status, step:firstOpen + 1, stepId:openNode.step.id, iteration}
   } else if (status === 'succeeded' && firstOpen === -1) {
     checkpoint = {status, step:null, stepId:null, iteration:nodeIteration(ordered.at(-1))}
   } else if (!transient && (status !== 'waiting' || (!reopening && humanTaskResumePending !== true))) {
-    throw conflict('Dagu run status does not match its checkpoints')
+    throw mismatch('Dagu run status does not match its checkpoints')
   }
   return {checkpoint, nodes:byId, resumePending:humanTaskResumePending === true}
 }
@@ -214,9 +218,10 @@ export async function verifyDagu(state, run) {
   const context = await readContext(state, run)
   requireWaitingIdentity(context)
   if (context.dagu.pending) throw conflict('Dagu has an unresolved workflow intent')
+  await rebuild(context, run.step)
   const snapshot = await inspect(context)
   if (!snapshot.checkpoint) throw pending()
-  if (!isCurrent(context, snapshot)) throw conflict('Dagu is waiting at a different checkpoint')
+  if (!isCurrent(context, snapshot)) throw mismatch('Dagu is waiting at a different checkpoint')
   return snapshot.checkpoint
 }
 
@@ -231,11 +236,25 @@ async function poll(context, snapshot, select, allowMissing = false) {
 }
 
 async function start(context) {
-  const {connection, path, dagu, definition, source} = context
+  const {dagu, definition, source} = context
   // A relaunch starts at a later stage: `from`.
   const from = dagu.pending.from ?? 1
   if (dagu.status !== 'starting' || source.id !== definition.steps[from - 1]?.id)
     throw conflict('Dagu start intent does not match the flow')
+  return openRun(context, from)
+}
+
+// A run marked `rebuild` replaces one that disagreed with Crew: it is opened at the saved stage. Safe to repeat after a
+// crash or a lost response. One that already moved on is left for the caller to judge.
+async function rebuild(context, from) {
+  if (!context.dagu.rebuild) return
+  const found = (await inspect(context, true))?.checkpoint
+  if (found && (found.status === 'succeeded' || found.step > from)) return
+  await openRun(context, from)
+}
+
+async function openRun(context, from) {
+  const {connection, path, dagu, definition} = context
   let snapshot = await inspect(context, true)
   if (!snapshot) {
     const response = await request(connection, '/dag-runs', {
@@ -281,7 +300,7 @@ async function transition(context, intent) {
     const expectedState = pushBack ? 'not_started' : 'succeeded'
     if (checkpoint.stepId !== expectedId || checkpoint.iteration !== iteration ||
         outgoing.statusLabel !== expectedState || nodeIteration(outgoing) !== iteration)
-      throw conflict('Dagu advanced outside the pending workflow intent')
+      throw mismatch('Dagu advanced outside the pending workflow intent')
     return checkpoint
   }
 
@@ -290,7 +309,7 @@ async function transition(context, intent) {
     if (!snapshot.resumePending) return false
     const outgoing = snapshot.nodes.get(source.id)
     if (!outgoing || outgoing.statusLabel !== (pushBack ? 'not_started' : 'succeeded') || nodeIteration(outgoing) !== iteration)
-      throw conflict('Dagu resume does not match the pending workflow intent')
+      throw mismatch('Dagu resume does not match the pending workflow intent')
     return true
   })
 
@@ -308,6 +327,7 @@ async function transition(context, intent) {
 export async function syncDagu(state, run) {
   const context = await readContext(state, run)
   const intent = context.dagu.pending
+  if (intent?.kind === 'complete') await rebuild(context, run.step)
   switch (intent?.kind) {
     case 'start': return start(context)
     case 'complete':

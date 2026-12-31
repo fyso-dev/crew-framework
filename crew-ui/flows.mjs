@@ -2347,12 +2347,14 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
     // Any other error may carry paths or response text, so only a conflict's own message is kept.
-    return daguConflict(state,run,error.code === 'dagu_conflict' ? error.message : undefined)
+    if (error.code !== 'dagu_conflict') return daguConflict(state,run)
+    return error.reconcilable ? disagreement(error.message) : daguConflict(state,run,error.message)
   }
   const {status,step:next,stepId,iteration} = remote ?? {}
   if (!Number.isSafeInteger(iteration) || iteration < 0) return daguConflict(state,run)
   const verified = {...dagu,status,stepId,iteration}
   delete verified.pending
+  delete verified.rebuild
   if (status === 'succeeded' && kind === 'complete' && step === steps.length && next === null && stepId === null) {
     if (await current() !== expectedStatus) return stop(state,run,'Task status changed')
     run.dagu = verified
@@ -2367,7 +2369,7 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
   if (status !== 'waiting' || !Number.isInteger(next) || !steps[next-1] || stepId !== 'stage_' + next ||
       (start ? next !== from : kind === 'complete' ? next !== step+1 :
         next >= step || steps[next-1].status !== steps[step-1].onRejected))
-    return daguConflict(state,run)
+    return disagreement()
   try {
     return await enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
       kind === 'push-back' ? run : null,null,expectedStatus)
@@ -2377,6 +2379,59 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'prompt_size') return stop(state,run,'Flow prompt too large')
     throw error
   }
+
+  // Only an accepted stage Crew can prove goes on without the run Dagu lost track of.
+  async function disagreement(cause) {
+    if (kind !== 'complete' || daguReplaced(run)) return daguConflict(state,run,cause)
+    const proof = await crewProof(state,run)
+    if (proof === 'unknown') return deferDagu(state,run,githubUnread)
+    if (proof !== 'proven') return daguConflict(state,run,cause)
+    await replaceDaguRun(state,run,cause)
+    return reconcileDagu(state,run,{freshEvidence})
+  }
+}
+
+const githubUnread = 'GitHub could not be read. Workflow reconciliation will retry.'
+const daguReplaced = run => run.timeline.some(event => event.event === 'dagu-reconciled' && event.jobId === run.jobId)
+
+// Whether GitHub still backs this attempt's work: the CI wait it passed, or else the pull request a strict flow verified.
+// 'unknown' is what cannot be read yet.
+async function crewProof(state,run) {
+  const wait = run.ciWait
+  let unread = false
+  if (wait?.result?.status === 'passed' &&
+      (wait.attemptId === run.jobId || run.ciResume?.previousJobId === wait.attemptId)) {
+    const now = Date.now()
+    // The same poll that passed it, so a check run again since then counts too.
+    const {status} = await pollCiWait({...wait,minutes:1,deadlineMs:now + 60_000,nextCheckMs:now},now)
+    if (status === 'passed') return 'proven'
+    unread = ['pending','timeout'].includes(status)
+  }
+  // While CI is awaited, the saved evidence still belongs to an earlier stage.
+  if (run.status === 'advancing' && run.policy?.strict && run.board?.type === 'PullRequest' && run.evidence) {
+    try {
+      await verifyBoardExit(state,structuredClone(run),run.evidence,true)
+      return 'proven'
+    } catch (error) {
+      if (error.code === 'board_unavailable') return 'unknown'
+    }
+  }
+  return unread ? 'unknown' : 'unproven'
+}
+
+// Every Dagu node is a human task, so a new run opened at the same stage executes nothing again. It is saved before Dagu
+// is asked for it: verifyDagu and syncDagu create it, or find it, from the `rebuild` mark.
+async function replaceDaguRun(state,run,cause = 'Dagu returned an unexpected checkpoint') {
+  const {dagu:old,jobId} = run
+  const {service,pending} = old
+  record(run,'dagu-reconciled',cause)
+  run.timeline.at(-1).replaced = {name:old.name,runId:old.runId}
+  run.dagu = {...newDaguRun(),...(service ? {service} : {}),status:'waiting',stepId:'stage_' + run.step,iteration:0,
+    rebuild:true,...(pending ? {pending} : {})}
+  run.reason = ''
+  await writeJson(file(state,run.task),run)
+  // Nothing waits for the old run. What cannot be ended stays in Dagu, where it executes nothing.
+  await endDagu(state,{dagu:old,jobId}).catch(() => {})
 }
 
 function noteCompletion(run, item, status, reason) {
@@ -2517,14 +2572,22 @@ async function advanceCiWait(state,task,now,ensureDagu) {
     await verifyFlowCheckpoint(state,claimed)
   } catch (error) {
     if (error.code !== 'dagu_conflict') return
+    const proof = error.reconcilable && claimed.ciWait.result.status === 'passed' && !daguReplaced(claimed) ?
+      await crewProof(state,claimed) : 'unproven'
+    if (proof === 'unknown') return
     return withTaskClaim(state,task,async () => {
       const run = await ciWaitingRun(state,task)
-      if (run && JSON.stringify(run) === JSON.stringify(claimed)) await daguConflict(state,run,error.message)
+      if (!run || JSON.stringify(run) !== JSON.stringify(claimed)) return
+      // The next pass opens the new run and resumes the stage.
+      if (proof === 'proven') await replaceDaguRun(state,run,error.message)
+      else await daguConflict(state,run,error.message)
     })
   }
   return withTaskClaim(state,task,async () => {
     const run = await ciWaitingRun(state,task)
     if (!run || JSON.stringify(run) !== JSON.stringify(claimed)) return
+    // The new run is confirmed, so losing it later is a conflict again.
+    delete run.dagu.rebuild
     try {
       if (!ciResumeResults.includes(run.ciWait.result?.status)) throw Error(invalidCiWait)
       await validate(dirname(state),state,run.flow,run.steps)
