@@ -32,13 +32,19 @@ const cellsOf = text => {
 // One cell of one line: no separator, line break or comment can come from a value.
 const cell = value => String(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu,' ').replaceAll('|','\\|').replaceAll('<','&lt;').trim()
 
-/** The numbered rows of every table with these columns, each with its line number. */
+// A board monitor batch numbers its own rows from 1. It runs from its heading to its decision comments.
+const batchStart = /^## Board monitor (?:approval|rejection) batch · /
+const batchEnd = /^(?:## |<!-- crew-board-decision )/
+
+/** The numbered rows of every table with these columns outside board monitor batches, each with its line number. */
 function rowsOf(text, names = columns) {
   const found = []
-  let inTable = false
+  let inTable = false, inBatch = false
   text.split('\n').forEach((raw, index) => {
+    if (batchStart.test(raw)) inBatch = true
+    else if (batchEnd.test(raw)) inBatch = false
     const cells = cellsOf(raw)
-    if (!cells) inTable = false
+    if (!cells || inBatch) inTable = false
     else if (cells[0] === '#') inTable = cells.join('|') === names.join('|')
     else if (inTable && cells.length === names.length && /^[1-9]\d{0,7}$/.test(cells[0]))
       found.push({row:Number(cells[0]), cells, index})

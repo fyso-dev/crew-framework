@@ -22,6 +22,8 @@ The stage does not start and no agent runs. The flow is blocked with `Owner auth
 
 Rows live in the table of `.crew/board-state.md`. A row covers a request when its State is exactly `approved`, the task is a whole word in Item, every repository is in Item or Approved action, and every action is a whole word in Approved action. A hand-written row is read the same way, whatever else its text says, so the project's own checks before publishing still apply. A row number used twice authorizes nothing.
 
+The tables that the [board monitor](board-operations.md) writes under its `## Board monitor … batch` headings are not authorization rows. They number from 1 on their own, so these commands and the gate ignore them: they are not listed or closed, do not count as duplicates and cover nothing.
+
 ```sh
 crew authorizations list [--all] [--json]
 crew authorizations check --task T [--repo owner/name]... --action push [--json]

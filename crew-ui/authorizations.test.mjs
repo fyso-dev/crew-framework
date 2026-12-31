@@ -100,6 +100,28 @@ test('rows are added and closed by command, archived once, and everything else i
   assert.equal(JSON.parse(crew(p.root,['list','--all','--json']).stdout).length,3)
 })
 
+test('a board monitor batch numbering its own rows neither invalidates an authorization nor is touched by close',async t => {
+  const p = await workspace(t)
+  const add = await asOwner(p,['add','--task','ABC-1','--action','push'])
+  assert.equal(add.status,0,add.stderr)
+  const batch = ['','## Board monitor approval batch · 2026-01-01T00:00:00.000Z','',
+    '- Confirmation · Operator UI · 2026-01-01T00:00:00.000Z','- Evidence revision · abc','',columns,'|---|---|---|---|---|---|---|',
+    '| 1 | ZZ-9 · Board item 7 | PIPELINE | push | seen | owner | approved |','','<!-- crew-board-decision abc -->',''].join('\n')
+  const after = [columns,'|---|---|---|---|---|---|---|','| 8 | DEF-2 | PIPELINE | push | seen | owner | approved |',''].join('\n')
+  await writeFile(p.ledger,await readFile(p.ledger,'utf8') + batch + after)
+  const check = task => crew(p.root,['check','--task',task,'--action','push']).status
+  assert.equal(check('ABC-1'),0)
+  assert.equal(check('ZZ-9'),3,'a batch row is not an authorization')
+  assert.equal(check('DEF-2'),0,'a table written after the batch is still read')
+  const closed = await asOwner(p,['close','1','--reason','shipped'])
+  assert.equal(closed.status,0,closed.stderr)
+  assert.ok((await readFile(p.ledger,'utf8')).endsWith(batch + after))
+  assert.doesNotMatch(await readFile(p.archive,'utf8'),/ZZ-9/)
+  // A number used twice outside a batch still authorizes nothing.
+  await writeFile(p.ledger,await readFile(p.ledger,'utf8') + after)
+  assert.equal(check('DEF-2'),3)
+})
+
 test('the policy setting is strict, the ledger is protected only with it, and old policies are unchanged',async t => {
   const p = await workspace(t)
   const policy = async value => {
