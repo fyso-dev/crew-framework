@@ -31,10 +31,6 @@ export const instructionSection = run => run.ownerInstruction &&
   quoted(run.ownerInstruction.text).replace(/(c)(rew_)/gi,
     (match, first, rest) => '\\u00' + first.charCodeAt(0).toString(16) + rest)
 
-/**
- * Ends the agent of the run's current attempt. Returns '' once that is proven, else why it is not. Only the process
- * group of the recorded launch is signalled, and only after its leader is shown to be that launch.
- */
 const absent = (pid,kill) => {
   try { kill(pid,0); return false }
   catch (error) { return error.code === 'ESRCH' }
@@ -59,6 +55,10 @@ async function endLeftovers(group,sessionId,{graceMs,pollMs,kill,identity}) {
     '. Crew cannot prove they belong to this flow and signalled none of them. End them and the stop completes.'
 }
 
+/**
+ * Ends the agent of the run's current attempt. Returns '' once that is proven, else why it is not. Only the process
+ * group of the recorded launch is signalled, and only after its leader is shown to be that launch.
+ */
 export async function endAgent(state, run, {graceMs = 10000, killMs = 5000, pollMs = 100, kill = process.kill,
   identity = processIdentity} = {}) {
   const {session, sessionId} = run

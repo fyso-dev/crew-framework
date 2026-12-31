@@ -2291,7 +2291,7 @@ export const endableFlows = ['starting','queued','running','advancing','waiting-
  * working on, or `kept` blocked when strict evidence is owed. False when there is nothing to do.
  */
 export async function closeMergedFlow({state,task,attemptId,relaunched}) {
-  if (!name(task)) throw Error('Explicit task required')
+  if (!name(task)) throw Error('Invalid flow task')
   return withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
     // `relaunched` is the relaunch the caller saw. A later one is a person asking again, also while neither has a job.
