@@ -8,6 +8,7 @@ import { proposalRole, proposeWithCodex } from './codex.js'
 import { hasEvents, ownerIsLive, runIds } from './events.js'
 import { taskPolicy } from './inbox.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
+import { resolveWorkflow } from './workflow.js'
 import { stopOrphan } from './process-group.js'
 import { publicationStatus } from './publication.js'
 import { runState, validateId, withRunBase } from './run-state.js'
@@ -31,6 +32,8 @@ export function readRequestPolicy(path, { allowAuto = false } = {}) {
   if (!policy.scope) throw new Error('Pedido: la política requiere task.scope')
   // MCP and plain CLI requests always require human approval.
   if (!allowAuto || policy.workflow.mode !== 'auto') policy.workflow.mode = 'supervised'
+  // A flow that is valid as auto can lack the plan that the approval needs.
+  if (policy.workflow.flow) resolveWorkflow({ ...policy.workflow, criteria: ['Pedido'] })
   return policy
 }
 
