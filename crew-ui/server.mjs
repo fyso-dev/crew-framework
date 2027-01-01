@@ -375,7 +375,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff, lifetime} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff, lifetime, observation} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -412,10 +412,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (operator ? ' data-operator="1" data-project="' + project + '"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
-      const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''
+      const projectName = observation ? observation.name : etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''
       return '<title>Crew' + (projectName ? ' · ' + escapeHtml(projectName) : '') + '</title>'
     })
     .replace('<small>Etendo AI</small>', '<!-- crew-projects -->')
+    .replace('<html lang="es"', observation ? '<html lang="es" data-observer' : '<html lang="es"')
     .replace('<html lang="es"', navigation ? '<html lang="es" data-global-ui' + (devVersion ? ' data-dev-version="' + devVersion + '"' : '') : '<html lang="es"')
   // Placement of every observed Etendo session against its ticket worktree. "unknown" stays unknown (no recorded directory).
   const placementCache = new Map()
@@ -817,7 +818,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   function readEvents() {
     return pendingEvents ??= buildEvents().finally(() => { pendingEvents = undefined })
   }
+  const encodedFeed = body => ({body, etag:'"' + createHash('sha256').update(body).digest('base64url') + '"'})
   async function buildEvents() {
+    if (observation) return encodedFeed(JSON.stringify({...observation.read(),crewBuild}))
     const feed = await readProjectFeed()
     const {events, archived, allCrew, codex, claude, visible, native, instructions, progressEvents, runs, taskData, queue} = feed
     recentMarkers = native.filter(event => event.marker && event.sessionId)
@@ -841,7 +844,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
       files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
     publishedInspection = feed.inspection
-    return {body, etag:'"' + createHash('sha256').update(body).digest('base64url') + '"'}
+    return encodedFeed(body)
   }
   // Startup: proven stale locks of a previous run get an audit line and a stale record; healthy and detached-alive tasks are untouched.
   if (etendo) reconcileLocks(state).catch(fallback('lock reconciliation'))
@@ -860,6 +863,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     }
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
+    }
+    // A local observer supplies its own feed. Never consult project data or accept actions on its behalf.
+    if (observation) {
+      const site = req.headers['sec-fetch-site']
+      if (req.method !== 'GET' || (site && !['same-origin','none'].includes(site)) ||
+          (req.headers.origin && req.headers.origin !== originFor(req,host))) return forbidden(req,res)
+      if (req.url === '/report.html' && observation.report) return send(200,'text/html; charset=utf-8',observation.report)
+      if (!['/','/events'].includes(req.url)) return send(404,'text/plain','Not found')
     }
     const inspection = /^\/task-inspection\/(delivery|repositories|diff)(?:\?|$)/.exec(req.url ?? '')
     if (inspection) return inspectTask(req,send,host,inspection[1])
@@ -1258,10 +1269,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') {
       // A hosted session also covers flow and board decisions, so its cookie spans the whole project.
-      const cookie = await issueHumanBrowserSession({workspace,state,origin:originFor(req,host),req},projectMount + (identityOf(req) ? '/' : '/human-actions'))
+      const cookie = !observation && await issueHumanBrowserSession({workspace,state,origin:originFor(req,host),req},projectMount + (identityOf(req) ? '/' : '/human-actions'))
       if (cookie) res.setHeader('Set-Cookie',cookie)
       return send(200,'text/html; charset=utf-8',page.replace('<!-- crew-projects -->',() => typeof navigation === 'function' ? navigation() :
-        '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
+        '<small>' + escapeHtml(observation ? observation.name : etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
     }
     const diagramLibrary = req.url === '/vendor/mermaid.min.js'
     if (!['/events','/catalog','/board-report','/costs','/project-status'].includes(req.url) && !diagramLibrary) return send(404, 'text/plain', 'Not found')
@@ -1361,6 +1372,12 @@ function projectScheduler({workspace, state, etendo, operator, mode, env}) {
 }
 
 export async function startUi(logPath, options = {}) {
+  if (options.observation) {
+    const {handler} = await createProjectUi(logPath,{observation:options.observation})
+    const server = createServer((req,res) => handler(req,res,`127.0.0.1:${req.socket.localPort}`))
+    await new Promise((resolve,reject) => server.once('error',reject).listen(0,'127.0.0.1',resolve))
+    return server
+  }
   const {etendo, mode} = options
   externalDagu() // Partial or unsafe settings refuse to start.
   const hosted = takeHostedConfig()

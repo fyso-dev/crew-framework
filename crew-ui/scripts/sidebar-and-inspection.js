@@ -1,7 +1,8 @@
 
 /** One row as data, so the lists are only rebuilt when what they show changes. */
 function sidebarRow(key,status,run,count) {
-  const title = key || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
+  const reference = key && globalThis.document?.documentElement?.dataset?.observer !== undefined ? taskRef(key) : key;
+  const title = reference || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
   const current = key === selected && !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
     !progressView() && !optimizationView() && !costsView() && !catalogView();
   if (!key) return {key,title,count,current,hint:title};

@@ -7,6 +7,7 @@ import { explanation, inputFailure } from './diagnosis.mjs'
 import { controlHash, errors, model, recordedLimits, recoveryTokens, reservationTokens, revisions, stages } from './chat/policy.mjs'
 import { learningPair, registration, studyMemory } from './chat/study.mjs'
 import { learningResult } from './learning.mjs'
+import { claudeModel, claudeVersion } from './provider.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
 const number = value => Number.isFinite(value) && value >= 0 ? value : null
@@ -19,7 +20,7 @@ const usage = row => ({ input: number(row.input), cached: number(row.cached), ou
 const reasons = ['accepted', 'acceptance-failed', 'not-started', 'timeout', 'unconfirmed', 'evidence-unavailable',
   'review-exhausted', 'check-exhausted', 'check-repeated', 'run-unconfirmed', 'dispatch-unconfirmed',
   'workspace-mismatch', 'delivery-unconfirmed', 'acceptance-unconfirmed', 'recovery-unconfirmed', 'authentication', 'model-unavailable',
-  'quota', 'transport', 'unsupported-cli', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits', ...errors]
+  'quota', 'transport', 'unsupported-cli', 'provider-configuration', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits', ...errors]
 
 function operation(row) {
   return {
@@ -35,7 +36,7 @@ function operation(row) {
   }
 }
 
-function receipt(run) {
+function receipt(run, provider) {
   return {
     runId: id(run.runId), through: digest(run.through), arm: pick(run.arm, ['baseline', 'candidate']),
     ...('condition' in run && { condition: pick(run.condition, ['on', 'off']) }),
@@ -65,6 +66,7 @@ function receipt(run) {
         turn: pick(row.provider.turn, ['unconfirmed', 'started', 'completed', 'failed']),
         returnedAt: date(row.provider.returnedAt), exitCode: number(row.provider.exitCode),
         aliasWarning: flag(row.provider.aliasWarning),
+        ...(provider === 'claude' && { model: claudeModel(row.provider.model) ? row.provider.model : null }),
       } : null,
     })),
     reviews: run.reviews?.map(row => ({
@@ -78,10 +80,12 @@ function markdown({ experiment, actions, config, runs, compared, api }, item, te
   const show = value => value ?? 'sin dato'
   const result = value => value === true ? 'pasa' : value === false ? 'falla' : 'sin dato'
   const real = config.provider === 'groq'
+  const claude = config.provider === 'claude'
   const mode = real ? 'Groq · piloto solicitado · ' + model :
     api ? 'Groq · simulación sin inferencia · ' + config.scenario :
     config.provider === 'fixture' ? 'Simulación del proveedor sin modelo · ' + config.scenario :
-    'Proveedor real solicitado · Codex · ' + config.model + ' · solo texto'
+    claude ? 'Claude Code · ejecución local con suscripción · solo texto' :
+      'Proveedor real solicitado · Codex · ' + config.model + ' · solo texto'
   const rows = [
     '# Laboratorio de Crew · ' + item.id, '', item.summary, '', '**' + mode + '**', '',
     'Experimento `' + experiment + '`' + (actions ? ' · GitHub Actions ' + actions.run + ', intento ' + actions.attempt : ''),
@@ -92,6 +96,11 @@ function markdown({ experiment, actions, config, runs, compared, api }, item, te
     '- Node ' + show(config.node) + ' · Git ' + show(config.git) + (config.version ? ' · ' + config.version : ''),
     '- Memoria ' + config.memory.mode + (config.memory.digest ? ' · ' + config.memory.digest : ''),
     '- Caso y controles SHA-256 `' + config.rubric + '`',
+    ...(claude ? [
+      '- Plan y worker · Sonnet · revisión · Opus.',
+      ...runs.flatMap(run => run.attempts.map(attempt => '- Modelo informado · ' + run.arm + ' · ' + attempt.role + ' · ' + show(attempt.provider?.model))),
+      '- El costo USD informado por Claude CLI es una estimación de uso de suscripción, no un importe facturado.',
+    ] : []),
     ...(api ? [
       '- Modelo fijado `' + config.model + '` · hasta 7 solicitudes con prueba inicial · intervalo real mínimo de 61 s.',
       '- Prueba inicial ' + show(api[0]?.outcome) + ' · operaciones reservadas ' + api.length +
@@ -118,7 +127,7 @@ function markdown({ experiment, actions, config, runs, compared, api }, item, te
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ...runs.map(r => '| ' + [r.arm, r.repeat, '`' + r.commit + '`', show(r.phase), result(r.accepted),
       show(r.reason), show(r.elapsedMs), show(r.retries), show(r.duplicates)].join(' | ') + ' |'),
-    '', '| Lado | Par | Intervenciones | Evitables | Rescates | Tokens de entrada | En caché | Salida | USD |',
+    '', '| Lado | Par | Intervenciones | Evitables | Rescates | Tokens de entrada | En caché | Salida | ' + (claude ? 'Estimación USD' : 'USD') + ' |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ...runs.map(r => '| ' + [r.arm, r.repeat, r.interventions, r.avoidable, r.rescues, r.input,
       r.cached, r.output, r.usd].map(show).join(' | ') + ' |'), '',
@@ -140,12 +149,12 @@ function markdown({ experiment, actions, config, runs, compared, api }, item, te
 export function exportEvidence(report, directory) {
   const { config, experiment } = report
   const [item] = loadCases(join(here, 'cases'), [config.case])
-  const provider = pick(config.provider, ['codex', 'fixture', 'chat-fixture', 'groq'])
+  const provider = pick(config.provider, ['codex', 'claude', 'fixture', 'chat-fixture', 'groq'])
   if (!provider || config.seed !== item.base || config.criteria !== fingerprint(item.task.criteria) ||
       config.rubric !== rubric(item)) {
     throw new UsageError('El caso local no corresponde a este informe')
   }
-  const runs = report.runs.map(receipt)
+  const runs = report.runs.map(run => receipt(run, provider))
   const chat = provider === 'chat-fixture' || provider === 'groq'
   const limits = recordedLimits(config)
   const recovery = config.exercise === 'recovery'
@@ -201,8 +210,13 @@ export function exportEvidence(report, directory) {
       'recovery', 'still-invalid', 'bad-check', 'review-blocked', 'holdout-miss']),
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
-    version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,
-    model: pick(config.model, ['gpt-6.2-sol', model]), binary: digest(config.binary),
+    version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ||
+      (provider === 'claude' && claudeVersion(config.version)) ? config.version : null,
+    model: pick(config.model, provider === 'claude' ? ['sonnet'] : ['gpt-6.2-sol', model]),
+    ...(provider === 'claude' && { models: {
+      plan: pick(config.models?.plan, ['sonnet']), worker: pick(config.models?.worker, ['sonnet']),
+      review: pick(config.models?.review, ['opus']),
+    } }), binary: digest(config.binary),
     ...(chat && { harnessCommit: digest(config.harnessCommit), limits, image: digest(config.image.id.slice(7)),
       reservationTokens: config.reservationTokens === reservation ? reservation : null,
       resourceLimits: flag(config.image.resources), freeDeclared: provider === 'groq' ? true : null,

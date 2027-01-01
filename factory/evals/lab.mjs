@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util'
 import { children, killTree, loadCases, positive, readJson, UsageError } from './lib/harness.mjs'
 import { exportEvidence } from './lab/export.mjs'
 import { executable, fingerprint, harness, here, revision, rubric, sha } from './lab/isolation.mjs'
-import { liveProvider, model } from './lab/provider.mjs'
+import { claudeModels, claudeProvider, liveProvider, model } from './lab/provider.mjs'
 import { compare, createPair, executePair, summary } from './lab/report.mjs'
 import { contract, interrupt, measure } from './lab/run.mjs'
 
@@ -18,7 +18,9 @@ const help = 'Laboratorio de Crew Factory\n' + [
   '  --case <id>            Requerimiento versionado (reservas)',
   '  --fixture <escenario>  reference (predeterminado), false-positive, invalid-input o repair. Sin inferencia',
   '  --repeat <n>           De 1 a 10 pares simulados, alternando el orden',
-  '  --live                 Consume inferencia con Codex. Un par, por defecto hasta 3 llamadas por lado',
+  '  --ui                   Abrir la tarea en Crew y seguir las etapas en vivo desde el navegador',
+  '  --live                 Consume inferencia. Un par, por defecto hasta 3 llamadas por lado',
+  '  --provider <nombre>    Con --live: codex (predeterminado) o claude (suscripción de Claude.ai)',
   '  --attempts <n>         1 o 2 intentos por lado (1 real, 2 simulados). Con 2 hay hasta 5 llamadas',
   '  --timeout <segundos>   Límite de Factory por lado (180, máximo 300)',
   '  --approved-memory <archivo> --memory-sha256 <digest>    Lección aprobada para ambos lados',
@@ -53,7 +55,7 @@ function options(args) {
   try {
     values = parseArgs({ args, options: {
       help: { ...flag, short: 'h' }, baseline: text, candidate: text, out: text, case: text, repo: text,
-      repeat: text, attempts: text, live: flag, fixture: text, timeout: text, json: flag, report: text, observations: text,
+      repeat: text, attempts: text, live: flag, provider: text, ui: flag, fixture: text, timeout: text, json: flag, report: text, observations: text,
       export: text,
       'approved-memory': text, 'memory-sha256': text,
     } }).values
@@ -69,15 +71,18 @@ function options(args) {
   if (values.live && (process.env.CI || process.env.GITHUB_ACTIONS || values.fixture !== undefined || values.repeat !== undefined)) {
     throw new UsageError('La ejecución real requiere una sola pareja fuera de CI, sin fixtures ni repeticiones')
   }
+  if (values.provider !== undefined && (!values.live || !['claude', 'codex'].includes(values.provider))) {
+    throw new UsageError('Usá --live --provider claude o --live --provider codex')
+  }
   return { ...values, repeat: positive(values.repeat, '--repeat', 1, 10),
     attempts: positive(values.attempts, '--attempts', values.live ? 1 : 2, 2),
     timeout: positive(values.timeout, '--timeout', 180, 300) }
 }
 
-function preflight() {
+function preflight(provider) {
   const home = mkdtempSync(join(tmpdir(), 'crew-preflight-'))
   try {
-    return liveProvider(home)
+    return provider === 'claude' ? claudeProvider(home) : liveProvider(home)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -95,7 +100,8 @@ async function experiment(options) {
     throw new UsageError('Guardá los recibos fuera de los checkouts de Crew')
   }
   if (lstatSync(dir, { throwIfNoEntry: false })) throw new UsageError('Ya existe la reserva. Consultá --report.')
-  const live = options.live && preflight()
+  const live = options.live && preflight(options.provider)
+  const ui = options.ui && await import('./lab/ui.mjs')
   try {
     mkdirSync(dir, { mode: 0o700 })
   } catch {
@@ -104,6 +110,9 @@ async function experiment(options) {
   const maxAttempts = options.attempts
   const task = contract(item, maxAttempts, lesson)
   const git = executable('git')
+  const provider = live?.provider === 'claude' ? { provider: 'claude', model: claudeModels.worker, models: claudeModels }
+    : { provider: 'codex', model }
+  const browser = ui && ui.browserCommand()
   // Only affects this CLI process and its verification helpers.
   process.env = { PATH: dirname(git) + ':/usr/bin:/bin', TMPDIR: tmpdir(), LANG: 'C',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: '' }
@@ -113,11 +122,20 @@ async function experiment(options) {
     git: execFileSync(git, ['--version'], { encoding: 'utf8' }).trim(),
     platform: process.platform, arch: process.arch,
     memory: snapshot, maxAttempts, maxCalls: 1 + 2 * maxAttempts, timeoutSeconds: options.timeout,
-    ...(live ? { provider: 'codex', model, interface: 'text-only', version: live.version, binary: live.binary }
+    ...(live ? { ...provider, interface: 'text-only', version: live.version, binary: live.binary }
       : { provider: 'fixture', model: null, scenario: options.fixture ?? 'reference' }),
   }
-  createPair(dir, config, revisions, options.repeat)
-  return executePair(dir, slot => measure(item, revisions[slot.arm], { id: slot.runId, ...task }, config, live))
+  const plan = createPair(dir, config, revisions, options.repeat)
+  const monitor = ui ? await ui.openLab(dir, item, plan, browser) : null
+  try {
+    const report = await executePair(dir, slot =>
+      measure(item, revisions[slot.arm], { id: slot.runId, ...task }, config, live, monitor?.start(slot)),
+    monitor?.received)
+    monitor?.finish(report)
+    return report
+  } finally {
+    monitor?.close()
+  }
 }
 
 async function main(args) {

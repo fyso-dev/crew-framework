@@ -96,6 +96,10 @@ small { color:var(--fy-mute); font-size:12px; }
 .project-add > summary { padding:7px 9px; color:var(--fy-accent); font-size:13px; font-weight:500; }
 html:not([data-ui="etendo"]) :is(.brand small, .etendo-only),
 html[data-ui="project"] #total { display:none; }
+html[data-observer] :is(#project-status-nav, #catalog-nav, #improve-nav, #optimization-nav, #costs-nav,
+  #open-supervisor, #switch-supervisor, #supervisor-form, #first-steps-open, #task-editor, #flow-lock,
+  #flows-help, #flows-help-body, #scheduler-warning, #session-controls, #ticket-menu, #flow-stop, .live-crew) { display:none; }
+html[data-observer] .ticket-list .label { white-space:normal; overflow-wrap:anywhere; }
 .controls { margin-left:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; }
 .skin-choice { display:inline-flex; align-items:center; gap:6px; color:var(--fy-mute); font-size:13px; white-space:nowrap; }
 .skin-choice select { height:var(--fy-control); padding:0 4px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }

@@ -12,6 +12,7 @@ const when = time => time ? escape(time.slice(0, 19).replace('T', ' ')) + ' UTC'
 const phase = { review: 'Lista', paused: 'Pausada', failed: 'Fallida', interrupted: 'Interrumpida' }
 const review = { approved: 'Aprobó', 'changes-requested': 'Pidió cambios' }
 const actor = { plan: 'Plan', worker: 'Implementación', review: 'Revisión' }
+const stageModel = (config, role) => config.models?.[role] ?? config.model
 const turn = { started: 'inicio sin cierre', failed: 'fallo informado', completed: 'cierre informado', unconfirmed: 'sin confirmar' }
 const reason = {
   'provider-filesystem': 'El proveedor informó un problema de acceso al sistema de archivos.',
@@ -44,7 +45,7 @@ const side = run => run.condition ? (run.condition === 'off' ? 'Sin lección' : 
 const score = checks => Object.values(checks).includes(null) ? unknown :
   Object.values(checks).filter(Boolean).length + '/' + Object.keys(checks).length
 
-function comparison(pair, tests, item, multiple) {
+function comparison(pair, tests, item, multiple, provider) {
   const result = run => tests.find(test => test.runId === run.runId)
   const variants = result(pair[0]).holdouts
   const caption = multiple ? '<h3>Par ' + pair[0].repeat + '</h3>' : ''
@@ -77,7 +78,7 @@ function comparison(pair, tests, item, multiple) {
     ['Tokens de entrada', run => value(run.input)],
     ['Entrada en caché', run => value(run.cached)],
     ['Tokens de salida', run => value(run.output)],
-    ['Costo en USD', run => value(run.usd)],
+    [provider === 'claude' ? 'Estimación CLI USD' : 'Costo en USD', run => value(run.usd)],
   ])
   const checks = table('Prueba', [
     ['Suite visible del servicio', run => verdict(result(run).visible)],
@@ -91,7 +92,7 @@ function comparison(pair, tests, item, multiple) {
   return { metrics, checks }
 }
 
-function evidence(run) {
+function evidence(run, config) {
   const label = side(run)
   const stages = run.attempts.map(row => (actor[row.role] ?? 'Etapa') +
     (row.provider ? ' (' + (turn[row.provider.turn] ?? 'sin confirmar') + ')' : row.finishedAt ? '' : ' (sin confirmar)'))
@@ -99,7 +100,12 @@ function evidence(run) {
     code(run.commit.slice(0, 8)) + '</summary><dl>' + [
       entry('Commit de Crew', code(run.commit)), entry('Motor SHA-256', code(run.engine)),
       entry('Ejecución', code(run.runId)), entry('Inicio', when(run.startedAt)), entry('Fin', when(run.finishedAt)),
-      entry('Etapas observadas', stages.join(' → ') || unknown), entry('Resultado', code(run.reason)),
+      entry('Etapas observadas', stages.join(' → ') || unknown),
+      ...(config.provider === 'claude' ? [entry('Modelos configurados', 'Plan ' + code(stageModel(config, 'plan')) +
+        ' · worker ' + code(stageModel(config, 'worker')) + ' · revisión ' + code(stageModel(config, 'review'))),
+        ...run.attempts.map(attempt => entry((actor[attempt.role] ?? 'Etapa') + ' · modelo informado', code(attempt.provider?.model)))
+      ] : []),
+      entry('Resultado', code(run.reason)),
       entry('Árbol candidato', code(run.tree)), entry('Recibo SHA-256', code(run.through)),
       ...(run.condition ? [entry('Candidato revisado', code(run.reviews?.at(-1)?.candidate)),
         entry('Candidato evaluado', code(run.gradedAt ? run.candidate : null)), entry('Evaluación', when(run.gradedAt))] : []),
@@ -292,17 +298,19 @@ export function html(report, results, item) {
   const groq = config.provider === 'groq'
   const chat = groq || config.provider === 'chat-fixture'
   const simulated = config.provider === 'fixture' || config.provider === 'chat-fixture'
-  const label = groq ? 'Groq · piloto solicitado' : learning ? 'Simulación sin inferencia' :
+  const label = groq ? 'Groq · piloto solicitado' : config.provider === 'claude' ? 'Claude Code · ejecución local' :
+    learning ? 'Simulación sin inferencia' :
     chat ? 'Groq simulado · sin inferencia' : simulated ? 'Proveedor simulado' : 'Piloto con Codex'
   const accepted = runs.filter(run => run.accepted).length
   const ok = compared && accepted === runs.length
   const pairs = runs.filter(run => run.arm === 'baseline').map(base =>
-    comparison([base, runs.find(run => run.arm === 'candidate' && run.repeat === base.repeat)], results.tests, item, runs.length > 2))
+    comparison([base, runs.find(run => run.arm === 'candidate' && run.repeat === base.repeat)], results.tests, item, runs.length > 2, config.provider))
   const status = ok ? 'Aceptación completa' : compared ? 'Hubo rechazos' : 'Resultado incompleto'
   const observed = runs.every(run => run.avoidable !== null)
   const same = runs[0].engine === runs[1].engine
   const first = runs.find(run => run.accepted === null)
   const scope = groq ? 'Se solicitó GPT-OSS 120B en Groq. Factory decide las etapas y ejecuta los controles sobre el servicio sintético.' :
+    config.provider === 'claude' ? 'Claude Code ejecutó las etapas localmente con la suscripción activa. Plan y worker usan Sonnet; la revisión usa Opus.' :
     chat ? 'Factory ejecutó el flujo con respuestas programadas para GPT-OSS 120B. Esta prueba no mide la calidad del modelo.' : simulated
     ? 'La prueba usa Factory y Git con un proveedor simulado. La implementación y los veredictos están programados.'
     : 'Se solicitó Codex en modo de solo texto. Cada etapa usa una sesión efímera y recibe únicamente el contexto del caso.'
@@ -385,7 +393,9 @@ export function html(report, results, item) {
         '<a href="https://github.com/fyso-dev/crew-framework/actions/runs/' + actions.run + '/attempts/' + actions.attempt +
         '">Run ' + actions.run + ' · intento ' + actions.attempt + '</a>' : 'Run ' + actions.run + ' · intento ' + actions.attempt) : ''}
       ${entry('Proveedor', groq ? 'Groq · modelo solicitado ' + code(config.model) :
-        simulated ? 'Simulado · ' + code(config.scenario) + ' · sin modelo' : 'Codex · modelo solicitado ' + code(config.model))}
+        config.provider === 'claude' ? 'Claude Code · ejecución local · Sonnet para plan y worker · Opus para revisión' :
+          simulated ? 'Simulado · ' + code(config.scenario) + ' · sin modelo' : 'Codex · modelo solicitado ' + code(config.model))}
+      ${config.provider === 'claude' ? entry('Costo informado', 'Estimación de uso de suscripción reportada por Claude CLI; no representa facturación.') : ''}
       ${chat ? entry('Commit del laboratorio', code(config.harnessCommit)) + entry('Imagen SHA-256', code(config.image)) : ''}
       ${entry('Memoria', config.memory.mode === 'off' ? 'Desactivada' : 'Lección aprobada · ' + code(config.memory.digest))}
       ${learning ? [
@@ -403,7 +413,7 @@ export function html(report, results, item) {
       ${entry('Criterios SHA-256', code(config.criteria))}
       ${entry('Caso y controles SHA-256', code(config.rubric))}
     </dl>
-    ${runs.map(evidence).join('')}
+    ${runs.map(run => evidence(run, config)).join('')}
     <div class="downloads">${download('receipts.json', report, 'Recibos JSON')}${download('test-results.json', results, 'Pruebas JSON')}</div>
   </section>
 </main>
