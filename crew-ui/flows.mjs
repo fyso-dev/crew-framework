@@ -634,7 +634,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   // It takes only the room that is left: it never shortens the handoff or stops the flow. Its findings are cut like the
   // handoff, and with no room for a useful part of them it is left out.
   for (let {findings} = coldRound;; findings = findings.slice(64)) {
-    const section = coldRoundSection({...coldRound,findings})
+    const section = coldRoundSection({...coldRound,findings,cut:coldRound.cut || findings !== coldRound.findings})
     const longer = sections.toSpliced(taskEnd,0,section).join('\n') + '\n' + previous
     if (Buffer.byteLength(longer) <= maxText) return longer
     if (findings.length <= 200) return prompt

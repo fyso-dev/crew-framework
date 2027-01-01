@@ -183,6 +183,8 @@ test('a review starts a new session when the cache of the earlier one expired', 
 
 const expire = async (p,sessionId) => writeFile(p.transcript(sessionId),cacheRow(56*minute))
 const coldText = 'An earlier review rejected this work.'
+const deltaText = 'review only what changed since that revision'
+const fullText = 'review the full diff and report'
 
 test('a new review session is told the revision declared under a strict policy', async t => {
   const p = await project(t)
@@ -200,6 +202,38 @@ test('a new review session is told the revision declared under a strict policy',
   const job = await p.pending()
   assert.ok(job.prompt.includes('"A case is missing."'))
   assert.ok(job.prompt.includes('Revision it reviewed: '+sha+'.'))
+  assert.ok(job.prompt.includes(deltaText))
+  assert.ok(!job.prompt.includes(fullText))
+})
+
+test('findings that were cut ask for the full diff even with a recorded revision', async t => {
+  const review = async (summary,instruction,prompt) => {
+    const p = await project(t)
+    const path = join(p.state,'workflow.json')
+    await writeFile(path,JSON.stringify({...await json(path).catch(() => ({})),
+      flowPolicy:{strict:true,requiredEvidence:{review:['commit']}}}))
+    await saveFlow({workspace:p.workspace,state:p.state,flow:'reviewed',mode:'update',after:[],
+      steps:[steps[0],{...steps[1],instruction}]})
+    await startFlow({workspace:p.workspace,state:p.state,flow:'reviewed',task,prompt})
+    const evidence = (data,result) => 'CREW_EVIDENCE: '+JSON.stringify(data)+'\nCREW_RESULT: '+result+'\n'
+    await p.tick(evidence({summary:'Changed one file.'},'OK'))
+    await p.tick(evidence({summary,commit:'b'.repeat(40)},'REJECTED'))
+    await p.work(evidence({summary:'Added the case.'},'OK'))
+    await expire(p,(await p.run()).timeline.find(event => event.event === 'rejected').sessionId)
+    await advanceFlows(p.state)
+    const job = await p.pending()
+    assert.ok(job.prompt.includes(coldText))
+    assert.ok(job.prompt.includes(fullText))
+    assert.ok(!job.prompt.includes(deltaText))
+    return job.prompt
+  }
+  // Cut to the room left in the prompt.
+  const cut = await review('Finding: '+'y'.repeat(900)+' end.','x'.repeat(500),'x'.repeat(1500))
+  assert.ok(cut.includes('y end.'))
+  assert.ok(!cut.includes('Finding: y'))
+  // As long as a handoff can be, so its start may already be lost.
+  const full = 'y'.repeat(1000)
+  assert.ok((await review(full,'Review the change.','Private requirement')).includes(full))
 })
 
 test('a second cold round gets only the findings of the last one', async t => {
@@ -262,6 +296,8 @@ test('the saved round quotes the findings and lists each measured revision', () 
   assert.deepEqual(savedRound(run).revisions,[{sha:'c'.repeat(40)}])
   assert.deepEqual(savedRound({...run,policy:undefined}).revisions,[])
   assert.deepEqual(savedRound({...run,evidence:{head:'abc'}}).revisions,[])
+  assert.equal(saved.cut,false)
+  assert.equal(savedRound({...run,handoff:'y'.repeat(1000)}).cut,true)
 })
 
 test('the cache lifetime follows the last write of the main conversation', async t => {
