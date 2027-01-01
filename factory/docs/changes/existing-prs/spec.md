@@ -42,6 +42,8 @@ Intención: [intent.md](intent.md). Se apoya en [flujos dinámicos](../dynamic-f
 | `commitTitle` | Obligatorio con `push: true`. Una línea de hasta 256 caracteres. `{ticket}` se reemplaza por la primera clave `ABC-123` de la rama o del título; si no hay, se rechaza al iniciar. |
 | `criteria` | Obligatorio. Criterios de aceptación, de 1 a 12. |
 | `protectedBranches` | Opcional. Ramas en las que Crew no publica: nombres exactos o terminados en `/*`, por ejemplo `["develop","epic/*"]`. |
+| `commitHooks` | Opcional, `false` por defecto. Booleano; `true` requiere `push: true`. Ver [hooks del commit](#hooks-del-commit). |
+| `prePush` | Opcional. Solo admite `"ci"` y requiere `push: true`. Ver [pre-push delegado](#pre-push-delegado). |
 
 ### Inicio
 
@@ -101,6 +103,26 @@ La publicación se registra antes y después del envío. Una interrupción se re
 
 `crew requests <id>` agrega `pullRequest.validated` (SHA que quedó validado) y `pullRequest.pushed` (`true` o `false`).
 
+### Hooks del commit
+
+Algunos repositorios exigen en CI una prueba de que sus hooks corrieron en cada commit, por ejemplo un trailer calculado a partir del árbol. Con `commitHooks: true` la corrección se crea con un `git commit` real. Crew nunca escribe esa prueba.
+
+- Corren los hooks que Git tiene configurados, después de los controles, con el directorio de trabajo en el worktree de la ejecución, las dependencias que dejaron, el entorno de Crew, la supervisión de procesos de los controles y un límite de 10 minutos. No reciben credenciales adicionales.
+- Con `core.hooksPath` relativo son archivos del candidato, incluida la corrección. Un hook ignorado por Git queda fuera de la revisión; es la misma confianza que en `node_modules`.
+- El commit se hace en un repositorio privado y temporal dentro del directorio común de Git (`crew-commit-*`, uno por checkout y ejecución): incluye la configuración del repositorio, toma sus objetos por `alternates` y copia sus refs. Lo que un hook escriba con git queda ahí. No se mueven ramas ni cambian el checkout, los índices ni la configuración. Crew copia al repositorio solamente el commit aceptado.
+- Ese repositorio se borra al terminar, fallar o cancelar. Si Crew murió, lo borra la siguiente publicación de la misma ejecución: es el único que usa ese nombre.
+- El commit tiene como único padre el `head` validado, exactamente el árbol revisado y el título configurado, seguido como mucho de una línea en blanco y el texto que agregue un hook.
+- No se publica nada, y la publicación queda bloqueada con el final de la salida (con las credenciales ocultas), si un hook falla o se pasa de tiempo, cambia el árbol, el padre o el título, escribe en el worktree, o no hay un `pre-commit` ni un `commit-msg` ejecutables. Si escribió en el worktree, el motivo indica cómo restaurar desde el árbol aprobado.
+- El commit se registra al crearse. Un reintento envía el registrado y no vuelve a correr hooks, porque un hook puede escribir datos distintos cada vez.
+
+### Pre-push delegado
+
+El envío tiene 30 segundos, incluido el hook `pre-push` del repositorio. Sin `prePush`, el hook corre como siempre; si no termina a tiempo, Crew detiene sus procesos, no envía nada y nombra la opción. Con `prePush: "ci"` la persona declara que el CI del PR hace esa validación:
+
+- El envío omite solamente el hook `pre-push` del repositorio. No usa `git push --no-verify`, porque las comprobaciones de Crew (ref remota esperada, candidato sin cambios, rama no protegida) corren en el hook propio de Crew.
+- Se informa: evento `pre-push-delegated` antes del envío, mensaje en `pr-head-verified`, motivo de la publicación, `pullRequest.prePush` en `crew requests <id>` y resumen de la etapa.
+- Nunca se omite como reacción a una falla o a un tiempo vencido.
+
 ### Integración con Crew (`crew-ui/`)
 
 - `.crew/factory.json` acepta `repositories.<nombre>.pullRequest.task`, con la política anterior. `task` sigue igual para el desarrollo.
@@ -120,6 +142,9 @@ La publicación se registra antes y después del envío. Una interrupción se re
 - Un worker no puede editar un archivo del PR que la política no permite.
 - El texto del PR no altera política, flujo ni alcance.
 - `push: false` nunca publica.
+- Con `commitHooks: true`, el commit publicado lleva lo que agregan los hooks, con el mismo árbol y padre; un hook que falla o modifica no publica nada.
+- Un hook no puede cambiar la configuración, `HEAD`, el índice ni las refs del repositorio de la persona al escribir con git.
+- Con `prePush: "ci"`, un `pre-push` que falla no frena el envío y el resultado dice que se delegó; sin la opción, lo frena.
 - Interrumpir antes, durante y después del envío y retomar no duplica ni pierde el commit.
 - Tareas y flujos sin `pullRequest` se comportan igual, y las pruebas existentes no cambian lo que esperan.
 - Las pruebas usan remotos locales y `gh` simulado.

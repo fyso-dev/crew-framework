@@ -78,13 +78,22 @@ Every stage is a `human.task` checkpoint for an external result. Crew automatica
 | `waiting-human` | Dagu keeps the design checkpoint open while the person answers or reviews the plan. No agent runs. |
 | `approval` | Dagu keeps the current checkpoint open. Only the owner's decision in Crew can grant the requested action for a new attempt. |
 | `advancing` | Crew has saved the verified result. A scheduler pass completes the current node or requests a native push-back and checks the next waiting step. A full queue defers publication. |
-| `blocked` | Check the recorded reason. A permitted manual retry uses the same checkpoint and a fresh worker. A conflicting run, changed graph or uncertain launch needs investigation. |
+| `blocked` | Check the recorded reason. A permitted manual retry uses the same checkpoint and a fresh worker. A conflicting run, changed graph or uncertain launch needs investigation, except as below. |
 | `completed` | Crew has confirmed all nodes succeeded. Independent completion jobs may now run. Project closure and publishing retain their own checks. |
 | `discarded` | The person dropped a design or a blocked flow. Crew ended the Dagu run and archived its own record. |
 
 A rejected result follows only the configured `onRejected` route, within the project's return budget. Dagu advances the iteration of the affected steps together. A late result for a previous iteration cannot authorize a new attempt.
 
 After a service outage, restore Dagu and resume the scheduler against the same project. Crew retries the saved intent with the original run ID and receipt. Check `dagu version`, the service owner's directory permissions and loopback access if the run stays pending. The automatic launcher backs off for one minute after failure. Avoid manually completing nodes, deleting private state or submitting the task again. A missing established run or an inconsistent checkpoint blocks progress. Dagu 2.25.2 can answer 404 for a moment while its queue resumes a run, so a run counts as missing only after the 404 persists through about two seconds of re-reads. The `blocked` event in the flow's timeline keeps the specific `cause`. Crew never recreates a dispatched worker to infer its result.
+
+### When Dagu disagrees with proven work
+
+Crew keeps going, instead of blocking, when Dagu lastingly disagrees about a run (missing, at another checkpoint or status, or refusing the completion with 400 or 409) and GitHub still backs the attempt:
+
+- the CI wait of the attempt passed, and its check is still green on the same head of the open pull request; or
+- the stage was accepted in a strict flow linked to a pull request, whose verified head and green checks still hold.
+
+This applies while an accepted stage is being completed in Dagu, and while a passed CI result waits to resume its stage. Crew saves a `dagu-reconciled` event with the cause and the replaced run, opens a new Dagu run at the same stage under a new run ID, and ends the old one if Dagu lets it. Completing the earlier checkpoints runs no agent. It happens once per attempt: a second conflict blocks. If GitHub cannot be read, the flow waits and tries again. A changed head, a closed pull request, red CI, a push-back, another service, refused credentials or a response Crew cannot read still block. A flow that is already blocked is not recovered.
 
 ### Ending a discarded run
 

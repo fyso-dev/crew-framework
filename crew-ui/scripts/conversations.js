@@ -180,17 +180,23 @@ function renderThreadList(threads) {
     const last = messages.at(-1);
     const [status,tone] = executionState(thread.step,stageOf(thread.sessionId));
     const mine = last && last.agent !== 'Usuario';
-    return {id:thread.sessionId, session:thread.session, agent:thread.agent, title:roleLabel(thread.agent) + ' · Ejecución ' + thread.run,
+    const stage = stageAt(thread.session,thread.step?.start ?? time(thread.time));
+    return {id:thread.sessionId, session:thread.session, agent:thread.agent, stage,
+      title:roleLabel(thread.agent) + (stage ? ' · ' + stageLabel(stage) : '') + ' · Ejecución ' + thread.run,
       status, state:thread.step ? toneStatus[tone] ?? 'none' : 'none', count:messages.length,
       described:threadSummaries[thread.sessionId],
       author:last ? (mine ? roleLabel(thread.agent) : 'Usuario') : '', excerpt:plainText(last?.text), stamp:last?.time ?? thread.time,
       order:Math.max(time(last?.time),time(thread.time),Number(thread.step?.lastActivity) || 0,Number(thread.step?.end) || 0), label:roleLabel(thread.agent) + ', ejecución ' + thread.run};
   });
-  // Main list: the newest run per role. Older runs with a transcript go to the history, still openable.
+  // Main list: the newest run per role and stage. Older runs with a transcript go to the history, still openable.
+  const roleStage = (agent,stage) => agent + '\n' + (stage ?? '');
   const newest = new Map();
-  for (const item of entries) if (!newest.has(item.agent) || item.order >= newest.get(item.agent).order) newest.set(item.agent,item);
-  const past = entries.filter(item => newest.get(item.agent) !== item);
-  entries = entries.filter(item => newest.get(item.agent) === item);
+  for (const item of entries) {
+    const key = roleStage(item.agent,item.stage);
+    if (!newest.has(key) || item.order >= newest.get(key).order) newest.set(key,item);
+  }
+  const past = entries.filter(item => newest.get(roleStage(item.agent,item.stage)) !== item);
+  entries = entries.filter(item => newest.get(roleStage(item.agent,item.stage)) === item);
   const openRow = (event,item) => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -226,19 +232,21 @@ function renderThreadList(threads) {
       if (!isConversationActivity(step.action) || isAutopilot(step.agent)) continue;
       if (roleChoice && step.agent !== roleChoice) continue;
       if (factoryActions.has(step.action) || used.has(step) || (step.conversationId && (linked.has(step.conversationId) || factorySessions.has(step.conversationId)))) continue;
-      orphans.push(step);
-      const prior = latestRun.get(step.agent);
-      if (!prior || Number(!!step.live) > Number(!!prior.live) || (!!step.live === !!prior.live && step.start >= prior.start)) latestRun.set(step.agent,step);
+      const stage = stageAt(ticket.session,step.start), key = roleStage(step.agent,stage);
+      orphans.push({step,stage,key});
+      const prior = latestRun.get(key);
+      if (!prior || Number(!!step.live) > Number(!!prior.live) || (!!step.live === !!prior.live && step.start >= prior.start)) latestRun.set(key,step);
     }
   }
   const history = [];
-  for (const step of orphans) {
+  for (const {step,stage,key} of orphans) {
     const [status,tone] = executionState(step,stepStage(step));
     const stamp = step.lastActivity ?? step.end ?? step.start;
-    if (latestRun.get(step.agent) === step && !step.end) {
-      entries.push({id:'step:' + step.agent + ':' + step.start, step:true, agent:step.agent, title:roleLabel(step.agent),
-        status, state:toneStatus[tone] ?? 'none', count:0, author:'', excerpt:'', stamp, order:Number(stamp) || 0, label:roleLabel(step.agent)});
-    } else history.push({agent:step.agent, stamp:Number(stamp) || 0, status, state:toneStatus[tone] ?? 'none', title:roleLabel(step.agent)});
+    const title = roleLabel(step.agent) + (stage ? ' · ' + stageLabel(stage) : '');
+    if (latestRun.get(key) === step && !step.end) {
+      entries.push({id:'step:' + step.agent + ':' + step.start, step:true, agent:step.agent, stage, title,
+        status, state:toneStatus[tone] ?? 'none', count:0, author:'', excerpt:'', stamp, order:Number(stamp) || 0, label:title});
+    } else history.push({agent:step.agent, stamp:Number(stamp) || 0, status, state:toneStatus[tone] ?? 'none', title});
   }
   for (const item of past) history.push({id:item.id, session:item.session, agent:item.agent, stamp:item.order, status:item.status, state:item.state, count:item.count, title:item.title});
   history.sort((a,b) => b.stamp - a.stamp);
@@ -246,7 +254,9 @@ function renderThreadList(threads) {
   if (supervisorMessages.length && !etendo && (!roleChoice || isSupervisor(roleChoice))) entries.push({id:'supervisor', session:selected, agent:'supervisor',
     title:'Supervisor', status:'Conversación', state:'none', count:supervisorMessages.length, author:supervisorLast.agent === 'Usuario' ? 'Usuario' : roleLabel(supervisorLast.agent),
     excerpt:plainText(supervisorLast.text), stamp:supervisorLast.time, order:time(supervisorLast.time), label:'supervisor'});
-  entries.sort((a,b) => a.order - b.order);
+  // A task with declared stages reads in stage order, then by time.
+  const staged = entries.some(item => item.stage);
+  entries.sort((a,b) => (staged ? stageRank(a.stage) - stageRank(b.stage) : 0) || a.order - b.order);
   const wanted = entries.map(item => {
     const signature = JSON.stringify([item.title,item.status,item.state,item.count,item.author,item.excerpt,item.stamp,item.id === chosenSession,item.described?.title,item.described?.summary]);
     let view = threadRows.get(item.id);

@@ -15,6 +15,7 @@ import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verify
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
+import { readTaskLinks } from '../tools/task-links.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
@@ -380,10 +381,20 @@ export async function flowTaskKeys(state) {
   return keys
 }
 
+// A session keeps its first task, and the stages of a flow report under the session named like the flow's task.
+function requireOwnSession(state, run) {
+  if (run.adapter === 'etendo') return
+  const link = readTaskLinks(state).sessions.get(run.task)
+  if (link && link.key !== run.task)
+    throw Error('Session ' + run.task + ' already belongs to task ' + link.task + '; a flow cannot use that name')
+}
+
 async function requireIdle(state, run) {
   const sessions = sessionNames(run)
   // Numbered projects may predate flow records entirely.
   if (/-\d+$/.test(run.task)) for (const suffix of ['dev','review','qa','doc']) sessions.add(run.task + '-' + suffix)
+  // A session linked to the task works on it whatever its name is. Etendo tickets take no links.
+  if (run.adapter !== 'etendo') for (const [session, link] of readTaskLinks(state).sessions) if (link.key === run.task) sessions.add(session)
   for (const session of sessions) {
     const lock = await classifyLock(state, run.adapter === 'etendo' && session === run.task ? session : 'session-' + session)
     if (lock && lock.state !== 'stale') throw Object.assign(Error('Task session busy: ' + session), {code:'busy',lock})
@@ -752,6 +763,7 @@ export async function checkStart({workspace, state, flow, task, prompt, model = 
   const policy = await launchPolicy(state, launch.steps, board)
   if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
+  requireOwnSession(state,run)
   await requireIdle(state,run)
   checkPrompts(state, run, launch.spec)
 }
@@ -798,6 +810,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board},
         {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
+      requireOwnSession(state,run)
       await requireIdle(state,run)
       checkPrompts(state, run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
@@ -1063,8 +1076,9 @@ async function check(state, run) {
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
       !await readLaunchRecord(state,run.session,run.sessionId))
     return stop(state,run,staleHead,true)
-  const {error,launch,id,exit} = await stageReceipt(state,run,job)
-  if (error) return stop(state,run,error)
+  let receipt = await stageReceipt(state,run,job)
+  if (receipt.error) return stop(state,run,receipt.error)
+  const {launch,id,exit} = receipt
   run.sessionId = id
   if (run.status !== 'running') {
     run.status = 'running'
@@ -1074,9 +1088,20 @@ async function check(state, run) {
   if (!exit || exit.status === 'running') {
     const live = await processIdentity(launch.pid)
     if (live && (!launch.started || live.started === launch.started)) return
+    // No identity for a pid that exists means ps failed: unknown until the next pass.
+    if (!live && pidExists(launch.pid)) return
+    // The stage can log its exit and end after the log was read.
+    receipt = await stageReceipt(state,run,job)
+    if (receipt.error) return stop(state,run,receipt.error)
   }
-  if (exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
-  return acceptOutput(state,run,{launch,exit})
+  if (receipt.exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
+  return acceptOutput(state,run,receipt)
+}
+
+// Signal 0 only asks whether the pid exists. EPERM means it does, under another user.
+function pidExists(pid) {
+  try { return pid > 1 && process.kill(pid,0) }
+  catch (error) { return error.code === 'EPERM' }
 }
 
 const offset = value => Number.isSafeInteger(value) && value >= 0
@@ -2347,12 +2372,14 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
     // Any other error may carry paths or response text, so only a conflict's own message is kept.
-    return daguConflict(state,run,error.code === 'dagu_conflict' ? error.message : undefined)
+    if (error.code !== 'dagu_conflict') return daguConflict(state,run)
+    return error.reconcilable ? disagreement(error.message) : daguConflict(state,run,error.message)
   }
   const {status,step:next,stepId,iteration} = remote ?? {}
   if (!Number.isSafeInteger(iteration) || iteration < 0) return daguConflict(state,run)
   const verified = {...dagu,status,stepId,iteration}
   delete verified.pending
+  delete verified.rebuild
   if (status === 'succeeded' && kind === 'complete' && step === steps.length && next === null && stepId === null) {
     if (await current() !== expectedStatus) return stop(state,run,'Task status changed')
     run.dagu = verified
@@ -2367,7 +2394,7 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
   if (status !== 'waiting' || !Number.isInteger(next) || !steps[next-1] || stepId !== 'stage_' + next ||
       (start ? next !== from : kind === 'complete' ? next !== step+1 :
         next >= step || steps[next-1].status !== steps[step-1].onRejected))
-    return daguConflict(state,run)
+    return disagreement()
   try {
     return await enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
       kind === 'push-back' ? run : null,null,expectedStatus)
@@ -2377,6 +2404,59 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'prompt_size') return stop(state,run,'Flow prompt too large')
     throw error
   }
+
+  // Only an accepted stage Crew can prove goes on without the run Dagu lost track of.
+  async function disagreement(cause) {
+    if (kind !== 'complete' || daguReplaced(run)) return daguConflict(state,run,cause)
+    const proof = await crewProof(state,run)
+    if (proof === 'unknown') return deferDagu(state,run,githubUnread)
+    if (proof !== 'proven') return daguConflict(state,run,cause)
+    await replaceDaguRun(state,run,cause)
+    return reconcileDagu(state,run,{freshEvidence})
+  }
+}
+
+const githubUnread = 'GitHub could not be read. Workflow reconciliation will retry.'
+const daguReplaced = run => run.timeline.some(event => event.event === 'dagu-reconciled' && event.jobId === run.jobId)
+
+// Whether GitHub still backs this attempt's work: the CI wait it passed, or else the pull request a strict flow verified.
+// 'unknown' is what cannot be read yet.
+async function crewProof(state,run) {
+  const wait = run.ciWait
+  let unread = false
+  if (wait?.result?.status === 'passed' &&
+      (wait.attemptId === run.jobId || run.ciResume?.previousJobId === wait.attemptId)) {
+    const now = Date.now()
+    // The same poll that passed it, so a check run again since then counts too.
+    const {status} = await pollCiWait({...wait,minutes:1,deadlineMs:now + 60_000,nextCheckMs:now},now)
+    if (status === 'passed') return 'proven'
+    unread = ['pending','timeout'].includes(status)
+  }
+  // While CI is awaited, the saved evidence still belongs to an earlier stage.
+  if (run.status === 'advancing' && run.policy?.strict && run.board?.type === 'PullRequest' && run.evidence) {
+    try {
+      await verifyBoardExit(state,structuredClone(run),run.evidence,true)
+      return 'proven'
+    } catch (error) {
+      if (error.code === 'board_unavailable') return 'unknown'
+    }
+  }
+  return unread ? 'unknown' : 'unproven'
+}
+
+// Every Dagu node is a human task, so a new run opened at the same stage executes nothing again. It is saved before Dagu
+// is asked for it: verifyDagu and syncDagu create it, or find it, from the `rebuild` mark.
+async function replaceDaguRun(state,run,cause = 'Dagu returned an unexpected checkpoint') {
+  const {dagu:old,jobId} = run
+  const {service,pending} = old
+  record(run,'dagu-reconciled',cause)
+  run.timeline.at(-1).replaced = {name:old.name,runId:old.runId}
+  run.dagu = {...newDaguRun(),...(service ? {service} : {}),status:'waiting',stepId:'stage_' + run.step,iteration:0,
+    rebuild:true,...(pending ? {pending} : {})}
+  run.reason = ''
+  await writeJson(file(state,run.task),run)
+  // Nothing waits for the old run. What cannot be ended stays in Dagu, where it executes nothing.
+  await endDagu(state,{dagu:old,jobId}).catch(() => {})
 }
 
 function noteCompletion(run, item, status, reason) {
@@ -2517,14 +2597,22 @@ async function advanceCiWait(state,task,now,ensureDagu) {
     await verifyFlowCheckpoint(state,claimed)
   } catch (error) {
     if (error.code !== 'dagu_conflict') return
+    const proof = error.reconcilable && claimed.ciWait.result.status === 'passed' && !daguReplaced(claimed) ?
+      await crewProof(state,claimed) : 'unproven'
+    if (proof === 'unknown') return
     return withTaskClaim(state,task,async () => {
       const run = await ciWaitingRun(state,task)
-      if (run && JSON.stringify(run) === JSON.stringify(claimed)) await daguConflict(state,run,error.message)
+      if (!run || JSON.stringify(run) !== JSON.stringify(claimed)) return
+      // The next pass opens the new run and resumes the stage.
+      if (proof === 'proven') await replaceDaguRun(state,run,error.message)
+      else await daguConflict(state,run,error.message)
     })
   }
   return withTaskClaim(state,task,async () => {
     const run = await ciWaitingRun(state,task)
     if (!run || JSON.stringify(run) !== JSON.stringify(claimed)) return
+    // The new run is confirmed, so losing it later is a conflict again.
+    delete run.dagu.rebuild
     try {
       if (!ciResumeResults.includes(run.ciWait.result?.status)) throw Error(invalidCiWait)
       await validate(dirname(state),state,run.flow,run.steps)
@@ -2667,11 +2755,22 @@ async function localText(state, relative, limit, offset = 0) {
 // Legacy timeline entries lack attemptId. Cache only the exact job identifier,
 // and revalidate the job on every read. Skip ambiguous matches.
 const legacyJobs = new Map()
+// Job names are random UUIDs, so only the file time says which finished last.
+async function recentJobs(state) {
+  const done = join(state,'scheduler','done')
+  const ids = (await readdir(done)).filter(f => f.endsWith('.json')).map(f => f.slice(0,-5))
+    .filter(id => uuidPattern.test(id))
+  if (ids.length <= 512) return ids
+  const dated = await Promise.all(ids.map(id => lstat(join(done,id + '.json'))
+    .then(info => ({id,time:info.mtimeMs}), error => { if (error.code !== 'ENOENT') throw error })))
+  return dated.filter(Boolean).sort((a,b) => b.time - a.time || a.id.localeCompare(b.id))
+    .slice(0,512).map(job => job.id)
+}
+
 async function matchingJob(state, task, event, sessionId) {
   const key = join(state,sessionId)
   const known = event.jobId ?? event.attemptId ?? legacyJobs.get(key)
-  const ids = known ? [known] : (await readdir(join(state,'scheduler','done')))
-    .filter(f => f.endsWith('.json')).slice(-512).map(f => f.slice(0,-5))
+  const ids = known ? [known] : await recentJobs(state)
   let match
   for (const id of ids) {
     if (!uuidPattern.test(id)) continue

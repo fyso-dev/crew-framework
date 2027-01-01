@@ -2,9 +2,10 @@
 import { spawn } from 'node:child_process'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
+import { readTaskLinks } from '../tools/task-links.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, symlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,7 @@ import { publishProjectStatusDefinition } from './project-status.mjs'
 import { daguSettings } from './dagu-external.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
+import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { extensionUse } from './flow-templates.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
 import { contentText } from './tools.mjs'
@@ -135,8 +137,30 @@ export async function groupedTaskView(state, names) {
       view.taskStatuses[task] = view.taskStatuses[session]
     }
   }
-  return {...view,sessionGroups:Object.fromEntries(groups)}
+  // Explicit links: the full reference of a task, the stage of each session and the sessions ordered by stage.
+  const {sessions:links, history} = readTaskLinks(state)
+  const taskRefs = {}, taskStages = {}, taskStageHistory = {}
+  const order = Object.keys(view.taskStatusLabels)
+  const rank = session => {
+    const stage = taskStages[session]
+    const index = order.indexOf(stageAliases.get(stage) ?? stage)
+    return index < 0 ? order.length : index
+  }
+  for (const [task,members] of groups) {
+    for (const session of members) {
+      const link = links.get(session)
+      if (link?.key !== task) continue
+      taskRefs[task] = link.task
+      if (link.stage) taskStages[session] = link.stage
+      if (history.has(session)) taskStageHistory[session] = history.get(session)
+    }
+    // Without a declared stage the observed order stays as it is.
+    if (members.some(session => Object.hasOwn(taskStages,session))) members.sort((one,two) => rank(one) - rank(two))
+  }
+  return {...view,sessionGroups:Object.fromEntries(groups),taskRefs,taskStages,taskStageHistory}
 }
+
+const stageAliases = new Map([['plan','planned'],['doc','docs']])
 
 export async function projectSessionNames(state) {
   const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(() => [])
@@ -163,21 +187,72 @@ export const area = state => join(state, 'operator-chat')
 export const callerDirectory = state => join(state, 'scheduler', 'callers')
 const registryPath = state => join(area(state), 'sessions.json')
 
-/** Cross-process mutex (server and MCP both write shared files). A crashed holder expires after 5 seconds. */
-export async function withMutex(state, name, work) {
-  const dir = join(area(state), name + '.mutex')
-  await mkdir(area(state), {recursive:true, mode:0o700})
-  let held = false
-  for (let attempt = 0; attempt < 150 && !held; attempt++) {
-    try { await mkdir(dir, {mode:0o700}); held = true } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-      const metadata = await lstat(dir).catch(() => null)
-      if (metadata && Date.now() - metadata.mtimeMs > 5000) await rm(dir, {recursive:true, force:true})
-      else await new Promise(done => setTimeout(done, 20))
+let ownStart
+
+/** Removes one owner entry, then the directory unless somebody else already has it. Never recursive. */
+async function releaseLock(dir, owner) {
+  await removeOwner(join(dir, owner))
+  try { await rmdir(dir) }
+  catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error }
+}
+
+/** True when the lock may be free: missing, abandoned, or its proven dead owner was just removed. */
+async function mayTakeLock(lock, hash, identity, verified) {
+  let entries
+  try { entries = await readdir(lock) }
+  catch (error) { return error.code === 'ENOENT' }
+  // No owner entry: an older Crew holds it, or a release was cut short. Only these expire by age.
+  if (!entries.length) return lstat(lock).then(found => Date.now() - found.mtimeMs > 5000, error => error.code === 'ENOENT')
+  const [entry] = entries
+  const match = entries.length === 1 && ownerPattern.exec(entry)
+  if (!match) return false
+  const pid = Number(match[1])
+  const alive = pid === process.pid ? match[2] === hash || hash === missingStartHash || match[2] === missingStartHash :
+    pidMayBeAlive(pid) && (verified.has(entry) || await claimOwnerMayBeAlive(pid, match[2], identity))
+  if (alive) verified.add(entry)
+  else await releaseLock(lock, entry)
+  return !alive
+}
+
+/**
+ * Cross-process mutex (server and MCP both write shared files). The lock is published by an atomic rename together with
+ * its owner entry, and only a holder proven dead loses it, however long its work takes.
+ */
+export async function withMutex(state, name, work, {identity = processIdentity} = {}) {
+  const lock = join(area(state), name + '.mutex')
+  const started = await (ownStart ??= processIdentity(process.pid))
+  if (!started) ownStart = undefined
+  const hash = startHash(started?.started)
+  const owner = `${process.pid}.${hash}.${randomUUID()}`
+  const prepared = `${lock}.${owner}`
+  await mkdir(join(prepared, owner), {recursive:true, mode:0o700})
+  const verified = new Set()
+  let held = false, heartbeat
+  try {
+    for (let attempt = 0; attempt < 150 && !held; attempt++) {
+      if (await mayTakeLock(lock, hash, identity, verified)) {
+        try { await rename(prepared, lock); held = true }
+        catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error }
+      }
+      if (!held) await new Promise(done => setTimeout(done, 20))
     }
+    if (!held) throw fail('Operator state is busy', 503)
+    // An older Crew process still running takes any lock that has not changed for 5 s.
+    const refresh = () => utimes(lock, new Date(), new Date()).catch(() => {})
+    await refresh()
+    heartbeat = setInterval(refresh, 1000).unref()
+    // Prepared directories of waiters that died before they could acquire.
+    const prefix = name + '.mutex.'
+    for (const entry of await readdir(area(state))) {
+      const abandoned = entry.startsWith(prefix) && entry.slice(prefix.length)
+      const match = abandoned && ownerPattern.exec(abandoned)
+      if (match && !pidMayBeAlive(Number(match[1]))) await releaseLock(join(area(state), entry), abandoned)
+    }
+    return await work()
+  } finally {
+    clearInterval(heartbeat)
+    await releaseLock(held ? lock : prepared, owner)
   }
-  if (!held) throw fail('Operator state is busy', 503)
-  try { return await work() } finally { await rm(dir, {recursive:true, force:true}) }
 }
 
 export async function writeJson(path, value) {

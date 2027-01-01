@@ -4,6 +4,7 @@ import { appendFileSync, readFileSync, statSync, symlinkSync, writeFileSync } fr
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { linkTask } from '../tools/task-links.mjs'
 import { compare, fixture } from './fixtures/evolution-queue.mjs'
 
 test('a red check earns a local preflight only after a fresh green check and independent review, then hands off', t => {
@@ -382,6 +383,18 @@ test('a worker cannot bypass the required directory guard or use queue state in 
   assert.equal(fx.run('init').status,0)
   assert.equal(fx.run('evolve','--queue','where','--supervise','2').status,2)
   assert.deepEqual(fx.calls(),[])
+})
+
+test('a queue record carries the task and stage of a linked session, and nothing when it has no link', t => {
+  const fx = fixture(t)
+  fx.seed('loose',1)
+  assert.equal(fx.invoke('loose').status,0)
+  linkTask(join(fx.state,'.crew'),'QUEUE',{task:'acme/widgets#54',stage:'dev'})
+  fx.seed('linked',1)
+  assert.equal(fx.invoke('linked').status,0)
+  const [loose,linked] = fx.outcomes()
+  assert.deepEqual([Object.hasOwn(loose,'taskRef'),Object.hasOwn(loose,'stage')],[false,false])
+  assert.deepEqual([linked.taskRef,linked.stage],['acme/widgets#54','dev'])
 })
 
 test('the queue repairs a missing history projection after a crash without repeating work', t => {

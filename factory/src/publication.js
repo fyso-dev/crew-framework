@@ -2,7 +2,7 @@ import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { isDeepStrictEqual } from 'node:util'
 import { deliver, recordedPublication } from './delivery.js'
 import { inspectPR, unavailable } from './pr-status.js'
-import { publishToPullRequest } from './pull-request.js'
+import { delegatedPrePush, publishToPullRequest } from './pull-request.js'
 import { stopOrphan } from './process-group.js'
 
 if (workerData?.crewPRInspection) {
@@ -126,7 +126,9 @@ async function publishFixes({ root, state, store, log }) {
     return 1
   }
   record(state, store, log, {
-    stage: 'published', status: 'published', ci: 'none', reason: 'Correcciones publicadas en la rama del PR #' + number + '.',
+    stage: 'published', status: 'published', ci: 'none',
+    reason: 'Correcciones publicadas en la rama del PR #' + number + '.' +
+      (state.task.pullRequest.prePush === 'ci' ? ' ' + delegatedPrePush : ''),
   })
   return 0
 }

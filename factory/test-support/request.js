@@ -53,6 +53,10 @@ process.stdin.on('end', async () => {
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))
     return console.log(JSON.stringify({ type: 'turn.completed' }))
   }
+  if (role === 'scope' && fs.existsSync(dir + '/scope-failure')) {
+    console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'stream disconnected before completion: closed' } }))
+    return process.exitCode = 1
+  }
   if (role === 'worker') fs.appendFileSync('src/catalogo.js', 'edited\n')
   const text = { scope: fs.readFileSync(dir + '/answer', 'utf8'), planner: 'Edit the catalog', reviewer: '{"verdict":"approved","findings":[]}' }[role]
   if (text) console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))

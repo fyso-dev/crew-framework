@@ -15,7 +15,7 @@ npm run test:changed -- --base HEAD --suite factory
 
 `--list` prints the changed paths, files and reasons as JSON without starting any tests. The default compares HEAD to its merge base with `origin/main`, then adds staged, unstaged and untracked files that Git does not ignore. Use `--base HEAD` for local edits alone. Omit `--suite` to check both packages.
 
-- Every plan includes the repository map, release fragments, selector checks and Factory audit workflow contract in their respective suites.
+- Every plan includes the repository map, documentation checks, release fragments, selector checks and Factory audit workflow contract in their respective suites.
 - Edited tests run once. Documentation keeps the repository checks, and the executable flow example also runs the stage plan test.
 - Dashboard scripts and styles run the assembled page, HTTP and installed package checks. Dashboard runtime changes include the UI suite and its CLI callers. Changes to the installation and action fixtures run the tests that use them.
 - Shared Framework tools, role contracts, redaction and other shared fixtures expand to the full Framework suite. Template add-on changes run the scaffold test. Factory support files expand to the full Factory suite. Changes to Factory test helpers also select the Framework tests that import them.
@@ -33,9 +33,13 @@ CI runs both complete suites on every pull request and push to main. When the pr
 
 `project.test.mjs` verifies portable initialization, legacy migration, exact compatibility, and safe version updates. `sessions.test.mjs`, `context.test.mjs`, and `debug.test.mjs` cover command logging, retrieval, and private prompt tracing. `contribute.test.mjs` and `distribution.test.mjs` check sanitized proposals and isolated package installation, updates, and history privacy.
 
+`docs.test.mjs` checks that every guide is linked from the [documentation index](../docs/INDEX.md) and every `CREW_*` variable is in [environment variables](../docs/environment.md).
+
 `changelog.test.mjs` covers the [release note fragments](../changes/README.md) and validates those in the repository.
 
 `dagu-fixture.test.mjs` checks that a test with several Dagu simulators gives back the original `fetch`.
+
+`task-links.test.mjs` covers the session task link: formats, conflicts, `crew run`, reporting and history fields.
 
 `roles-import.test.mjs` covers role import ownership, conflicts, refusals, locking and recovery from an interrupted import.
 

@@ -9,7 +9,7 @@ import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -23,6 +23,7 @@ import { etendoFactoryTarget } from './factory-target.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
+import { checkTaskLink, linkTask } from '../tools/task-links.mjs'
 import { restoreSession } from './session-archive.mjs'
 import { isStewardSession, stewardSessionNames, stewardSettings } from './steward-sessions.mjs'
 import { refreshStewardAudit } from './steward-audit.mjs'
@@ -53,8 +54,13 @@ export async function launchProjectSession({adapters, session, ...options}) {
     throw Error('Reserved flow adapter changed')
   // A reviewed destination (human actions): refuse before any lookup or lock when another adapter owns this name now.
   if (options.expectedTarget && options.expectedTarget.adapter !== adapter.id) throw Error(launchTargetChanged)
+  if (adapter.id === 'etendo' && (options.task !== undefined || options.stage !== undefined))
+    throw Error('Etendo sessions take their task from the ticket; task and stage are not accepted')
   if (adapter.id === 'etendo') await launchTarget(options.workspace, session)
   const start = () => launch({...options, ticket:session, adapter, etendoProject:adapters.ids().includes('etendo')})
+  // A bad task, stage or conflicting link fails here, before any lock.
+  const linking = options.flowJob ? undefined :
+    checkTaskLink(options.state, session, {task:options.task, stage:options.stage})?.key
   if (adapter.id !== 'generic') return start()
   let guard
   try {
@@ -62,7 +68,7 @@ export async function launchProjectSession({adapters, session, ...options}) {
     if (config && [...config.fixed, ...Object.values(config.stages)].includes(options.agent)) {
       guard = await acquireLock(options.state, 'wip-admission')
       if (!guard) throw Error('WIP admission busy')
-      const {verdict} = await capacity(options.state, config, session, options.agent)
+      const {verdict} = await capacity(options.state, config, session, options.agent, linking)
       if (!verdict.ok) throw Error(verdict.reasons.join('; '))
     }
   } catch (error) {
@@ -78,11 +84,13 @@ export async function launch(options) {
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
   // Only a reserved flow stage sets agentCommands, engine and planFile: what a caller passes is replaced.
-  const start = (priorLaunch, agentCommands = [], engine, planFile) =>
-    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile})
-  if (!flow && !await guardsSession(state,ticket,policy)) return start()
+  // Its task link comes from the reservation too, never from what the caller declares.
+  const link = flow ? null : checkTaskLink(state, ticket, {task:options.task, stage:options.stage})
+  const start = (priorLaunch, agentCommands = [], engine, planFile, linked = link) =>
+    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile,link:linked})
+  if (!flow && !await guardsSession(state,ticket,policy,link?.key)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
-  return withTaskClaim(state, ticket, async () => {
+  return withTaskClaim(state, link?.key ?? ticket, async () => {
     if (flow) {
       if (!flowJob || flowJob.target.session !== ticket || flowJob.target.agent !== agent ||
           flowJob.target.model !== model || flowJob.prompt !== options.prompt ||
@@ -92,9 +100,9 @@ export async function launch(options) {
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
       return start(priorLaunch, await stageCommands(state,flowJob), await stageEngine(state,flowJob),
-        await stagePlanFile(state,flowJob))
+        await stagePlanFile(state,flowJob), await stageLink(state,flowJob))
     } else {
-      await assertStandalone(state,ticket,agent,trustedSupervisor)
+      await assertStandalone(state,ticket,agent,trustedSupervisor,link?.key)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
         throw Error('Supervisor sessions cannot be resumed independently')
     }
@@ -140,7 +148,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -207,6 +215,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   let reviewConfig, reviewInput
   const removeReviewConfig = async () => { if (reviewConfig) await rm(reviewConfig,{force:true}).catch(() => {}) }
   try {
+    // With the lock held: nothing else can launch this name between the check and the record.
+    if (link) linkTask(state, scope, {task:link.task, stage:link.stage ?? undefined})
     await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
     const adapterOptions = await adapter.prepare({workspace, scope, target, exception})
     // A configured supervisor keeps the session's MCP scope and native editing mode.
@@ -291,6 +301,10 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     if (priorLaunch) await archiveFlowLaunchRecord(state,previousJobId,previousLaunch)
     const outputFlags = flowJobId ? constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK : 'a'
     const childEnv = await withoutIssueToken(state, harnessEnv(env, {...(run.env ?? {}), CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root}), flow ? agent : undefined)
+    // Never the parent's task: only the one recorded for this session.
+    delete childEnv.CREW_TASK
+    delete childEnv.CREW_STAGE
+    if (link) Object.assign(childEnv, {CREW_TASK:link.task, ...(link.stage ? {CREW_STAGE:link.stage} : {})})
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), outputFlags, 0o600)
     let offsets, child, spawnedAt
     try {
@@ -312,7 +326,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const identity = await processIdentity(child.pid)
     await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}),
       ...(flowJobId ? {flowJobId,...offsets} : {}), ...(boardReview ? {boardReview} : {}),
-      ...(steward && !gated ? {steward:true} : {}), spawnedAt, at:new Date().toISOString()})
+      ...(steward && !gated ? {steward:true} : {}), ...(link ? {task:link.task, ...(link.stage ? {stage:link.stage} : {})} : {}), spawnedAt, at:new Date().toISOString()})
     if (boardReview) child.stdin.end(prompt)
     return {sessionId:id, pid:child.pid, started:true, agent, model, label, cwd, ...(adapter.id === 'etendo' ? {} : {session:scope, adapter:adapter.id}), ...(exception ? {exception} : {})}
   } catch (error) {

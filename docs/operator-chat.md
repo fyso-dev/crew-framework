@@ -164,15 +164,15 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 
 | Tool | Projects | Effect |
 |---|---|---|
-| `crew_status` | all | Defaults to the assigned task in a task thread and the project overview in Global. Use `session` for a project session or `ticket` for an Etendo ticket. Etendo includes resumable sessions, `bin/crew status`, `lastState` and a one-line `lastError` when available. For registered sessions the last error can include a recent tool or permission failure even after completion. |
-| `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. |
+| `crew_status` | all | Defaults to the assigned task in a task thread and the project overview in Global. Use `session` for a project session or `ticket` for an Etendo ticket. Etendo includes resumable sessions, `bin/crew status`, `lastState` and a one-line `lastError` when available. For registered sessions the last error can include a recent tool or permission failure even after completion. Outside Etendo, pass `task` for the sessions that declared it, with their stage; a task thread accepts only its own task. |
+| `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. Outside Etendo both take an optional `task` and `stage`, and `crew_status {task}` lists the sessions of a task: see [task and stage](launch-adapters.md#task-and-stage). |
 | `crew_wait_session` | all | read-only wait for one session: full `session_id` and exactly one of `session` or `ticket` (ETP-n, Etendo only). Returns when it is `completed`, `failed` or `interrupted`, with `lastMessage` (its last reply, untrusted). After `timeout_s` (default 60, max 600) it returns the observed state with `timedOut` and leaves the session running. A session of another name, ticket or project is refused. For a named session, `lastMessage` is null with `withheld` set when its transcript was not recorded inside this workspace. Other tool calls are answered meanwhile. |
 | `ui_snapshot` | all | Page selection, tickets, sessions, actions and workflow state within the operator's scope. Pass `{"view":"flows"}` for a compact view. Global can filter it by `task`. A task operator sees its own runs. |
 | `crew_start_flow` | all | Reserve the authorized task and template once. Check its run ID and checkpoint in the flows view. |
 | `crew_retry_flow` | all | Retry a permitted stage on explicit instruction with its current attempt ID. |
 | `crew_recover_flow` | Etendo only | Preview verified [blocked flow recovery](flows.md#etendo-operator-recovery). Applying it requires a current authorized turn and the exact attempt and commit. |
 | `human_action_propose` | all | prepare an item in the [human actions queue](human-actions.md) for the owner to review |
-| `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
+| `ui_select_ticket` | all | ask the page to open a known ticket (its key or its `owner/repo#n` reference), or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |
 | `ui_set_live` | all | toggle live follow |
 | `crew_schedule_current` / `crew_schedule_new` | all | resume this thread, or start a new conversation, once at a later time: see [scheduled tasks](scheduled-tasks.md) |
@@ -207,6 +207,7 @@ The visible page sends `POST /operator-ui/state` on state changes and a heartbea
 - A CLI still running 10 s after its final result, with nothing pending, is stopped and the reply is delivered. A reply already produced is also delivered when a later limit is reached.
 - The legacy synchronous chat endpoint answers HTTP 200 early for a turn longer than 60 s so the browser keeps waiting; a later failure arrives as `error` in the body.
 - `ui_*` tools need the page open and fresh (< 45 s).
+- Short Haiku summaries of threads and agent sessions are on by default. `CREW_THREAD_SUMMARIES=0` turns them off. See [environment variables](environment.md).
 - To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
 - Earlier per-ticket chat sessions still resume from their worktree; new threads run from the project root.
 - The legacy transcript is stored server-side in a private record (`project-chat.json`: last 100 messages / 400k chars, plus the authoritative current Claude session id). Reloads and new tabs rebuild the visible conversation from the initial updates response. Later changes arrive through the same long poll.

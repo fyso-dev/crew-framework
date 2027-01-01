@@ -1,3 +1,4 @@
+import { ProviderError, retryProvider } from './provider-error.js'
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { readOnlyRole } from './workflow.js'
@@ -80,6 +81,25 @@ function blockInstructions({ maxWorkers, maxLaunches, checks }) {
   ]
 }
 
+// A read-only role changes nothing, so a turn without an answer is safe to repeat.
+async function readOnlyTurn({ failure, onEvent, ...options }) {
+  let completed = false
+  try {
+    await runAgentProcess({
+      ...options,
+      onEvent(event) {
+        if (event.type === 'turn.failed') throw new ProviderError(failure, event.error?.message)
+        if (event.type === 'turn.completed') completed = true
+        onEvent(event)
+      },
+    })
+  } catch (error) {
+    // A process that ends on its own leaves no answer either.
+    if (!completed && error.exited) throw new ProviderError(failure, error.message)
+    throw error
+  }
+}
+
 const maxPlanChars = 8192
 
 export function planningPrompt(task) {
@@ -108,29 +128,31 @@ export async function planWithCodex({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
   const prompt = planningPrompt(task)
-  let completed = false
-  let plan
-  await runAgentProcess({
-    command: provider, name: 'Codex', args, cwd, control, prompt,
-    onEvent(event) {
-      sessionEvent(event, log, cwd, 'plan', task.persistCodexSessions)
-      if (event.type === 'turn.failed') throw new Error('Codex informó que falló la planificación')
-      if (event.type === 'turn.completed' && !completed) {
-        recordUsage(log, 'codex', event)
-        completed = true
-      }
-      if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
-          event.item.phase !== 'commentary') {
-        const message = event.item.text
-        plan = typeof message === 'string' ? message.trim() : undefined
-      }
-    },
-  })
-  if (!completed || !plan) throw new Error('Codex finalizó sin entregar un plan breve')
-  if (plan.length > maxPlanChars) {
-    throw new Error('El plan de Codex tiene ' + plan.length + ' caracteres y supera el límite de ' + maxPlanChars + '.')
-  }
-  return plan
+  return retryProvider(async () => {
+    let completed = false
+    let plan
+    await readOnlyTurn({
+      failure: 'Codex informó que falló la planificación',
+      command: provider, name: 'Codex', args, cwd, control, prompt,
+      onEvent(event) {
+        sessionEvent(event, log, cwd, 'plan', task.persistCodexSessions)
+        if (event.type === 'turn.completed' && !completed) {
+          recordUsage(log, 'codex', event)
+          completed = true
+        }
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
+            event.item.phase !== 'commentary') {
+          const message = event.item.text
+          plan = typeof message === 'string' ? message.trim() : undefined
+        }
+      },
+    })
+    if (!completed || !plan) throw new Error('Codex finalizó sin entregar un plan breve')
+    if (plan.length > maxPlanChars) {
+      throw new Error('El plan de Codex tiene ' + plan.length + ' caracteres y supera el límite de ' + maxPlanChars + '.')
+    }
+    return plan
+  }, { control, log })
 }
 
 export const proposalRole = { provider: readOnlyRole.provider, model: readOnlyRole.model }
@@ -152,48 +174,52 @@ export async function proposeWithCodex({ cwd, goal, scope, context, instructions
   const { provider, model, sandbox } = readOnlyRole
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(persistCodexSessions), '--json', '--model=' + model, '-']
   const prompt = scopePrompt({ goal, scope, context, instructions })
-  let completed = false
-  let response
-  await runAgentProcess({
-    command: provider, name: 'Codex', args, cwd, control, prompt,
-    onEvent(event) {
-      sessionEvent(event, log, cwd, 'scope', persistCodexSessions)
-      if (event.type === 'turn.failed') throw new Error('Codex informó que falló la propuesta de alcance')
-      if (event.type === 'turn.completed' && !completed) {
-        recordUsage(log, provider, event)
-        completed = true
-      }
-      if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
-          event.item.phase !== 'commentary') {
-        response = event.item.text
-      }
-    },
-  })
-  if (!completed || typeof response !== 'string') throw new Error('Codex finalizó sin proponer un alcance')
-  return response
+  return retryProvider(async () => {
+    let completed = false
+    let response
+    await readOnlyTurn({
+      failure: 'Codex informó que falló la propuesta de alcance',
+      command: provider, name: 'Codex', args, cwd, control, prompt,
+      onEvent(event) {
+        sessionEvent(event, log, cwd, 'scope', persistCodexSessions)
+        if (event.type === 'turn.completed' && !completed) {
+          recordUsage(log, provider, event)
+          completed = true
+        }
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
+            event.item.phase !== 'commentary') {
+          response = event.item.text
+        }
+      },
+    })
+    if (!completed || typeof response !== 'string') throw new Error('Codex finalizó sin proponer un alcance')
+    return response
+  }, { control, log })
 }
 
-export async function reviewWithCodex({ cwd, task, checked, control, log }) {
+export async function reviewWithCodex({ cwd, task, checked, control, log, unchanged }) {
   const { provider, model, sandbox } = task.workflow.reviewer
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
-  let completed = false
-  let response
-  await runAgentProcess({
-    command: provider, name: 'Codex', args, cwd, control, prompt: reviewPrompt(task, checked),
-    onEvent(event) {
-      sessionEvent(event, log, cwd, 'review', task.persistCodexSessions)
-      if (event.type === 'turn.failed') throw new Error('Codex informó que falló la revisión')
-      if (event.type === 'turn.completed' && !completed) {
-        recordUsage(log, provider, event)
-        completed = true
-      }
-      if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
-          event.item.phase !== 'commentary') {
-        response = event.item.text
-      }
-    },
-  })
-  if (!completed) throw new Error('Codex finalizó sin confirmar la revisión')
-  // With a pull request, a finding can name any file that it changed.
-  return parseReview(response, task.pullRequest?.source.files ?? task.files)
+  return retryProvider(async () => {
+    let completed = false
+    let response
+    await readOnlyTurn({
+      failure: 'Codex informó que falló la revisión',
+      command: provider, name: 'Codex', args, cwd, control, prompt: reviewPrompt(task, checked),
+      onEvent(event) {
+        sessionEvent(event, log, cwd, 'review', task.persistCodexSessions)
+        if (event.type === 'turn.completed' && !completed) {
+          recordUsage(log, provider, event)
+          completed = true
+        }
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
+            event.item.phase !== 'commentary') {
+          response = event.item.text
+        }
+      },
+    })
+    if (!completed) throw new Error('Codex finalizó sin confirmar la revisión')
+    // With a pull request, a finding can name any file that it changed.
+    return parseReview(response, task.pullRequest?.source.files ?? task.files)
+  }, { control, log, unchanged })
 }

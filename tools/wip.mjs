@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { baseRunLabel } from '../crew-ui/run-label.mjs'
 import { closedExecutions, executionKey, readHeartbeats } from './run-liveness.mjs'
+import { readTaskLinks } from './task-links.mjs'
 import { classifyLock } from '../crew-ui/task-locks.mjs'
 
 const defaults = { stage:4, developer:2, stages:{dev:'developer',review:'reviewer',qa:'qa',doc:'doc'}, fixed:[] }
@@ -21,14 +22,17 @@ export function wipConfig(state) {
 }
 
 const TASK = /^(.+)-(\d+)-([a-zA-Z0-9_.-]+)$/
-export async function capacity(state, config, can, requestedAgent) {
+export async function capacity(state, config, can, requestedAgent, linking) {
   const {stage:MAX_STAGE, developer:MAX_DEV, stages:STAGES, fixed:FIXED} = config
   const pinned = fs.existsSync(path.join(state,'flows')) ? await (await import('../crew-ui/flows.mjs')).flowTaskKeys(state) : new Map()
+  const links = readTaskLinks(state).sessions
   const taskOf = name => {
     const parts = TASK.exec(name)
-    return pinned.get(name) ?? (parts && (Object.hasOwn(STAGES,parts[3]) || ['dev','review','qa','doc'].includes(parts[3]))
+    return pinned.get(name) ?? links.get(name)?.key ?? (parts && (Object.hasOwn(STAGES,parts[3]) || ['dev','review','qa','doc'].includes(parts[3]))
       ? parts[1] + '-' + parts[2] : name)
   }
+  // The task of the session being admitted, including a link that is not recorded yet.
+  const wanted = () => pinned.get(can) ?? linking ?? taskOf(can)
   const task = TASK.exec(can ?? '')
   const key = task?.[3] ?? can
   const role = requestedAgent ?? (FIXED.includes(can) ? can : Object.hasOwn(STAGES,key) ? STAGES[key] : null)
@@ -95,8 +99,8 @@ export async function capacity(state, config, can, requestedAgent) {
       const agent = role
       if (!free) reasons.push(`sin cupo de etapa (${stage.length}/${MAX_STAGE})`)
       if (agent === 'developer' && dev.length >= MAX_DEV) reasons.push(`sin cupo de developer (${dev.length}/${MAX_DEV})`)
-      if (requestedAgent || task) {
-        const same = live.find(s => taskOf(s.session) === taskOf(can))
+      if (requestedAgent || task || links.has(can)) {
+        const same = live.find(s => taskOf(s.session) === wanted())
         if (same) reasons.push(`la tarea ya tiene la sesión viva ${same.session}`)
       }
     }

@@ -9,6 +9,8 @@ import {promisify} from 'node:util'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {startEtendoTicket} from './start-ticket.mjs'
+import {designMessage} from './design-messages.mjs'
+import {etendoFactoryTarget} from './factory-target.mjs'
 import {ticketFactoryRequests, writeSnapshot} from './factory-state.mjs'
 import {flowViews} from './flows.mjs'
 import {readFlowInputs} from './insights.mjs'
@@ -35,7 +37,8 @@ test('native Factory start creates the ticket worktree once and pins the reposit
     task:{scope:{allow:['src/**'],protected:['package.json']},checks:[['true']]},
   }}}))
   await writeFile(join(workspace,'bin','worktree'), '#!/bin/sh\nset -eu\n' +
-    'printf "%s\\n" "$1" >> invocations\n' +
+    'printf "%s\\n" "$*" >> invocations\n' +
+    'printf "%s\\n" "${CREW_REPOSITORY-unset}" >> repositories\n' +
     'mkdir -p "worktrees/$1/schema-forge"\n' +
     'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n' +
     '  git -C "$repo" init -q\n' +
@@ -50,7 +53,8 @@ test('native Factory start creates the ticket worktree once and pins the reposit
     assert.match(error.stderr,/crew start ETP-1234 --repo schema-forge/)
     return true
   })
-  const options = {workspace,state,ticket,repository:'schema-forge',prompt:'Fix the behavior with a focused regression.'}
+  const options = {workspace,state,ticket,repository:'schema-forge',prompt:'Fix the behavior with a focused regression.',
+    env:{...process.env,CREW_REPOSITORY:'inherited'}}
   const offline = structuredClone(factory)
   offline.repositories['schema-forge'].task.workflow = {blocks:{checks:{quick:['npm','ci','--offline']}}}
   await writeFile(join(state,'factory.json'),JSON.stringify(offline))
@@ -99,6 +103,16 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   assert.equal(validating.factoryRepository,'core')
   await assert.rejects(crew(workspace,'start','ETP-1235','--pull-request','8'),/already has a flow run/)
   assert.equal(JSON.parse((await crew(workspace,'start','--json','ETP-1235')).stdout).pullRequest,7)
+  // The script is told which repository each creation is for, and only that: the arguments stay the ticket.
+  assert.equal(await readFile(join(workspace,'repositories'),'utf8'),'schema-forge\ncore\n')
+
+  // A repository that lacks files on disk cannot be worked on.
+  await exec('git',['-C',started.repository,'sparse-checkout','set','--cone'])
+  await assert.rejects(etendoFactoryTarget(workspace,ticket,'schema-forge'),error => {
+    assert.match(error.message,/is a sparse checkout/)
+    assert.match(designMessage(error.message),/checkout parcial/)
+    return true
+  })
 })
 
 test('a completed run gives way to a new validation and stays readable; any other run is left as it is', async t => {
@@ -125,6 +139,18 @@ test('a completed run gives way to a new validation and stays readable; any othe
     pullRequest:7,...extra})
   const replace = (extra = {}) => start({pullRequest:8,replaceCompleted:true,...extra})
   await assert.rejects(start({pullRequest:undefined,replaceCompleted:true}),/Only a pull request validation/)
+  // A validation waits like any start for a folder whose creation did not finish.
+  for (const repo of [join(workspace,'worktrees',ticket),join(workspace,'worktrees',ticket,'schema-forge')]) {
+    await mkdir(repo,{recursive:true})
+    await exec('git',['-C',repo,'init','-q'])
+  }
+  const journal = join(state,'operator-chat','worktree-' + ticket + '.json')
+  await mkdir(join(state,'operator-chat'),{recursive:true})
+  await writeFile(journal,JSON.stringify({ticket,status:'running'}))
+  assert.equal((await start()).status,'incomplete')
+  assert.deepEqual(await flowViews(state),[])
+  await rm(journal)
+  await rm(join(workspace,'worktrees',ticket),{recursive:true})
   const first = await start()
 
   for (const status of ['queued','running','blocked','approval','waiting-human']) {

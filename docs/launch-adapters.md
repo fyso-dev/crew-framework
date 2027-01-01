@@ -21,6 +21,24 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 - Continue is authorized only by Crew's own records: the id must be in that name's registry entry **and** have a launch record for that name, adapter and root. What a browser page reports (`ui_snapshot` threads) is never proof outside Etendo. A session of another name, of a ticket, an operator chat or an unknown UUID is refused.
 - Whatever an adapter returns is re-checked: root and directory must be real directories inside the project workspace (symlinks resolved), otherwise nothing is launched.
 
+## Task and stage
+
+Outside Etendo, a session can declare which task it works on and at what stage. Without a declaration nothing changes.
+
+```
+crew_start_project_session {session, agent, model, prompt, task, stage}
+crew_status                {task}
+crew run [--task <task>] [--stage <stage>] <label> <command>
+crew report --task <task>
+```
+
+- `task` is `owner/repo#n` or a task name. Crew never asks GitHub whether it exists. Statuses, routes and URLs use the key `repo-n`; the page shows the full reference. Two references with the same key, such as `a/app#1` and `b/app#1`, cannot share a project. A session named like a task key (`app-1`) can only declare that task. `crew report --task` matches a full reference exactly and a short name by key.
+- `stage` is a lowercase code (`plan`, `dev`, `review`, `qa`) and requires a task, given now or recorded before.
+- A session name keeps its first task; only its stage can change. The link is appended to `.crew/sessions/task-links.jsonl`.
+- `crew run`, `crew context` and `crew say` also read `CREW_TASK` and `CREW_STAGE`; the options win. Launched agents receive both, also when continued, and never inherit those of the parent.
+- The link groups sessions under the task, ordered by stage. In the list of conversations each run shows the stage its session had when the run started, so a later change does not relabel it. A session of a registered flow stays with its flow. A link never releases a reservation: a task owned by a flow refuses standalone sessions that declare it. A flow also does not start while a session linked to its task is working, or when the session named like its task already belongs to another one; a stage is not launched if that happens later. The same holds for a completion job: it is not launched on a session linked to another task, and the finished flow stays completed. A stage of a flow whose session is linked to the same task receives the link with the stage of its step, and records it.
+- Etendo projects offer neither field: the ticket already is the task, and `ETP-n` sessions are never linked.
+
 ## From the project page
 
 **Iniciar** sends `session`, `agent`, `model` and `prompt` to the same launch path as `crew_start_project_session`. It is offered where the operator chat is (`--claude` in an Etendo or global UI). The name is always typed, never taken from the selection. Requests must be local, same-origin `POST`s of this project.

@@ -59,19 +59,13 @@ function validateReleasePack(pack, folder = source) {
   for (const path of packed) {
     assert.doesNotMatch(path, /(^|\/)\.crew\/|\.log$|\.sqlite(?:-(?:shm|wal|journal))?$/, path)
     assert.doesNotMatch(path, /(^|\/)tests\/|\.test\.[^/]+$/, path)
+    assert.doesNotMatch(path, /^docs\/superpowers\//, path)
   }
+  for (const name of readdirSync(join(folder, 'docs')).filter(name => name.endsWith('.md'))) assert.ok(packed.has('docs/' + name), `npm package is missing docs/${name}`)
   // Unreleased entries live outside CHANGELOG.md until the release, so the package carries them too.
   for (const name of readdirSync(join(folder, 'changes'))) assert.ok(packed.has('changes/' + name), `npm package is missing changes/${name}`)
   for (const artifact of [
     'templates/board-pm.md',
-    'docs/autopilot.md',
-    'docs/board-operations.md',
-    'docs/board-source.md',
-    'docs/delivery.md',
-    'docs/launch-adapters.md',
-    'docs/scheduled-tasks.md',
-    'docs/human-actions.md',
-    'docs/hosted.md',
     'crew-ui/request-boundary.mjs',
     ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
     .map(part => `crew-ui/human-action${part || 's'}.mjs`),
@@ -94,10 +88,6 @@ function validateReleasePack(pack, folder = source) {
     'crew-ui/operator-runtime.mjs',
     'crew-ui/flow-recovery.mjs',
     'crew-ui/etendo-flow-proof.mjs',
-    'docs/dagu.md',
-    'docs/flows.md',
-    'docs/operator-chat.md',
-    'docs/roles.md',
     'tools/roles-import.mjs',
     'crew-ui/factory-stage.mjs',
     'factory/bin/crew.js',

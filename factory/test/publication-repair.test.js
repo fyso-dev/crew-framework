@@ -153,6 +153,29 @@ test('repair repeats its checks without another worker after an environment fail
   assert.equal(f.read('pushes'), 'push\npush\n')
 })
 
+test('repair repeats a review that the provider did not answer, on the same candidate', t => {
+  const f = fixture(t)
+  const contract = f.json('repair-task.json', {
+    ...task, delivery, checks: [[process.execPath, '-e',
+      "if (!['implemented', 'repaired'].includes(require('fs').readFileSync('app.txt', 'utf8'))) process.exit(1)"]],
+  })
+  assert.equal(f.crew('run', contract).status, 0)
+  f.json('inspection.json', { conclusion: 'FAILURE' })
+  f.mark('follow-head')
+  f.mark('review-failure')
+  assert.equal(f.crew('repair', task.id).status, 1)
+  assert.equal(f.state().outcome.reason, 'provider-error')
+  assert.match(f.state().outcome.message, /401 Unauthorized.*crew repair flow/)
+  const trace = f.read('trace')
+
+  f.unmark('review-failure')
+  const retried = f.crew('repair', task.id)
+  assert.equal(retried.status, 0, retried.stdout + retried.stderr)
+  assert.equal(f.state().workerAttempts, 2)
+  assert.equal(f.read('trace'), trace + 'agent\n')
+  assert.equal(f.read('pushes'), 'push\npush\n')
+})
+
 test('repair retries the reviewed commit after a confirmed pre-push rejection', t => {
   const f = fixture(t)
   const contract = f.json('repair-task.json', {

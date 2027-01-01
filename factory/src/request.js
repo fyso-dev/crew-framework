@@ -11,6 +11,7 @@ import { IssueScopeError, resolveFiles } from './issue-scope.js'
 import { resolveWorkflow } from './workflow.js'
 import { describeFlow } from './flow.js'
 import { stopOrphan } from './process-group.js'
+import { ProviderError } from './provider-error.js'
 import { publicationStatus } from './publication.js'
 import { pullRequestContract, readPullRequest } from './pull-request.js'
 import { runState, validateId, withRunBase } from './run-state.js'
@@ -172,6 +173,12 @@ export async function startPullRequest({ directory, root, policy, id, number, ag
   }, { wait: false, execution: true })
 }
 
+// What a resume needs from a request that the provider paused before its run existed.
+export function pausedScope(directory, id) {
+  const { phase, goal, policy } = runState(requestDirectory(directory), id).read() ?? {}
+  return phase === 'paused' && !runState(directory, id).read() ? { id, goal, policy } : null
+}
+
 export async function startRequest({ directory, root, policy, id, goal, agent, onAccepted = () => {} }) {
   validateId(id)
   if (policy.pullRequest) throw new Error('Pedido: esta política valida PR existentes; usá --pull-request <número>')
@@ -222,6 +229,13 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       }
       Object.assign(state, { phase: 'starting', title, files, criteria })
     } catch (error) {
+      // No run exists yet, so the request keeps what a resume needs to propose the scope again.
+      if (error instanceof ProviderError) {
+        const reason = error.message + (error.attempts > 1 ? ' (' + error.attempts + ' intentos)' : '') +
+          '. Usa crew resume ' + id + ' para repetir la propuesta de alcance.'
+        Object.assign(state, { phase: 'paused', reason, policy })
+        throw new Error('Pedido: ' + reason)
+      }
       state.phase = 'failed'
       state.reason = error instanceof IssueScopeError
         ? 'La propuesta pide archivos fuera de la política del proyecto.' : error.message
@@ -253,7 +267,8 @@ function validation(run) {
   // Without fixes the head itself passed. Unpublished fixes are not a commit yet.
   if (!run.outcome.candidate.tree) return { validated: run.task.pullRequest.source.head, pushed: false }
   const pushed = run.publication?.stage === 'published'
-  return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed }
+  const { prePush } = run.task.pullRequest
+  return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed, ...(pushed && prePush && { prePush }) }
 }
 
 export async function readRequests(directory, id) {

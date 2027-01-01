@@ -19,6 +19,8 @@ export async function etendoFactoryTarget(workspace, ticket, repository) {
   if (real !== cwd) throw Error('The selected Factory repository is missing or resolves away from its ticket checkout')
   const top = await git(cwd,['rev-parse','--show-toplevel']).then(path => realpath(path.trim())).catch(() => null)
   if (top !== cwd) throw Error('The selected Factory directory is not an independent Git checkout')
+  if ((await git(cwd,['config','--type=bool','--default=false','--get','core.sparseCheckout'])).trim() === 'true')
+    throw Error('The selected Factory repository is a sparse checkout, so some of its files are missing. Use a complete checkout')
   return {root:worktree,worktree,cwd}
 }
 

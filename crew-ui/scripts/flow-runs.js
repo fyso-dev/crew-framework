@@ -126,7 +126,7 @@ function flowAudit(item) {
   const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','factory-approve':'Plan de Crew Factory aprobado','factory-reject':'Plan de Crew Factory rechazado','factory-pause':'Crew Factory en pausa','factory-resume':'Crew Factory reanudado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado','stop-requested':'Se pidió detener',stopped:'Detenido',relaunched:'Relanzado con indicaciones',rejected:'Rechazado',blocked:'Bloqueado',
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI','waiting-human':'Espera tu respuesta','human-answer':'Respuesta enviada',
     'plan-approved':'Plan aprobado','plan-published':'Plan publicado en el issue','plan-restored':'Plan restaurado',discarded:'Diseño descartado',
-    'exit-recovered':'Salida original revalidada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
+    'exit-recovered':'Salida original revalidada','dagu-reconciled':'Ejecución de Dagu reemplazada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
     'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');

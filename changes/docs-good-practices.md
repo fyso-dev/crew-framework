@@ -1,1 +1,0 @@
-- Add [good practices for agent-driven development](docs/good-practices.md): which tests each stage runs, how to tell whose a red check is, what to check before an agent starts, how to finish pull requests without conflicts, and instructions to copy into a flow.

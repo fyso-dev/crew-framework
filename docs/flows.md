@@ -145,6 +145,20 @@ Each map entry has the same `task` policy shown above. Supported keys are
 An ambiguous repository or template must be selected explicitly. The
 project workflow policy still decides which template and evidence it accepts.
 Factory cannot replace a strict stage that requires artifacts it cannot supply.
+A ticket started this way also tells the workspace script which repository it
+is for: `bin/worktree ETP-n` receives its key in `CREW_REPOSITORY`, so a script
+may prepare only what that repository needs. The variable is absent when no
+repository was chosen. A selected repository that is a sparse checkout is
+refused.
+
+A ticket folder is not used while its creation holds the lock
+(`in_progress`), or when a creation was cut short and no end was recorded
+(`incomplete`). A creation that reported a failure does not block a folder that
+is already a checkout. Crew records each creation in
+`.crew/operator-chat/worktree-ETP-n.json` with `"status": "running"`. Whoever
+completes the folder later sets `status` to `created` there: a `bin/worktree`
+that does it itself needs no further step, otherwise edit the file once the
+folder is complete.
 Set `factoryOnly: true` in the Etendo Factory configuration to display only
 native Factory transcripts in the Etendo feed. Archive older project state
 outside `.crew` before moving an existing project to a fresh history.
@@ -204,7 +218,7 @@ A Factory stage can check an open pull request instead of writing a new change, 
 
 `crew start ETP-1234 --repo schema-forge --flow validate --pull-request 12` pins the number to the run. The flow, chosen with `--flow` or `defaultFlow`, must have exactly one stage, with `"engine":"factory"`: any other stage would run on the ticket directory, without the pull request, and could publish from it. The ticket requirements are optional here: the title and description of the pull request reach the roles as reference. A run of the ticket that already exists and validates something else is refused. [`crew pr-feed`](pr-feed.md) starts these validations from a GitHub project, and is the only caller that replaces a completed run.
 
-With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
+With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. With `"commitHooks": true` (needs `push: true`) the correction is made with `git commit`, so the repository's hooks run; for repositories that require in CI proof that they did. The publish push runs the repository's pre-push hook within a 30 second limit; `"prePush": "ci"` (needs `push: true`) declares that the pull request's CI does that validation, skips that hook and says so in the result. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
 
 The stage does not read, change or require a clean ticket directory: Factory works from the head of the pull request in its own worktree. Until a worker starts, that worktree must stay exactly at that head; if a check or a hand edit changed it, the run pauses with the files and the folder to clean before **Reanudar**. A pull request that passes ends without a plan, a worker or a commit. Otherwise the run shows **Por aprobar** with the plan of the fixes, and the page offers **Aprobar plan**, **Rechazar** and **Pausar** as usual. A `ticketOverrides` entry with `"planApproval": "automatic"` also applies here: with `push: true`, approved fixes are then published without a person.
 
