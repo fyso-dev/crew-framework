@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { example, flowFixture, stage } from '../test-support/flow.js'
 import * as publication from '../test-support/publication.js'
+import { ProviderError } from '../src/provider-error.js'
 
 const flow = () => ({
   name: 'simple',
@@ -245,6 +246,9 @@ test('a refused provider request is not repeated and pauses with a redacted reas
   assert.match(outcome.message, /401 Unauthorized.*token=\[oculto\]/)
   assert.doesNotMatch(JSON.stringify(f.events()), /abcdef123456/)
   assert.deepEqual(f.route(), ['plan', 'work', 'review'])
+  // Codex words a content filter stop as a lost stream.
+  const filtered = 'stream disconnected before completion: Incomplete response returned, reason: content_filter'
+  assert.equal(new ProviderError('Codex', filtered).transient, false)
 })
 
 for (const { name, flow, review, changed } of [

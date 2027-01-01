@@ -55,6 +55,7 @@ test('failures last until the next attempt', () => {
   assert.equal(states(attempt, scope, { type: 'paused', reason: 'scope' }), 'dfpppp')
   assert.equal(states(attempt, scope, { type: 'paused', reason: 'operator' }), 'dppppp')
   assert.equal(states(attempt, scope, { type: 'interrupted' }), 'dppppp')
+  assert.equal(states(attempt, { type: 'reviewing' }, { type: 'paused', reason: 'provider-error' }), 'dddppp')
 })
 
 test('frame shows counts, cells, status and recorded progress', () => {

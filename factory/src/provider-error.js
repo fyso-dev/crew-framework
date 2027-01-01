@@ -11,7 +11,8 @@ const maxDetail = 500
 // the connection and availability messages of Codex 0.180. Any other one, such as authentication, quota or an
 // invalid request, is not repeated.
 const transient = /timed out|stream disconnected|connection failed|error sending request|reading the server response|(?:unexpected status|last status:) 5\d\d|at capacity|high demand|capacity unavailable/i
-const refused = /(?:unexpected status|last status:) 4\d\d/i
+// A content filter stop reads like a lost connection, but repeating it would send the same content again.
+const refused = /(?:unexpected status|last status:) 4\d\d|reason: content_filter/i
 
 export class ProviderError extends Error {
   constructor(failure, detail) {

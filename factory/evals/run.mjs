@@ -274,7 +274,7 @@ const providerFailure = /No se pudo (ejecutar|enviar|verificar|crear)|terminó c
 function infrastructure(state, history) {
   const { type, reason, message = '' } = state.outcome ?? {}
   if (!['review', 'failed', 'paused'].includes(state.phase)) return 'Crew quedó en la fase ' + state.phase
-  if (type === 'paused' && reason === 'operator') return message
+  if (type === 'paused' && (reason === 'operator' || reason === 'provider-error')) return message
   if (type !== 'failed') return null
   if (message.startsWith('Check failed:')) {
     return /^Check failed: .* \((ENOENT|EACCES)\)/.test(message) ? message.split('\n')[0] : null
