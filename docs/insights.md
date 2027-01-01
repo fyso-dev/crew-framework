@@ -70,6 +70,8 @@ All rates are rounded to 4 decimals, minutes to 2, cost to 6; percentiles are ne
 | Owner wait share | total wait / (total wait + run time + queue time) of the stage's attempts |
 | Reattempts / operator retries | attempts minus tickets; count of `retry` events |
 | Tokens per stage and per delivered ticket | sums of `tokens`; a delivered ticket has a flow with status `completed` |
+| Local attempts (`stages.<s>.localAttempts`) | attempts of the stage with provider `local`, which ran [without a model](flows.md#running-a-stage-without-a-model) |
+| Tokens per ticket (`stages.<s>.tokensPerTicket`: `n`, `mean`, `median`) | `tokens.total` of the stage's attempts summed per ticket; the median is nearest-rank, as the percentiles. A ticket with only local attempts counts as 0. A ticket with model attempts of which none has usage is left out of `n`, never counted as 0; one with usage for only some of them counts what is known |
 | Cost per delivered ticket | sum of each session's reported total, over tickets with a report |
 | Cache-write share | `cacheWrite / (input + cacheRead + cacheWrite)` |
 | Peak input | per attempt, the largest single request input (Claude: input + cache read + cache write; Codex: `last_token_usage.input_tokens`); p50, p90, max and count over the cap, per stage, also in `insights.md`. This cap belongs to the rules file; a project's [token limits](flows.md#token-limits) are separate |

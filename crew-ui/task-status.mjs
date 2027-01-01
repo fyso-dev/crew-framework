@@ -28,7 +28,6 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
   ].includes('design')
 }
 
-// `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
 // The command of each status whose stage has engine "local": an argument array, run without a shell.
 function parseLocalStages(value = {}, codes) {
   if (!record(value) || Object.entries(value).some(([code,command]) => !codes.includes(code) ||
@@ -39,6 +38,7 @@ function parseLocalStages(value = {}, codes) {
   return value
 }
 
+// `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
 export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
   if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','routing','retry','requireEvidence','flowPolicy','taskCommands','limits','localStages'].includes(key)) ||

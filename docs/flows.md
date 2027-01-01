@@ -184,6 +184,13 @@ There is no fallback to a model. For a case the command cannot decide, block so 
 
 The command runs with your user account. An earlier stage can change a script of the checkout that the command runs, as with [`agentCommands`](#commands-a-stage-may-run): keep it outside what agents edit if that matters. **Costos** shows these attempts as model `local` with zero tokens and cost.
 
+To check that moving a stage off a model paid off:
+
+1. Before the change, run `crew insights --until <date>` and keep the stage's numbers.
+2. Set `"engine":"local"` on the step and its command in `localStages`.
+3. After some tickets, run `crew insights --since <date>` and compare the stage's [tokens per ticket](insights.md#metrics), outcomes and first-pass yield. Compare similar tickets, and read `n` first: with few tickets the difference says little.
+4. Keep a model stage only for what the command cannot decide.
+
 ## Running a stage with Crew Factory
 
 A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:

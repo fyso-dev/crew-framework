@@ -458,6 +458,36 @@ test('a local stage attempt counts as zero usage and does not lower coverage', (
   assert.equal(local.recommendations.some(item => item.detector === 'telemetry-gap'), false)
 })
 
+test('each stage reports its local attempts and its tokens per ticket, never counting unknown usage as zero', t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'crew-per-ticket-'))
+  t.after(() => rmSync(root, {recursive: true, force: true}))
+  const crew = join(root, '.crew'), claude = join(root, '.claude', 'projects', '-p')
+  mkdirSync(join(crew, 'flows'), {recursive: true})
+  mkdirSync(claude, {recursive: true})
+  const session = n => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
+  // Step 1 runs a model, step 2 is local, both in the stage `sync`.
+  const steps = [{status: 'sync'}, {status: 'sync', engine: 'local'}]
+  const tickets = {'ETP-1': [1], 'ETP-2': [2], 'ETP-3': [1], 'ETP-4': [2, 1]}
+  let n = 0
+  for (const [ticket, attempts] of Object.entries(tickets)) {
+    const timeline = attempts.flatMap((step, i) => {
+      const id = session(++n)
+      return ['queued', 'running', 'succeeded'].map((event, j) =>
+        ({at: `2026-12-24T1${i}:0${j}:00.000Z`, event, attemptId: id, sessionId: id, status: 'sync', step}))
+    })
+    writeFileSync(join(crew, 'flows', `${ticket}.json`), JSON.stringify({session: ticket, steps, timeline}))
+  }
+  // Only the model attempt of ETP-1 left a transcript.
+  writeFileSync(join(claude, `${session(1)}.jsonl`), JSON.stringify({type: 'assistant', timestamp: '2026-12-24T10:01:30.000Z',
+    message: {id: 'm1', model: 'claude-sonnet-5-6', usage: {input_tokens: 1, cache_read_input_tokens: 100, cache_creation_input_tokens: 10, output_tokens: 1}}}) + '\n')
+  const insights = computeInsights(crew, {home: root})
+  const stage = insights.stages.sync
+  assert.deepEqual([stage.attempts, stage.tickets, stage.localAttempts], [5, 4, 2])
+  // ETP-1 measured 112 and ETP-2 ran no model; ETP-3 and ETP-4 have unknown usage.
+  assert.deepEqual(stage.tokensPerTicket, {n: 2, mean: 56, median: 0})
+  assert.match(renderMarkdown(insights), /\| Local \| Tokens per ticket \|\n[-|]+\n\| sync \| 5 \|.*\| 2\/5 \| 0 \(2\/4\) \|\n/)
+})
+
 test('parses the command line strictly', () => {
   assert.deepEqual(parseInsightsArgs(['--since', '2026-01-01', '--ticket', 'ETP-5', '--json']),
     {json: true, write: true, since: '2026-01-01', until: null, ticket: 'ETP-5', out: null, home: null})

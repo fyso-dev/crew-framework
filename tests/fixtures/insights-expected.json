@@ -804,6 +804,7 @@
         "passed": 2,
         "tickets": 2
       },
+      "localAttempts": 0,
       "operatorRetries": 0,
       "outcomes": {
         "succeeded": 2
@@ -836,6 +837,11 @@
         "output": 150,
         "reasoning": 0,
         "total": 3665
+      },
+      "tokensPerTicket": {
+        "mean": 3665,
+        "median": 3665,
+        "n": 1
       }
     },
     "dev": {
@@ -850,6 +856,7 @@
         "passed": 1,
         "tickets": 3
       },
+      "localAttempts": 0,
       "operatorRetries": 0,
       "outcomes": {
         "blocked": 2,
@@ -883,6 +890,11 @@
         "output": 1400,
         "reasoning": 0,
         "total": 21040
+      },
+      "tokensPerTicket": {
+        "mean": 21040,
+        "median": 21040,
+        "n": 1
       }
     },
     "push": {
@@ -897,6 +909,7 @@
         "passed": 0,
         "tickets": 3
       },
+      "localAttempts": 0,
       "operatorRetries": 0,
       "outcomes": {
         "blocked": 2,
@@ -931,6 +944,11 @@
         "output": 0,
         "reasoning": 0,
         "total": 0
+      },
+      "tokensPerTicket": {
+        "mean": null,
+        "median": null,
+        "n": 0
       }
     },
     "review": {
@@ -945,6 +963,7 @@
         "passed": 1,
         "tickets": 2
       },
+      "localAttempts": 0,
       "operatorRetries": 0,
       "outcomes": {
         "rejected": 1,
@@ -978,6 +997,11 @@
         "output": 700,
         "reasoning": 150,
         "total": 30700
+      },
+      "tokensPerTicket": {
+        "mean": 30700,
+        "median": 30700,
+        "n": 1
       }
     }
   },
