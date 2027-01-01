@@ -87,6 +87,27 @@ function accepts(schema, matches, depth = 0) {
     ? alternatives.some(item => accepts(item, matches, depth + 1)) : matches(schema)
 }
 
+// Both options must declare a usable 128-token limit, even though the
+// alternate is never invoked. Unknown constraints leave the cap unconfirmed.
+function permitsLimit(field, depth = 0) {
+  if (!isObject(field) || depth > 3) return false
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf } = field
+  const bounds = [minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf]
+  if (bounds.some(x => x !== undefined && !Number.isFinite(x)) ||
+      minimum > smokeLimit || maximum < smokeLimit ||
+      exclusiveMinimum >= smokeLimit || exclusiveMaximum <= smokeLimit ||
+      (multipleOf !== undefined && (multipleOf <= 0 || smokeLimit % multipleOf !== 0)) ||
+      (field.const !== undefined && field.const !== smokeLimit) ||
+      (field.enum !== undefined && (!Array.isArray(field.enum) || !field.enum.includes(smokeLimit))) ||
+      ['$ref', 'not', 'allOf', 'if', 'then', 'else'].some(k => k in field)) return false
+  if (field.type !== undefined && field.type !== 'integer') return false
+  const variants = field.anyOf ?? field.oneOf
+  if (variants === undefined) return field.type === 'integer'
+  if (!Array.isArray(variants) || ('anyOf' in field && 'oneOf' in field)) return false
+  const count = variants.filter(x => permitsLimit(x, depth + 1)).length
+  return 'oneOf' in field ? count === 1 : count > 0
+}
+
 // Check the declared interface on a single messages variant. A schema cannot
 // prove the account has inference access or that generated JSON is valid.
 function contract(schema, model) {
@@ -96,11 +117,7 @@ function contract(schema, model) {
     if (p?.messages?.type !== 'array') return false
     // The probe only sends max_tokens. A declaration for an alternative
     // field cannot bound this particular request.
-    const cap = model === models[0]
-      ? accepts(p.max_tokens, x => x.type === 'integer' &&
-        (x.minimum ?? 0) <= smokeLimit && (x.maximum ?? Infinity) >= smokeLimit &&
-        (x.enum === undefined || Array.isArray(x.enum) && x.enum.includes(smokeLimit)))
-      : [p.max_tokens, p.max_completion_tokens].some(field => accepts(field, x => x.type === 'integer'))
+    const cap = permitsLimit(p.max_tokens) || (model !== models[0] && permitsLimit(p.max_completion_tokens))
     if (!cap) return false
     return accepts(p.response_format, form => {
       const type = form?.properties?.type

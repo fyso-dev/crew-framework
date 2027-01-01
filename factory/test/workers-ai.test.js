@@ -163,6 +163,26 @@ test('the primary must explicitly accept the field and cap used by the fixed smo
   }
 })
 
+test('the alternate contract must also allow the declared 128-token ceiling in one field', async () => {
+  const props = schema.input.oneOf[0].properties
+  const response = fields => ok({ ...schema, input: { properties: { ...props, ...fields } } })
+  for (const restriction of [
+    { maximum: 1 }, { minimum: 129 }, { enum: [4, 256] }, { const: 256 },
+    { exclusiveMaximum: 128 }, { exclusiveMinimum: 128 }, { multipleOf: 3 }, { maximum: '128' },
+  ]) {
+    const field = { type: 'integer', ...restriction }
+    const { calls, receipt } = await exercise([catalog(models[0]), ok(schema), catalog(models[1]),
+      response({ max_tokens: field, max_completion_tokens: { anyOf: [field, { type: 'null' }] } })])
+    assert.equal(receipt.models[1].contract, 'unconfirmed')
+    assert.equal(receipt.outcome, 'catalog-partial')
+    assert.ok(calls.every(x => x.options.method === 'GET'))
+  }
+  const { receipt } = await exercise([catalog(models[0]), ok(schema), catalog(models[1]),
+    response({ max_tokens: { type: 'integer', maximum: 1 },
+      max_completion_tokens: { type: 'integer', minimum: 128, maximum: 128, enum: [128] } })])
+  assert.equal(receipt.models[1].contract, 'declared')
+})
+
 test('a fresh Free and history attestation permits one fixed smoke with a prior claim, never model ranking', async () => {
   const { calls, claims, receipt } = await exercise([...replies(), completion()], smoke)
   assert.equal(calls.length, 5)

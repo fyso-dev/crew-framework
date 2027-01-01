@@ -29,7 +29,9 @@ Key, permisos de administración ni datos de la cuenta como inputs. Un
 rechazo de acceso detiene el diagnóstico sin cambiar permisos.
 
 El modo predeterminado hace hasta cuatro GET. Comprueba nombre exacto,
-mensajes, límite de salida y declaración de formato JSON. Un esquema es
+mensajes, límite de salida de 128 tokens y declaración de formato JSON.
+Para GPT-OSS se comprueba `max_tokens`, el campo de la prueba mínima.
+Para la alternativa también se admite `max_completion_tokens`. Un esquema es
 evidencia estática. El catálogo confirma acceso de lectura a esa cuenta
 cuando responde con éxito. Quedan sin confirmar el permiso para ejecutar,
 el plan, el saldo y la compatibilidad de una inferencia real.

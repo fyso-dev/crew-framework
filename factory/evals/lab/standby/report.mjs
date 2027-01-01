@@ -26,7 +26,7 @@ const probe = {
 }
 const operation = { catalog: 'Catálogo', schema: 'Esquema', smoke: 'Prueba mínima' }
 const status = x => x === null ? 'Sin dato' : x ? 'Presente' : 'Sin coincidencia'
-const contract = x => x === 'declared' ? 'Mensajes, límite de salida y formato JSON declarados' : 'Contrato sin confirmar'
+const contract = x => x === 'declared' ? 'Mensajes, límite de salida de 128 tokens y formato JSON declarados' : 'Contrato sin confirmar'
 
 // Only the typed diagnostic produced in this process reaches the renderer.
 // No server messages, headers, identifiers, response contents or raw logs.
