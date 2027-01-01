@@ -14,7 +14,8 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {acquireLock} from './task-locks.mjs'
-import {advanceCiWaits, advanceFlows, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
+import {linkTask} from '../tools/task-links.mjs'
+import {advanceCiWaits, advanceFlows, checkStart, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {callerDirectory, writeJson, writeLaunchRecord} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
@@ -125,6 +126,37 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   assert.deepEqual(p.dispatched.slice(2).map(j => j.target.agent).sort(),roles)
   assert.ok(p.dispatched.slice(2).every(j => j.completion && !j.flow))
   assert.equal((await taskView(p.state,[task])).taskStatuses[task],'review')
+})
+
+test('a flow does not start while a session linked to its task is working', async t => {
+  const p = await project(t)
+  const options = {...p.options,task:'app-7'}
+  linkTask(p.state,'coder',{task:'a/app#7',stage:'dev'})
+  linkTask(p.state,'other',{task:'a/app#8'})
+  const unrelated = [await acquireLock(p.state,'other',process.pid,'session-other'),
+    await acquireLock(p.state,'loose',process.pid,'session-loose')]
+  const linked = await acquireLock(p.state,'coder',process.pid,'session-coder')
+  const busy = {code:'busy',message:'Task session busy: coder'}
+  await assert.rejects(checkStart(options),busy)
+  await assert.rejects(startFlow(options),busy)
+  assert.deepEqual(await flowViews(p.state),[])
+  assert.equal(p.dagu.starts.length,0)
+  // The sessions of another task and the unlinked ones stay alive and do not block.
+  await linked.release()
+  await checkStart(options)
+  assert.equal((await startFlow(options)).status,'queued')
+  for (const lock of unrelated) await lock.release()
+})
+
+test('a flow does not reuse a session name that belongs to another task', async t => {
+  const p = await project(t)
+  const options = {...p.options,task:'app-7'}
+  linkTask(p.state,'app-7',{task:'a/other#9'})
+  const refused = /Session app-7 already belongs to task a\/other#9/
+  await assert.rejects(checkStart(options),refused)
+  await assert.rejects(startFlow(options),refused)
+  assert.deepEqual(await flowViews(p.state),[])
+  assert.equal(p.dagu.starts.length,0)
 })
 
 // Exercise the real CLI reservation and scheduler. Dagu and the provider are

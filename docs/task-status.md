@@ -1,6 +1,6 @@
 # Task status
 
-Each project can define its own workflow in `.crew/workflow.json`. With no file Crew uses its built-in labels and allows all transitions. The UI and the operator share one stored status for numbered sessions such as `app-42-dev`, `app-42-review`, `app-42-qa` and `app-42-doc`. Other session names keep their own status.
+Each project can define its own workflow in `.crew/workflow.json`. With no file Crew uses its built-in labels and allows all transitions. The UI and the operator share one stored status for numbered sessions such as `app-42-dev`, `app-42-review`, `app-42-qa` and `app-42-doc`. Outside Etendo, sessions that declare the same [task](launch-adapters.md#task-and-stage) share its status under any name. Other session names keep their own status.
 
 ```json
 {

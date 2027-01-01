@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
+import { readTaskLinks } from '../tools/task-links.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
@@ -135,8 +136,30 @@ export async function groupedTaskView(state, names) {
       view.taskStatuses[task] = view.taskStatuses[session]
     }
   }
-  return {...view,sessionGroups:Object.fromEntries(groups)}
+  // Explicit links: the full reference of a task, the stage of each session and the sessions ordered by stage.
+  const {sessions:links, history} = readTaskLinks(state)
+  const taskRefs = {}, taskStages = {}, taskStageHistory = {}
+  const order = Object.keys(view.taskStatusLabels)
+  const rank = session => {
+    const stage = taskStages[session]
+    const index = order.indexOf(stageAliases.get(stage) ?? stage)
+    return index < 0 ? order.length : index
+  }
+  for (const [task,members] of groups) {
+    for (const session of members) {
+      const link = links.get(session)
+      if (link?.key !== task) continue
+      taskRefs[task] = link.task
+      if (link.stage) taskStages[session] = link.stage
+      if (history.has(session)) taskStageHistory[session] = history.get(session)
+    }
+    // Without a declared stage the observed order stays as it is.
+    if (members.some(session => Object.hasOwn(taskStages,session))) members.sort((one,two) => rank(one) - rank(two))
+  }
+  return {...view,sessionGroups:Object.fromEntries(groups),taskRefs,taskStages,taskStageHistory}
 }
+
+const stageAliases = new Map([['plan','planned'],['doc','docs']])
 
 export async function projectSessionNames(state) {
   const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(() => [])

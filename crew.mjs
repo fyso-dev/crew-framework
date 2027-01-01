@@ -3,8 +3,9 @@ import { initialize, loadProjectConfig, status, update } from './tools/project.m
 import { appendSessionLog, codexThreadId, recordCodexThread, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
 import { startHeartbeat } from './tools/run-liveness.mjs'
 import { assertCwdWithin, realRunCwd, recordRunCwd } from './tools/run-cwd.mjs'
+import { linkTask } from './tools/task-links.mjs'
 import { supervisorContext } from './tools/supervisor-inbox.mjs'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
@@ -72,6 +73,7 @@ while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0]
     (command !== 'audit' && ['--state-root','--cwd'].includes(args[0])) ||
     (command === 'ui' && args[0] === '--transcript-root') ||
     (command === 'dagu' && args[0] === '--port') ||
+    (['run','context'].includes(command) && ['--task','--stage'].includes(args[0])) ||
     (command === 'evolve' && ['--contribute', '--supervise', '--queue'].includes(args[0]))) {
   if (command === 'ui' && args[0] === '--global') {
     if (globalUi) throw Error('Duplicate option: --global')
@@ -287,7 +289,8 @@ async function execute(config, started, output) {
   }
   let invocation
   if (isRun && args.length) invocation = args
-  else if (command === 'report' && !args.length) invocation = [process.execPath, report, '--state-root', stateRoot]
+  else if (command === 'report' && (!args.length || (args.length === 2 && args[0] === '--task')))
+    invocation = [process.execPath, report, '--state-root', stateRoot, ...args]
   else if (command === 'recall') invocation = [process.execPath, report, '--state-root', stateRoot, '--recall', ...args]
   else if (command === 'verify-push' && !args.length) {
     const branchResult = gitRead(['symbolic-ref', '--quiet', '--short', 'HEAD'])
@@ -331,13 +334,18 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report [--task <id>], recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
   const processOptions = {
     cwd: effectiveCwd ?? codeCwd, stdio: ['inherit', output ?? 'inherit', output ?? 'inherit'],
     env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot, CREW_CLI: cli },
+  }
+  if (taskLink) {
+    processOptions.env.CREW_TASK = taskLink.task
+    if (taskLink.stage) processOptions.env.CREW_STAGE = taskLink.stage
+    else delete processOptions.env.CREW_STAGE
   }
   // The launch guard applies to this run only; nested runs (for example CI watchers from the workspace root) keep their own directory.
   delete processOptions.env.CREW_REQUIRE_CWD_WITHIN
@@ -363,6 +371,19 @@ async function execute(config, started, output) {
   return exitCode
 }
 
+/** The task and stage this session declares, or the recorded ones. Etendo ticket sessions are never linked. */
+function sessionTaskLink() {
+  const task = options.get('--task'), stage = options.get('--stage')
+  // Only an Etendo workspace, which keeps its own toolchain, reserves these names: there the ticket is the task.
+  if (/^ETP-[0-9]+$/.test(session) && existsSync(join(stateRoot, '.crew', 'toolchain'))) {
+    if (task === undefined && stage === undefined) return null
+    throw Error('An Etendo ticket session cannot declare a task or a stage')
+  }
+  return linkTask(join(stateRoot, '.crew'), session,
+    {task:task ?? (process.env.CREW_TASK || undefined), stage:stage ?? (process.env.CREW_STAGE || undefined)})
+}
+
+let taskLink = null
 let config
 if (command === 'init') {
   initialize(version, args[0] ?? '', stateRoot)
@@ -443,6 +464,8 @@ if (command === 'ui') {
     const required = process.env.CREW_REQUIRE_CWD_WITHIN
     effectiveCwd = required ? assertCwdWithin(codeCwd, required) : (() => { try { return realRunCwd(codeCwd) } catch { return null } })()
   }
+  // Linked before START: a conflicting task runs nothing and records nothing.
+  if (isRun || command === 'say') taskLink = sessionTaskLink()
   const start = performance.now()
   const started = log('START')
   let code = 1

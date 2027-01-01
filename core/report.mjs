@@ -1,9 +1,13 @@
 import { join } from 'node:path'
 import { acceptedEvolution, revokedLessons } from '../tools/project.mjs'
 import { readStateFile, stateDirectory } from '../tools/state-root.mjs'
+import { taskKeyOf } from '../tools/task-links.mjs'
 
 const args = process.argv.slice(2)
 const stateRoot = args[0] === '--state-root' ? args.splice(0, 2)[1] : process.cwd()
+const wanted = args[0] === '--task' ? args.splice(0, 2)[1] : undefined
+const wantedKey = wanted === undefined ? null : taskKeyOf(wanted)
+if (wanted !== undefined && !wantedKey) throw Error('Provide a task as owner/repo#number or a task name')
 const recall = args[0] === '--recall'
 const reviewing = recall && args[1] === '--review'
 const reviewId = args[2]
@@ -24,6 +28,7 @@ const nonempty = value => typeof value === 'string' && value.trim().length > 0
 let resolved = 0
 let checkpoints = 0
 let total = 0
+let listed = 0
 let missing = 0
 let measured = 0
 let review
@@ -56,8 +61,16 @@ for (const [index, record] of records.entries()) {
       if (score) memories.push({ score, position: index, item: { id, status, rule: lesson.text } })
       continue
     }
-    for (const [name, usd] of Object.entries(agents)) {
+    for (const [name, usd] of Object.entries(agents))
       if (!nonempty(name) || !(usd === null || (Number.isFinite(usd) && usd >= 0))) throw Error()
+    // Every record is still validated; only those of the requested task are counted and listed.
+    // A full reference names its owner, so it matches exactly; a short name matches by key.
+    if (wantedKey && !(wanted.includes('#') ? record.taskRef === wanted : taskKeyOf(record.taskRef) === wantedKey)) {
+      ids.add(id)
+      continue
+    }
+    listed++
+    for (const [name, usd] of Object.entries(agents)) {
       const cost = costs.get(name) ?? { usd: 0, pending: 0, measured: 0 }
       if (usd === null) {
         cost.pending++
@@ -109,7 +122,7 @@ if (reviewing) {
   memories.sort((a, b) => b.score - a.score || b.position - a.position)
   console.log(JSON.stringify(memories.slice(0, 3).map(memory => memory.item)))
 } else {
-  console.log('Tasks ' + ids.size + ' · resolved ' + resolved + ' · blocked ' + (ids.size - resolved - checkpoints) + (checkpoints ? ' · checkpoints ' + checkpoints : ''))
+  console.log('Tasks ' + listed + ' · resolved ' + resolved + ' · blocked ' + (listed - resolved - checkpoints) + (checkpoints ? ' · checkpoints ' + checkpoints : ''))
   console.log('Known spend · ' + cost(total, measured, missing))
   for (const [name, data] of costs) console.log(name + ' · ' + cost(data.usd, data.measured, data.pending))
   for (const detail of details) console.log(detail)

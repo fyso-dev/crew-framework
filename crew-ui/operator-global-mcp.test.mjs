@@ -42,6 +42,7 @@ test('task status and page context follow the live operator assignment across de
     import {area,callerDirectory,recordSession,writeJson,writeLaunchRecord,writeUiState,workspaceId} from './operator.mjs'
     import {processIdentity} from './processes.mjs'
     import {proposeHumanAction} from './human-actions.mjs'
+    import {linkTask} from '../tools/task-links.mjs'
     const [workspace,sessionId] = process.argv.slice(1)
     const state = join(workspace,'.crew'), pid = process.pid
     const {started} = await processIdentity(pid)
@@ -118,6 +119,21 @@ test('task status and page context follow the live operator assignment across de
     delete job.task
     await save()
     assert.equal((await call('crew_status')).humanActions.pendingCount,3)
+    // A task thread may ask by declared task, but only for its own.
+    linkTask(state,'coder',{task:'a/app#7',stage:'dev'})
+    linkTask(state,'other',{task:'a/app#8'})
+    await recordSession(state,'coder','dev',randomUUID())
+    await recordSession(state,'other','dev',randomUUID())
+    job.task = 'app-7'
+    await save()
+    handle = handler(false)
+    for (const task of ['a/app#7','app-7'])
+      assert.deepEqual((await call('crew_status',{task})).sessions.map(item=>item.session),['coder'])
+    for (const task of ['a/app#8','app-8','b/app#7','missing'])
+      assert.equal(await call('crew_status',{task}),'refused')
+    await writeUiState(state,workspaceId(workspace),{...browser,ticket:'app-7',tickets:['app-7','app-8']})
+    assert.equal((await call('ui_select_ticket',{ticket:'a/app#7'})).queued.ticket,'app-7')
+    assert.equal(await call('ui_select_ticket',{ticket:'a/app#8'}),'refused')
   `,workspace,randomUUID()],{cwd:dirname(fileURLToPath(import.meta.url))})
 })
 

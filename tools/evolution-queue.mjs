@@ -4,6 +4,7 @@ import { compile, ensurePlan } from './queue-plan.mjs'
 import { append, journal, records } from './queue-journal.mjs'
 import { join } from 'node:path'
 import { appendSessionLog } from './state-root.mjs'
+import { historyFields } from './task-links.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { lessonRestrictions } from './project.mjs'
@@ -109,7 +110,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     }
     const resolved = event.to === 'done'
     const result = {
-      id: event.id, task: name + ' / ' + event.task, status: resolved ? 'resolved' : 'blocked',
+      id: event.id, task: name + ' / ' + event.task, ...historyFields(join(root,'.crew'), event.session), status: resolved ? 'resolved' : 'blocked',
       evidence: 'Attempt ' + event.attempt + (resolved
         ? ' passed checks (' + event.check.passed + '/' + event.check.tests + '), reviewed and approved on ' + event.proof
         : ' blocked: ' + event.reason + (event.diagnosis ? ' (' + event.diagnosis + ')' : '')),

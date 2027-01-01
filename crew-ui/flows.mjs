@@ -15,6 +15,7 @@ import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verify
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
+import { readTaskLinks } from '../tools/task-links.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
@@ -380,10 +381,20 @@ export async function flowTaskKeys(state) {
   return keys
 }
 
+// A session keeps its first task, and the stages of a flow report under the session named like the flow's task.
+function requireOwnSession(state, run) {
+  if (run.adapter === 'etendo') return
+  const link = readTaskLinks(state).sessions.get(run.task)
+  if (link && link.key !== run.task)
+    throw Error('Session ' + run.task + ' already belongs to task ' + link.task + '; a flow cannot use that name')
+}
+
 async function requireIdle(state, run) {
   const sessions = sessionNames(run)
   // Numbered projects may predate flow records entirely.
   if (/-\d+$/.test(run.task)) for (const suffix of ['dev','review','qa','doc']) sessions.add(run.task + '-' + suffix)
+  // A session linked to the task works on it whatever its name is. Etendo tickets take no links.
+  if (run.adapter !== 'etendo') for (const [session, link] of readTaskLinks(state).sessions) if (link.key === run.task) sessions.add(session)
   for (const session of sessions) {
     const lock = await classifyLock(state, run.adapter === 'etendo' && session === run.task ? session : 'session-' + session)
     if (lock && lock.state !== 'stale') throw Object.assign(Error('Task session busy: ' + session), {code:'busy',lock})
@@ -752,6 +763,7 @@ export async function checkStart({workspace, state, flow, task, prompt, model = 
   const policy = await launchPolicy(state, launch.steps, board)
   if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
+  requireOwnSession(state,run)
   await requireIdle(state,run)
   checkPrompts(state, run, launch.spec)
 }
@@ -798,6 +810,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board},
         {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
+      requireOwnSession(state,run)
       await requireIdle(state,run)
       checkPrompts(state, run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}

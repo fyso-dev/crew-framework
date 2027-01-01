@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, writeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { acceptedEvolution, revokedLessons } from './project.mjs'
 import { openStateLog, readStateFile, stateDirectory } from './state-root.mjs'
+import { historyFields } from './task-links.mjs'
 
 // Keep a stable inode. The OS releases the lock when the runner and worker
 // both close fd 3, including after a crash. Never unlink an active lock file.
@@ -116,6 +117,8 @@ export function recordEvolutionOutcome(history, result, { session, agent, model,
   const record = {
     id: acceptance?.attempt ?? randomUUID(),
     task: result.outcome,
+    // history.file is .crew/history/tasks.jsonl; task above stays the description.
+    ...historyFields(dirname(dirname(history.file)), session),
     status: result.status === 'complete' ? 'resolved' : result.status === 'verified' ? 'checkpoint' : 'blocked',
     evidence: result.evidence,
     agents: { [agent]: null },
