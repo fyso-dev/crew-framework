@@ -1,5 +1,7 @@
 # Tools
 
+`project-profile.mjs` exports a portable declaration, validates and previews destination bindings, and creates inert proposals for owner review. See [project profiles](../docs/project-profile.md).
+
 project.mjs initializes and updates the project layout. contribute.mjs prepares a reviewed summary for a pull request. wait-ci.mjs lets the supervisor schedule a local background wait for a PR check. The CLI resolves these modules relative to the installation.
 
 `changelog.mjs` validates the [release notes](../changes/README.md) in `changes/` and moves them into the changelog at release. It runs from a source checkout.

@@ -125,6 +125,19 @@ const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
 const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule', 'memory'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
+if (command === 'profile') {
+  // Profiles are transferable proposals. Preview and staging also work at an
+  // uninitialized destination and never write session or execution evidence.
+  try {
+    const { profileCli } = await import('./tools/project-profile.mjs')
+    profileCli(resolve(invocationCwd,stateOption ?? '.'),readFileSync(new URL('./VERSION',import.meta.url),'utf8').trim(),args)
+  } catch (error) {
+    process.stderr.write(error.message + '\n')
+    process.exitCode = 1
+  }
+  await Promise.all([new Promise(done => process.stdout.write('', done)),new Promise(done => process.stderr.write('', done))])
+  process.exit()
+}
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 let effectiveCwd = null // real run directory, set (and guarded) before START
 const allowLegacy = command === 'status' || command === 'update'
@@ -342,7 +355,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report [--task <id>], recall <keywords>, memory <command>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, authorizations <list|check|add|close>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], profile <export|preview|stage>, contribute <id> <summary-file>, report [--task <id>], recall <keywords>, memory <command>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, authorizations <list|check|add|close>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null

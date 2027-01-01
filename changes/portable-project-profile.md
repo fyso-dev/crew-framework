@@ -1,0 +1,1 @@
+- Export, preview and stage [portable project profiles](docs/project-profile.md) as reviewed declarations without activating local execution authority.
