@@ -77,21 +77,25 @@ def recover(path):
                     links[candidates[0][1]] = session
 
 starts = []
-with (state / 'live.log').open() as log:
-    for line in log:
-        fields = line.rstrip().split('  ',4)
-        if len(fields) != 5:
-            continue
-        stamp,ticket,owner,label,detail = fields
-        if not re.fullmatch('ETP-[0-9]+',ticket) or not detail.startswith('START '):
-            continue
-        run = re.search(r'\.run-([a-f0-9]{32})$',label)
-        if not run and 'model=claude' not in detail:
-            continue
-        key = '|'.join([stamp,ticket,owner.removeprefix('requested_by='),label])
-        starts.append((ticket,key,run))
-        if key not in links:
-            pending[ticket,owner.removeprefix('requested_by='),label[:run.start()] if run else label].append((dt.datetime.fromisoformat(stamp),key))
+# The previous segment first, so records stay in the order they were written.
+for segment in (state / 'history' / 'live.log.1', state / 'live.log'):
+    if segment.name != 'live.log' and (segment.is_symlink() or not segment.is_file()):
+        continue
+    with segment.open() as log:
+        for line in log:
+            fields = line.rstrip().split('  ',4)
+            if len(fields) != 5:
+                continue
+            stamp,ticket,owner,label,detail = fields
+            if not re.fullmatch('ETP-[0-9]+',ticket) or not detail.startswith('START '):
+                continue
+            run = re.search(r'\.run-([a-f0-9]{32})$',label)
+            if not run and 'model=claude' not in detail:
+                continue
+            key = '|'.join([stamp,ticket,owner.removeprefix('requested_by='),label])
+            starts.append((ticket,key,run))
+            if key not in links:
+                pending[ticket,owner.removeprefix('requested_by='),label[:run.start()] if run else label].append((dt.datetime.fromisoformat(stamp),key))
 
 # Retry incomplete receipts without repeatedly scanning unchanged historical sessions.
 days = {time.date() for rows in pending.values() for time,key in rows if now-time < dt.timedelta(days=3)}

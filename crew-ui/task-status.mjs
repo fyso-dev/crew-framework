@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { parseFlowPolicy, parseTaskCommands, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { parseRouting } from './model-routing.mjs'
+import { parseLimits } from './token-limits.mjs'
 
 export const taskStatusLabels = Object.freeze({
   unset:'Sin estado', planned:'Planificada', design:'Diseño', dev:'En desarrollo', review:'En revisión',
@@ -27,9 +29,19 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
 }
 
 // `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
+// The command of each status whose stage has engine "local": an argument array, run without a shell.
+function parseLocalStages(value = {}, codes) {
+  if (!record(value) || Object.entries(value).some(([code,command]) => !codes.includes(code) ||
+      !Array.isArray(command) || !command.length || command.length > 20 ||
+      command.some(part => typeof part !== 'string' || !part || part.length > 200 || /[\u0000-\u001f\u007f]/.test(part))))
+    throw Object.assign(Error('Invalid workflow localStages'),
+      {detail:'localStages asocia un estado con 1 a 20 textos (el programa y sus argumentos), de hasta 200 caracteres.'})
+  return value
+}
+
 export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy','taskCommands'].includes(key)) ||
+  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','routing','retry','requireEvidence','flowPolicy','taskCommands','limits','localStages'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
@@ -47,8 +59,9 @@ export function workflow(config, error = null, extended = false) {
   const {roles = {}, retry, requireEvidence = []} = config
   if (!Array.isArray(requireEvidence) || requireEvidence.some(code => !codes.includes(code)))
     throw Error('Invalid workflow evidence requirements')
-  if (!record(roles) || Object.entries(roles).some(([code, role]) => !codes.includes(code) ||
-    typeof role !== 'string' || !identityPattern.test(role))) throw Error('Invalid workflow roles')
+  if (!record(roles) || Object.keys(roles).some(code => !codes.includes(code))) throw Error('Invalid workflow roles')
+  // taskRoles stays a map of names. Routes travel apart, and only when the project sets them.
+  const routed = parseRouting(roles, config.routing)
   if (retry !== undefined && (!record(retry) || !Array.isArray(retry.from) || !retry.from.length ||
     (retry.globalFlowLimit !== undefined && typeof retry.globalFlowLimit !== 'boolean') ||
     !Number.isSafeInteger(retry.limit) || retry.limit < 1 || !codes.includes(retry.to) ||
@@ -57,7 +70,11 @@ export function workflow(config, error = null, extended = false) {
       !transitions[code].includes(retry.to) || !transitions[code].includes(retry.escalate))))
     throw Error('Invalid workflow retry policy')
   const commands = parseTaskCommands(config.taskCommands)
-  return {...(commands.length ? {taskCommands:commands} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
+  const limits = parseLimits(config.limits)
+  const localStages = parseLocalStages(config.localStages,codes)
+  return {...(commands.length ? {taskCommands:commands} : {}), ...(limits ? {taskLimits:limits} : {}), ...(Object.keys(localStages).length ? {localStages} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:routed.roles,
+    ...(Object.keys(routed.routes).length ? {taskRoutes:routed.routes} : {}),
+    ...(routed.routing ? {taskRouting:routed.routing} : {}), taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
 }
 
 export async function readWorkflow(state) {
@@ -90,6 +107,9 @@ async function load(state) {
   } finally { await file.close() }
 }
 
+/** The status of a task named by its own key, without reading every flow to resolve session aliases. */
+export const taskStatusOf = async (state, task) => (await load(state)).tasks.get(task) ?? 'unset'
+
 export async function taskView(state, sessions) {
   const {tasks, history} = await load(state)
   const {key:taskKey,tasks:owned} = await taskOwners(state)
@@ -118,6 +138,18 @@ function checkedHandoff(data) {
   return data
 }
 
+// Which return of the task this one would be, by the project's `retry` policy.
+const returnAttempt = (entries, retry) => 1 + entries.filter(item => retry.from.includes(item.from) &&
+  (item.requested ?? item.status) === retry.to).length
+
+/** Whether `retry.limit` would escalate a return from `from` to `to` instead of allowing it. */
+export async function returnLimitReached(state, session, from, to) {
+  const {taskRetry:retry} = await readWorkflow(state)
+  if (!retry || !retry.from.includes(from) || retry.to !== to) return false
+  const task = (await taskOwners(state)).key(session)
+  return returnAttempt((await load(state)).history.get(task) ?? [], retry) >= retry.limit
+}
+
 export async function setTaskStatus(state, session, status, handoff, attempt) {
   const note = checkedHandoff(handoff)
   if (typeof session !== 'string' || !identityPattern.test(session) || !valid(status))
@@ -140,9 +172,9 @@ export async function setTaskStatus(state, session, status, handoff, attempt) {
     const entries = history.get(task) ?? []
     const entry = {...note, session, at:new Date().toISOString(), from:current, status}
     if (retry && retry.from.includes(current) && status === retry.to) {
-      entry.attempt = 1 + entries.filter(item => retry.from.includes(item.from) &&
-        (item.requested ?? item.status) === retry.to).length
-      if (entry.attempt >= retry.limit) {
+      entry.attempt = returnAttempt(entries, retry)
+      // A flow's small-fix round (#98) is the one return let through past the limit.
+      if (entry.attempt >= retry.limit && !attempt?.smallFix) {
         entry.requested = status
         entry.status = status = retry.escalate
         entry.blocker = 'Se alcanzó el límite de devoluciones (' + retry.limit + '). ' + (note.blocker ?? '')

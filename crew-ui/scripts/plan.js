@@ -76,7 +76,7 @@ async function printPlan(shown) {
     sheet.append(element('h1', 'Plan · ' + shown.task), copy);
     document.body.append(sheet);
     printedPlan = {sheet, title:document.title};
-    await Promise.all([...sheet.querySelectorAll('img')].map(picture => picture.decode().catch(() => {})));
+    await Promise.all([...sheet.querySelectorAll('img')].map(picture => picture.decode().catch(() => { /* A picture that cannot be decoded still prints as it is. */ })));
     if (planShown !== shown) return unprintPlan();
     document.title = planFileName(shown.task);
     window.addEventListener('afterprint', unprintPlan, {once:true});

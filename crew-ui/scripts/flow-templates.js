@@ -17,6 +17,10 @@ function flowVersionLabel(version) {
 function flowStageName(code) {
   return Object.hasOwn(taskStatusLabels,code) ? taskStatusLabels[code] : code;
 }
+function flowAfterReturns({smallFixes}) {
+  return smallFixes === undefined ? 'Después se detiene.' : 'Después admite una sola ronda final, con hasta ' + smallFixes +
+    (smallFixes === 1 ? ' hallazgo menor' : ' hallazgos menores') + ', y se detiene.';
+}
 function flowCiNotice({check,deadlineMs}) {
   return ciWaitText(check,flowDate(deadlineMs));
 }
@@ -90,7 +94,7 @@ function flowDiagram(steps, name, currentStep, after) {
     if (target >= 0) {
       const max = step.maxReturns ?? 1;
       outcome.append(element('span','Rechazo ↩ paso ' + (target+1) + ' · ' + flowStageName(step.onRejected),'flow-return'),
-        element('span','Hasta ' + max + (max === 1 ? ' retorno automático' : ' retornos automáticos') + '. Después se detiene.'));
+        element('span','Hasta ' + max + (max === 1 ? ' retorno automático' : ' retornos automáticos') + '. ' + flowAfterReturns(step)));
     } else outcome.append(element('span','Rechazo → detener'));
     const end = index === steps.length - 1;
     row.append(stage,outcome,element('div',end ? '✓ Éxito · fin del flujo' : '↓ Éxito','flow-success'));
@@ -184,7 +188,7 @@ function flowStepDetail(step,index,steps) {
   if (target >= 0) {
     const max = step.maxReturns ?? 1;
     badge('Rechazo ↩ paso ' + (target + 1) + ' · ' + flowStageName(step.onRejected) + ' (hasta ' + max + (max === 1 ? ' retorno' : ' retornos') + ')','warn',
-      'Hasta ' + max + (max === 1 ? ' retorno automático' : ' retornos automáticos') + '. Después se detiene.');
+      'Hasta ' + max + (max === 1 ? ' retorno automático' : ' retornos automáticos') + '. ' + flowAfterReturns(step));
   } else badge('Rechazo → detener','down');
   badge(index === steps.length - 1 ? '✓ Éxito · fin del flujo' : '✓ Éxito → paso ' + (index + 2),'ok');
   box.append(badges);

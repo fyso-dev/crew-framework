@@ -1,0 +1,1 @@
+- A flow no longer stops with "No verified successful stage exit" when its stage ends while Crew is checking it. The test suite allows more time on loaded machines, and each CI run shows its duration.

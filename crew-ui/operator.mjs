@@ -5,9 +5,9 @@ import { goalHeader, goalInput, projectGoal, visibleRequest } from '../tools/pro
 import { readTaskLinks } from '../tools/task-links.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, symlink, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, symlink, utimes } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { publishProjectStatusDefinition } from './project-status.mjs'
@@ -16,9 +16,12 @@ import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { transientError } from './flow-errors.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
 import { contentText } from './tools.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
+import { peekJson, takeJson, writeJson } from './state-io.mjs'
+import {fallback, logOnce} from './log-once.mjs'
 
 export const ticketPattern = /^ETP-[0-9]+$/
 // A page selection: Etendo tickets are ETP-n, other projects use any session name the page lists.
@@ -32,6 +35,8 @@ const flowTools = ['mcp__crew__crew_start_flow','mcp__crew__crew_save_flow','mcp
 const etendoRecoveryTool = 'mcp__crew__crew_recover_flow'
 /** The only human-action capability an agent has: queue one proposal. There is no approve, run or reject tool. */
 export const humanActionTool = 'mcp__crew__human_action_propose'
+/** Only for the agent of a flow stage: how it submits its result. */
+export const submitResultTool = 'mcp__crew__crew_submit_result'
 const baseTools = ['mcp__crew__crew_status', ...flowTools, 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status', humanActionTool]
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree',factoryStartTool, 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
@@ -39,14 +44,14 @@ const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew
 export const boardSnapshotTool = 'mcp__crew__crew_board_snapshot'
 export const boardSubmitReviewTool = 'mcp__crew__crew_board_submit_review'
 export const boardToolEnabled = async (workspace, state) => import('./board-operations.mjs')
-  .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(() => false)
+  .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(fallback('board metadata', false))
 const globalOperatorTools = ['mcp__crew__crew_list_threads','mcp__crew__crew_read_thread','mcp__crew__crew_ask_thread']
 const publishProjectStatusTool = 'mcp__crew__' + publishProjectStatusDefinition.name
 const newTaskTool = 'mcp__crew__crew_new_task'
 /** A project whose templates have no interactive stage has nothing to start a new task with, so its tools do not change. */
 export const designToolEnabled = async state => import('./flows.mjs')
   .then(({flowTemplates}) => flowTemplates(state))
-  .then(templates => Object.values(templates).some(steps => steps.some(step => step.interactive))).catch(() => false)
+  .then(templates => Object.values(templates).some(steps => steps.some(step => step.interactive))).catch(fallback('flow templates', false))
 export const crewToolList = (etendo, board = false, scope = 'thread', design = false) => [
   ...baseTools, ...(etendo ? [...taskTools, etendoRecoveryTool] : []), ...scheduleTools, ...projectSessionTools, ...(board ? [boardSnapshotTool] : []),
   ...(scope === 'global' ? globalOperatorTools : []), ...(design ? [newTaskTool] : []),
@@ -77,7 +82,7 @@ export async function ticketWorktree(workspace, ticket) {
   const root = await realpath(workspace)
   const base = join(root, 'worktrees')
   const path = join(base, ticket)
-  const metadata = await lstat(path).catch(() => null)
+  const metadata = await lstat(path).catch(fallback('operator file check', null))
   if (!metadata?.isDirectory() || metadata.isSymbolicLink()) throw fail('Unknown ticket worktree', 404)
   const real = await realpath(path)
   if (real !== join(await realpath(base), ticket) || !inside(root, real)) throw fail('Worktree outside workspace', 403)
@@ -90,7 +95,7 @@ export const ticketCodeDir = ticketWorktree
 /** Tickets whose worktree and code directory resolve safely: what the operator chat may use. Read-only; never creates or guesses folders.
  *  `check` is the validation a launch itself would run (placement.launchTarget), so "ready" means "launchable". */
 export async function readyTickets(workspace, check = ticketCodeDir) {
-  const names = await readdir(join(workspace, 'worktrees')).catch(() => [])
+  const names = await readdir(join(workspace, 'worktrees')).catch(fallback('worktree list', []))
   const ready = []
   for (const name of names.filter(name => ticketPattern.test(name)).sort()) {
     if (await check(workspace, name).then(() => true, () => false)) ready.push(name)
@@ -100,7 +105,7 @@ export async function readyTickets(workspace, check = ticketCodeDir) {
 
 /** Inventory of workspace profiles, including specialists with dedicated entry points. */
 export async function agentRoles(workspace) {
-  const names = await readdir(join(workspace, '.crew', 'agents')).catch(() => [])
+  const names = await readdir(join(workspace, '.crew', 'agents')).catch(fallback('agent list', []))
   return names.filter(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\.md$/.test(name)).map(name => name.slice(0, -3)).sort()
 }
 
@@ -163,7 +168,7 @@ export async function groupedTaskView(state, names) {
 const stageAliases = new Map([['plan','planned'],['doc','docs']])
 
 export async function projectSessionNames(state) {
-  const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(() => [])
+  const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(fallback('session list', []))
   const logged = files.filter(file => file.isFile() && file.name.endsWith('.log')).map(file => file.name.slice(0,-4))
   return [...new Set([...logged,...Object.keys(await readRegistry(state))].filter(name => identityPattern.test(name)))]
 }
@@ -238,7 +243,7 @@ export async function withMutex(state, name, work, {identity = processIdentity} 
     }
     if (!held) throw fail('Operator state is busy', 503)
     // An older Crew process still running takes any lock that has not changed for 5 s.
-    const refresh = () => utimes(lock, new Date(), new Date()).catch(() => {})
+    const refresh = () => utimes(lock, new Date(), new Date()).catch(fallback('operator mutex heartbeat'))
     await refresh()
     heartbeat = setInterval(refresh, 1000).unref()
     // Prepared directories of waiters that died before they could acquire.
@@ -255,23 +260,21 @@ export async function withMutex(state, name, work, {identity = processIdentity} 
   }
 }
 
-export async function writeJson(path, value) {
-  await mkdir(dirname(path), {recursive:true, mode:0o700})
-  const temporary = path + '.' + process.pid + '.' + randomUUID().slice(0, 8)
-  await writeFile(temporary, JSON.stringify(value), {mode:0o600})
-  await rename(temporary, path)
-}
+export {writeJson}
+
+// A valid session name can be "constructor" or "toString". Only saved entries own a session.
+const registryFrom = stored => Object.assign(Object.create(null), stored)
 
 export async function readRegistry(state) {
-  // A valid session name can be "constructor" or "toString". Only saved entries own a session.
-  const registry = Object.create(null)
-  try { return Object.assign(registry, JSON.parse(await readFile(registryPath(state), 'utf8'))) }
-  catch { return registry }
+  return registryFrom(await peekJson(registryPath(state)))
 }
+
+/** The registry for a writer holding its mutex: a damaged file is kept aside before a new one is written. */
+const takeRegistry = async state => registryFrom(await takeJson(registryPath(state)))
 
 export async function recordSession(state, ticket, kind, id) {
   await withMutex(state, 'registry', async () => {
-    const registry = await readRegistry(state)
+    const registry = await takeRegistry(state)
     const entry = registry[ticket] ??= {chat:[], dev:[]}
     if (!entry[kind].includes(id)) entry[kind] = [...entry[kind], id].slice(-50)
     await writeJson(registryPath(state), registry)
@@ -298,7 +301,7 @@ export async function ownedSessions(state, workspace, {projectChat = true} = {})
 /** Durable link from a mislocated session to the session that continued it in the right worktree. */
 export async function linkRelocation(state, ticket, from, to, recoveryId) {
   await withMutex(state, 'registry', async () => {
-    const registry = await readRegistry(state)
+    const registry = await takeRegistry(state)
     const entry = registry[ticket] ??= {chat:[], dev:[]}
     entry.moved = {...entry.moved, [from]:{to, recoveryId, at:new Date().toISOString()}}
     await writeJson(registryPath(state), registry)
@@ -316,13 +319,14 @@ export async function archiveFlowLaunchRecord(state, jobId, record) {
   await writeJson(flowLaunchPath(state,record.ticket,jobId),{...record,flowJobId:jobId})
 }
 
-export async function readFlowLaunchRecord(state, ticket, jobId) {
+export async function readFlowLaunchRecord(state, ticket, jobId, options) {
   if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(jobId ?? '')) return null
-  const record = await readLaunchJson(flowLaunchPath(state,ticket,jobId))
+  const record = await readLaunchJson(flowLaunchPath(state,ticket,jobId),options)
   return record?.ticket === ticket && record.flowJobId === jobId ? record : null
 }
 
-async function readLaunchJson(path) {
+// `strict` is for a caller that acts on a missing record: a read that failed for a passing reason throws instead.
+async function readLaunchJson(path, {strict = false} = {}) {
   try {
     const file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
@@ -330,12 +334,16 @@ async function readLaunchJson(path) {
       if (!info.isFile() || info.size > 16_384) return null
       return JSON.parse(await file.readFile('utf8'))
     } finally { await file.close() }
-  } catch { return null }
+  } catch (error) {
+    if (strict && transientError(error)) throw error
+    logOnce('operator caller record',error)
+    return null
+  }
 }
 
-export async function readLaunchRecord(state, ticket, id) {
+export async function readLaunchRecord(state, ticket, id, options) {
   if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(id ?? '')) return null
-  return readLaunchJson(launchPath(state,ticket,id))
+  return readLaunchJson(launchPath(state,ticket,id),options)
 }
 
 export async function knownSession(state, ticket, kind, id) {
@@ -459,8 +467,11 @@ const cleanMessages = value => Array.isArray(value) ? boundMessages(value.filter
 /** The project thread of this workspace: Claude session ids, the authoritative current one, and the bounded visible transcript.
  * `messages` is undefined for a record written before transcripts were stored (see recoverThread). */
 export async function readProjectChat(state, workspace) {
+  return projectChatFrom(await peekJson(projectChatPath(state)), workspace)
+}
+
+async function projectChatFrom(value, workspace) {
   try {
-    const value = JSON.parse(await readFile(projectChatPath(state), 'utf8'))
     const real = await realpath(workspace)
     if (value?.workspace !== real || !Array.isArray(value.sessions)) throw 0
     const sessions = value.sessions.filter(id => uuidPattern.test(id))
@@ -469,14 +480,14 @@ export async function readProjectChat(state, workspace) {
     const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0, ...(observed ? {tools:observed.tools, ...(observed.more ? {more:observed.more} : {})} : {})} : null
     const goalRevision = typeof value.goalRevision === 'string' && /^[0-9a-f]{64}$/.test(value.goalRevision) ? value.goalRevision : undefined
     return {sessions, current, ...(goalRevision ? {goalRevision} : {}), started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
-  } catch { return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
+  } catch (error) { if (error !== 0) logOnce('operator chat read', error); return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
 }
 
 /** Read-modify-write of the project thread under its mutex. `change` receives the stored thread and returns the next one (or nothing to mutate in place). */
 async function updateProjectChat(state, workspace, change) {
   const real = await realpath(workspace)
   return withMutex(state, 'project-chat', async () => {
-    const stored = await readProjectChat(state, workspace)
+    const stored = await projectChatFrom(await takeJson(projectChatPath(state)), workspace)
     const next = (await change(stored)) ?? stored
     next.rev = stored.rev + 1
     next.sessions = [...new Set(next.sessions)].slice(-50)
@@ -489,7 +500,7 @@ export const recordProjectChat = (state, workspace, id) => updateProjectChat(sta
 
 const claudeProjects = env => join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects')
 const transcriptPath = (real, id, env) => join(claudeProjects(env), real.replace(/[^a-zA-Z0-9]/g, '-'), id + '.jsonl')
-const sessionExists = async (real, id, env) => Boolean((await lstat(transcriptPath(real, id, env)).catch(() => null))?.isFile())
+const sessionExists = async (real, id, env) => Boolean((await lstat(transcriptPath(real, id, env)).catch(fallback('transcript check', null)))?.isFile())
 
 const rowText = row => {
   const content = row.message?.content
@@ -501,7 +512,7 @@ const rowText = row => {
 /** Visible turns of one Claude session, rebuilt from the CLI's own transcript: each user message with the last assistant text that answered it. */
 export async function transcriptMessages(real, id, env = process.env) {
   const path = transcriptPath(real, id, env)
-  const info = await lstat(path).catch(() => null)
+  const info = await lstat(path).catch(fallback('transcript check', null))
   if (!info?.isFile() || info.size > maxTranscriptBytes) return []
   const result = []
   let user = null, answer = null
@@ -509,9 +520,9 @@ export async function transcriptMessages(real, id, env = process.env) {
     if (user && answer) result.push({id:randomUUID(), role:'user', text:user.text.slice(0, maxText), at:user.at}, {id:randomUUID(), role:'operator', text:answer.text.slice(0, 20000), at:answer.at})
     user = answer = null
   }
-  for (const line of (await readFile(path, 'utf8').catch(() => '')).split('\n')) {
+  for (const line of (await readFile(path, 'utf8').catch(fallback('transcript read', ''))).split('\n')) {
     let row
-    try { row = JSON.parse(line) } catch { continue }
+    try { row = JSON.parse(line) } catch { continue /* A partial transcript line. */ }
     if (!row || row.isSidechain || row.isMeta || row.isCompactSummary || (row.sessionId && row.sessionId !== id)) continue
     const at = typeof row.timestamp === 'string' ? row.timestamp : ''
     if (row.type === 'user' && !row.toolUseResult) {
@@ -626,7 +637,7 @@ export function createTurnReader(onTools = () => {}, {root = '', now = Date.now,
   const line = text => {
     if (!text.trim()) return
     let row
-    try { row = JSON.parse(text) } catch { if (plain.length < 200000) plain += text + '\n'; return }
+    try { row = JSON.parse(text) } catch { /* Not a JSON event: keep it as plain text. */ if (plain.length < 200000) plain += text + '\n'; return }
     if (handle(row) === false) plain += text + '\n'
   }
   return {
@@ -688,7 +699,7 @@ export async function readUiState(state, project) {
     if (value?.project !== project) return null
     const age = Date.now() - value.at
     return {...value, fresh:Number.isSafeInteger(value.at) && age >= 0 && age < uiFreshMs}
-  } catch { return null }
+  } catch (error) { logOnce('interface state', error); return null }
 }
 
 /** Claude threads of the ticket the page is showing, minus the operator's own conversations. Another ticket has none. */
@@ -701,7 +712,7 @@ export async function uiThreads(state, ticket, ui, chatIds = []) {
 
 // Observation is read-only. Only the browser's consume request clears the queue.
 async function uiActions(state) {
-  const all = await readFile(uiActionsPath(state), 'utf8').then(JSON.parse).catch(() => [])
+  const all = await readFile(uiActionsPath(state), 'utf8').then(JSON.parse).catch(fallback('interface actions', []))
   return Array.isArray(all) ? all : []
 }
 
@@ -768,8 +779,9 @@ async function operatorCrewBin(workspace, state) {
     temporary = await mkdtemp(join(chat,'operator-bin-'))
     await symlink(entry,join(temporary,'crew'))
     return temporary
-  } catch {
-    if (temporary) await rm(temporary,{recursive:true,force:true}).catch(() => {})
+  } catch (error) {
+    logOnce('operator command directory', error)
+    if (temporary) await rm(temporary,{recursive:true,force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
     return null
   }
 }
@@ -919,7 +931,7 @@ async function runTurn({args, cwd, workspace, state, etendo, env, text, limits, 
       if (!settled) { kill(); settle(error) }
     })
   }).finally(async () => {
-    if (crewBin) await rm(crewBin,{recursive:true,force:true}).catch(() => {})
+    if (crewBin) await rm(crewBin,{recursive:true,force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
   })
 }
 
@@ -969,16 +981,16 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     const publish = observed => {
       if (legacy) return
       latest = observed
-      writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(() => {})
+      writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(fallback('operator progress write'))
     }
     const spawned = Date.now()
     const reader = await runTurn({args, cwd, workspace:real, state:realState, etendo, env, text, limits:{...operatorLimits(env), ...limits}, publish, onSpawn:child => {
-      lock.set(child.pid).catch(() => {})
+      lock.set(child.pid).catch(fallback('operator lock update'))
       registering = processIdentity(child.pid).then(identity => {
         if (!identity) return
         caller = join(callerDirectory(state), child.pid + '.json')
         return writeJson(caller, {kind:'operator', pid:child.pid, started:identity.started, sessionId:id, ticket:legacy ? ticket : '', ...(scheduled ? {scheduled:true} : {})})
-      }).catch(() => {})
+      }).catch(fallback('operator session record'))
     }})
     const elapsed = Date.now() - spawned
     latest = null; await writing
@@ -998,8 +1010,8 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     return {reply, sessionId: id, ...(turn ? {turn} : {})}
   } catch (error) {
     // The turn did not happen: its text goes back to the page's input; the session id stays reserved.
-    latest = null; await writing.catch(() => {})
-    if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(() => {})
+    latest = null; await writing.catch(() => { /* Progress write failures are already reported by the chain. */ })
+    if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(fallback('operator chat cleanup'))
     throw error
   } finally {
     await registering
@@ -1099,8 +1111,8 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
     if (reader.waiting().outcome === 'error' || !reply.trim()) throw fail('Claude failed',502)
     return {answer:reply.slice(0,20000),...(actionHelp ? {} : turn),ms:Date.now()-at}
   } finally {
-    await registration?.catch(()=>{})
-    if (caller) await rm(caller,{force:true}).catch(()=>{})
-    await rm(config,{force:true}).catch(()=>{})
+    await registration?.catch(fallback('operator registration'))
+    if (caller) await rm(caller,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
+    await rm(config,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
   }
 }

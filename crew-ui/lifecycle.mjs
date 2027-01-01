@@ -1,6 +1,7 @@
 import { readFile, readdir, lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { roleHistory } from './role-history.mjs'
+import { readLiveText } from '../tools/live-log.mjs'
 
 const protectedRoles = new Set(['alex','qa','workflow','token-saver','vigia-ui'])
 const words = text => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])
@@ -45,7 +46,7 @@ export async function refreshRoles(workspace, state) {
   const folder = join(workspace,'.crew','agents')
   if (!(await lstat(folder)).isDirectory()) throw Error('Invalid agent directory')
   const history = await roleHistory(workspace,state)
-  const log = await readFile(join(workspace,'.crew','live.log'),'utf8')
+  const log = await readLiveText(join(workspace,'.crew')) ?? ''
   const roles = []
   for (const entry of await readdir(folder,{withFileTypes:true})) {
     if (!entry.isFile() || !/^[\w-]+\.md$/.test(entry.name)) continue

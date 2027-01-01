@@ -78,7 +78,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
   let lastCheck = Promise.resolve()
   const runCheck = action => {
     const result = lastCheck.then(action)
-    lastCheck = result.catch(() => {})
+    lastCheck = result.catch(() => { /* The caller gets the failure; this only keeps the chain alive. */ })
     return result
   }
 

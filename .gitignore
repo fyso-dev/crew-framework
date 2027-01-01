@@ -2,6 +2,7 @@ tasks.jsonl
 tareas.jsonl
 .env*
 node_modules/
+dist/
 .DS_Store
 .crew/sessions/
 .crew/live.log

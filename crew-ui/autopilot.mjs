@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
+import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
 import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,retryFlow,startFlow} from './flows.mjs'
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
@@ -20,6 +21,7 @@ import {identityPattern,writeJson} from './operator.mjs'
 import {drainOperatorJobs,listJobs,submitJob} from './operator-jobs.mjs'
 import {redact} from './redact.mjs'
 import {acquireLock} from './task-locks.mjs'
+import {fallback} from './log-once.mjs'
 
 const execute = promisify(execFile)
 export const mark = '<!-- crew-autopilot -->'
@@ -55,7 +57,7 @@ export async function readJson(path,limit = 2 * 1024 * 1024) {
 
 // --- Settings ----------------------------------------------------------------------------------------------------
 
-export const defaults = {flow:'delivery',model:'sonnet',
+export const defaults = {flow:'delivery',
   statuses:{queue:['Dev'],dev:'Dev',ready:'Review',reopen:['Review'],qa:'QA',blocked:'Blocked',merged:'Merged'},
   frozen:['Plan','Approval','Doc'],maxAttempts:3,exclude:[],requireUnassigned:true,checkouts:{},requiredWorkflows:{},note:'',
   merge:{}}
@@ -70,7 +72,7 @@ export function checkConfig(data) {
   const {board,statuses} = config
   if (!/^[a-z0-9][a-z0-9-]{0,38}$/i.test(board?.owner ?? '') || !Number.isSafeInteger(board?.number) || board.number < 1)
     bad('board necesita owner y number')
-  if (!identityPattern.test(config.flow) || !/^[\w.-]{1,60}$/.test(config.model)) bad('flow o model')
+  if (!identityPattern.test(config.flow) || (config.model !== undefined && !/^[\w.-]{1,60}$/.test(config.model))) bad('flow o model')
   if (!words(statuses.queue) || !statuses.queue.length || !words(statuses.reopen) ||
       ['dev','ready','qa','blocked','merged'].some(key => typeof statuses[key] !== 'string' || !statuses[key])) bad('statuses')
   if (statuses.queued !== undefined && !statuses.queue.includes(statuses.queued)) bad('statuses.queued debe ser una columna de statuses.queue')
@@ -566,8 +568,11 @@ export function commentBody({reason,step}) {
 }
 
 const reasons = {'Missing or ambiguous result':'El agente terminó sin confirmar el resultado.',
+  'The final answer contradicts the submitted result':'El agente dio dos resultados distintos.',
   'Missing or invalid structured evidence':'El agente terminó sin las pruebas que pide el flujo.',
-  'Return limit reached':'La revisión rechazó los cambios demasiadas veces.','CREW_RESULT: BLOCKED':'El agente dice que no puede avanzar.'}
+  'Return limit reached':'La revisión rechazó los cambios demasiadas veces.',
+  [sessionCapReason]:'Una sesión superó el límite de contexto del proyecto.',
+  [ticketBudgetReason]:'El ticket superó su presupuesto de tokens.','CREW_RESULT: BLOCKED':'El agente dice que no puede avanzar.'}
 const reasonText = run => reasons[run.reason] ?? 'El flujo se detuvo: ' + plain(run.reason,150)
 const lookStep = run => 'Abre la tarea ' + run.task + ' en Crew, revisa por qué se detuvo y resuélvelo.' +
   (run.blockedReport ? ' Motivo que dio el agente: ' + atWord(unmarked(run.blockedReport),300) :
@@ -1275,7 +1280,7 @@ function partsSaid(unit) {
 }
 
 /** The one next thing for an eligible unit, or nothing. */
-function step({config,unit,pulls,flows,proposals,memory,now}) {
+export function step({config,unit,pulls,flows,proposals,memory,now}) {
   const reads = readsOf(unit,pulls)
   const many = reads.length > 1
   // The one to speak of: the first that needs work, or else the first that waits.
@@ -1338,6 +1343,10 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
   const waits = flowAsks(run)
   if (waits) return ask(...waits)
   if (run.status !== 'blocked') return null
+  // Retrying, restarting or unblocking would spend more, so only a person continues it.
+  if (limitReasons.includes(run.reason)) return ask(reasonText(run) +
+    (run.limit ? ' Tokens usados: ' + run.limit.used + '. Permitidos: ' + run.limit.cap + '.' : ''),
+  'Abre la tarea ' + run.task + ' en Crew y pulsa «Relanzar paso» para continuar, o divide el trabajo que falta.')
 
   const blocked = run.reason === 'CREW_RESULT: BLOCKED'
   const signature = run.reason + '|' + run.step + '|' + head
@@ -1510,7 +1519,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       }
       memory.passes += 1
       await save()
-      if (memory.current?.job?.id) await api.drainOperatorJobs(options).catch(() => {})
+      if (memory.current?.job?.id) await api.drainOperatorJobs(options).catch(fallback('autopilot queue drain'))
     } catch (error) {
       if (memory) {
         const count = (memory.error?.count ?? 0) + 1
@@ -1694,7 +1703,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
 
   const tick = () => running ??= pass().finally(() => { running = undefined })
   // What a click asks for: one pass after the one under way, if any, reading the board again. Clicks meanwhile share it.
-  const kick = () => queued ??= Promise.resolve(running).catch(() => {}).then(() => { queued = undefined; cache = undefined; return tick() })
+  const kick = () => queued ??= Promise.resolve(running).catch(() => { /* The pass under way reports its own failure. */ }).then(() => { queued = undefined; cache = undefined; return tick() })
   return {tick,kick}
 }
 

@@ -36,6 +36,12 @@ test('every run records the real directory it executes in, symlinks resolved', t
   assert.deepEqual([record.session, record.label, record.agent, record.cwd], ['ETP-1', 'where', 'Worker', join(root, 'worktree', 'code')])
   assert.match(record.executionId, /^[0-9a-f-]{36}$/)
   assert.equal(record.requiredRoot, undefined)
+  const status = spawnSync(node, [cli, 'status', '--state-root', join(root, 'state')], { encoding: 'utf8' })
+  assert.equal(status.status, 0, status.stderr)
+  assert.equal(record.framework, JSON.parse(status.stdout).build)
+  const source = fileURLToPath(new URL('..', import.meta.url))
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }).stdout.trim()
+  assert.match(record.framework, new RegExp('\\+' + head + '(-dirty)?$'))
 })
 
 test('with a required root the run starts only inside it, and the guard does not leak to the wrapped command', t => {

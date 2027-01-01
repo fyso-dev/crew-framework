@@ -13,7 +13,7 @@ export async function follow(path, file, stat, createState, consume) {
   }
   // Serialize concurrent polls of the same file so offsets stay consistent.
   const run = entry.queue.then(() => readAppended(entry, file, stat.size, consume))
-  entry.queue = run.catch(() => {})
+  entry.queue = run.catch(() => { /* The caller gets the failure; this only keeps the chain alive. */ })
   await run
   return {state:entry.state, partial:entry.partial}
 }

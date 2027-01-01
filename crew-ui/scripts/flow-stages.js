@@ -65,7 +65,10 @@ function stageRows(item) {
       .find(ticket => ticket.session === row.session)?.steps.findLast(run => run.exact && run.agent === stage.agent)?.conversationId);
     // Only a conversation this ticket can show is linked.
     const readable = id && all.some(event => event.sessionId === id && taskKey(event.session) === item.task);
-    return {...row,name:flowStageName(stage.status),agent:stage.agent,sessionId:readable ? id : '',
+    // What Crew pinned for the stage. Costos shows what was measured.
+    const pinned = row.stage ? null : item.routes?.[step];
+    const route = pinned ? [pinned.provider,pinned.model,pinned.effort].filter(Boolean).join(' · ') : '';
+    return {...row,name:flowStageName(stage.status),agent:stage.agent,route,sessionId:readable ? id : '',
       attempts:row.spans.filter(span => span.kind === 'running').length,outside:!!row.stage,
       current:step+1 === item.step && item.status !== 'completed'};
   });
@@ -114,6 +117,7 @@ function flowGantt(item,known,compact = false,revealPlan) {
     name.append(title);
     if (row.outside) name.append(element('small','Fuera del flujo'));
     if (!compact) name.append(element('small',row.agent));
+    if (!compact && row.route) name.append(element('small',row.route,'stage-route'));
     const track = element('div',undefined,'gantt-track');
     for (const span of row.spans) {
       span.node = element('span',undefined,'gantt-piece');
@@ -327,7 +331,7 @@ function stageItem(task,row) {
   if (hash) step.href = '#' + hash;
   const label = ganttLabels[row.status] ?? row.status;
   const repeated = row.attempts > 1;
-  step.title = row.name + ' · ' + label + (repeated ? ' · ' + row.attempts + ' intentos' : '');
+  step.title = row.name + ' · ' + label + (repeated ? ' · ' + row.attempts + ' intentos' : '') + (row.route ? ' · ' + row.route : '');
   const mark = element('span',stageMark(row),'stage-mark');
   mark.setAttribute('aria-hidden','true');
   step.append(mark,element('span',row.name,'stage-name'));

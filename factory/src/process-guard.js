@@ -242,7 +242,7 @@ function authenticateGuard(parent, group) {
     handoff.once('end', () => handoff.destroy())
     handoff.once('close', () => {
       let identity
-      try { identity = JSON.parse(payload) } catch {}
+      try { identity = JSON.parse(payload) } catch { /* An invalid payload leaves no identity, rejected below. */ }
       if (!handoff.readableEnded || identity?.supervisor !== supervisor ||
           identity.guard !== parent || identity.proof !== proof ||
           !process.connected || process.ppid !== parent || guardSupervisor(parent) !== supervisor) {

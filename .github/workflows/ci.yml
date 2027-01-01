@@ -24,6 +24,18 @@ jobs:
           echo "1708a12b0d88bdc2a895b2c1e59667498faace887fe45ba8fe91d5178f16f4e9  $archive" | sha256sum --check -
           tar -xzf "$archive" -C "$RUNNER_TEMP/dagu-bin" dagu
           echo "$RUNNER_TEMP/dagu-bin" >> "$GITHUB_PATH"
-      - run: npm run test:framework
+      - run: npm run test:framework 2>&1 | tee "$RUNNER_TEMP/tests.log"
+        # An explicit bash turns on pipefail, so a failing test still fails the step.
+        shell: bash
         env:
           CREW_TEST_DAGU: "1"
+      - name: Summarize the test run
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### Test run'
+            echo '```'
+            grep -E '^(#|ℹ) (tests|pass|fail|skipped|duration_ms) ' "$RUNNER_TEMP/tests.log" || echo 'No totals: the run did not finish.'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

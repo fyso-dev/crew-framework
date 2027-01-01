@@ -366,6 +366,24 @@ test('writes insights.json and insights.md, byte-identical across runs', t => {
   assert.match(readFileSync(join(out, 'insights.md'), 'utf8'), /^# Crew usage insights/)
 })
 
+test('a local stage attempt counts as zero usage and does not lower coverage', () => {
+  const event = (minute, name, attemptId, step) => ({at: `2026-12-24T10:${minute}:00.000Z`, event: name, attemptId, step, status: step === 1 ? 'dev' : 'sync', sessionId: attemptId})
+  const flow = (session, timeline) => ({path: `flows/${session}.json`, raw: Buffer.from(JSON.stringify({session, steps: [{status: 'dev'}, {status: 'sync', engine: 'local'}], timeline}))})
+  const insights = buildInsights({rules: relaxed(), window: parseWindow(), files: [
+    flow('ETP-8', [event('00', 'queued', 'local-1', 2), event('01', 'succeeded', 'local-1', 2)]),
+    flow('ETP-9', [event('00', 'queued', 'local-2', 2), event('01', 'succeeded', 'local-2', 2), event('02', 'queued', 'model-1', 1)])]})
+  const row = insights.attempts.find(item => item.attemptId === 'local-1')
+  assert.deepEqual([row.provider, row.tokens.total, row.costUsd], ['local', 0, 0])
+  assert.deepEqual([insights.tickets['ETP-8'].costUsd, insights.tickets['ETP-8'].tokens.attempts], [0, 1])
+  // The unknown usage of a model stage is not replaced by the zero of the local stage beside it.
+  assert.deepEqual([insights.tickets['ETP-9'].costUsd, insights.tickets['ETP-9'].tokens.attempts], [null, 0])
+  assert.equal(insights.coverage.transcriptRate, 0)
+  assert.equal(insights.coverage.attempts, 3)
+  const local = buildInsights({rules: relaxed(), window: parseWindow(), files: [flow('ETP-8', [event('00', 'queued', 'local-1', 2)])]})
+  assert.equal(local.coverage.transcriptRate, 1)
+  assert.equal(local.recommendations.some(item => item.detector === 'telemetry-gap'), false)
+})
+
 test('parses the command line strictly', () => {
   assert.deepEqual(parseInsightsArgs(['--since', '2026-01-01', '--ticket', 'ETP-5', '--json']),
     {json: true, write: true, since: '2026-01-01', until: null, ticket: 'ETP-5', out: null, home: null})

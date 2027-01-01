@@ -2,7 +2,8 @@ import { deliveryEvidence, improvements } from './improvement.mjs'
 import { refreshRoles } from './lifecycle.mjs'
 import { recommend } from './advice.mjs'
 import { execFileSync } from 'node:child_process'
-import { lstatSync, mkdirSync, openSync, fstatSync, readSync, closeSync, readFileSync, renameSync, writeFileSync, constants } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { liveLines } from '../tools/live-log.mjs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -24,30 +25,19 @@ const save = (file,value) => {
 }
 const xml = value => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 
-function latestOutcomes() {
-  const fd = openSync(join(crew,'live.log'),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const stat = fstatSync(fd)
-    if (!stat.isFile()) throw new Error('Expected Crew live log')
-    const start = Math.max(0,stat.size - 512*1024)
-    const buffer = Buffer.alloc(stat.size-start)
-    const count = readSync(fd,buffer,0,buffer.length,start)
-    const lines = buffer.subarray(0,count).toString().split('\n')
-    if (start) lines.shift()
-    lines.pop()
-    const result = new Map()
-    for (const line of lines) {
-      const m = /^\S+ {2}(ETP-\d+) {2}requested_by=\S+ {2}\S+ {2}(?:END|FAIL)\b/.exec(line)
-      if (m) result.set(m[1],line)
-    }
-    return [...result].reverse()
-  } finally { closeSync(fd) }
+async function latestOutcomes() {
+  const result = new Map()
+  for (const line of await liveLines(crew,512*1024)) {
+    const m = /^\S+ {2}(ETP-\d+) {2}requested_by=\S+ {2}\S+ {2}(?:END|FAIL)\b/.exec(line)
+    if (m) result.set(m[1],line)
+  }
+  return [...result].reverse()
 }
 
-function scan() {
+async function scan() {
   let analyzed = 0
   const pending = []
-  for (const [ticket,line] of latestOutcomes()) {
+  for (const [ticket,line] of await latestOutcomes()) {
     const file = join(state,ticket + '.json')
     const outcome = createHash('sha256').update(line).digest('hex')
     const prior = get(file)
@@ -125,16 +115,16 @@ if (command === 'scan') {
   save(join(state,'delivery-report.json'),await deliveryEvidence(crew))
   const insights = await refreshInsights()
   save(join(state,'improvements.json'),await improvements(crew,insights ? {insights} : {}))
-  const updated = scan()
+  const updated = await scan()
   save(join(state,'roles.json'),await refreshRoles(workspace,state))
   console.log(`Token Saver updated ${updated} reports in ${state}`)
 } else if (command === 'status') {
   let scheduled = false
-  try { launchctl('print', domain + '/' + label); scheduled = true } catch {}
+  try { launchctl('print', domain + '/' + label); scheduled = true } catch { /* print fails when the service is not scheduled. */ }
   console.log(JSON.stringify({scheduled,reports:state,lastScan:get(join(state,'status.json'))},null,2))
 } else if (command === 'start') {
   let running = false
-  try { launchctl('print',domain + '/' + label); running = true } catch {}
+  try { launchctl('print',domain + '/' + label); running = true } catch { /* print fails when the service is not loaded. */ }
   if (!running) {
     mkdirSync(join(homedir(),'Library','LaunchAgents'),{recursive:true})
     const args = [process.execPath,self,workspace,'scan'].map(x => '<string>' + xml(x) + '</string>').join('')

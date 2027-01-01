@@ -204,6 +204,7 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
   noteStatus.setAttribute('role','status')
   select('#personal-note').append(new Node('summary'), new Node('textarea'), noteStatus,
     select('#note-retry'), select('#note-delete'))
+  select('#crew-build').append(new Node('summary'), new Node('p'))
   select('#runner-version').append(new Node('summary'), new Node('p'))
   select('#activity').checked = true
   const location = new URL('http://fixture/#' + hash)
@@ -693,6 +694,21 @@ test('project refresh keeps notes local to each task and updates runner warnings
   choose('ONE')
   assert.equal(input.value,'Private reminder')
   assert.doesNotMatch(JSON.stringify(requests),/Private reminder/)
+})
+
+test('the dashboard always names the exact Crew build, also with no runner difference', async () => {
+  const {html,data} = ticketChatFixture()
+  const {ui,select} = roleUi(html,data)
+  const box = select('#crew-build'), revision = 'a'.repeat(40)
+  data.crewBuild = {version:'1.2.3',revision,label:'1.2.3+' + revision}
+  await ui.refresh()
+  assert.equal(select('#runner-version').hidden,true)
+  assert.equal(box.querySelector('summary').textContent,'Crew 1.2.3 · aaaaaaaaaa')
+  assert.equal(box.querySelector('p').textContent,'1.2.3+' + revision)
+  data.crewBuild = {version:'1.2.3',revision:null,label:'1.2.3'}
+  await ui.refresh()
+  assert.match(box.querySelector('summary').textContent,/commit sin identificar/)
+  assert.match(box.querySelector('p').textContent,/No se pudo identificar/)
 })
 
 test('project ticket chat keeps the pane open and remembers exact conversations per ticket', async () => {

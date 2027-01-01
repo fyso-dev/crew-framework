@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { baseRunLabel } from '../crew-ui/run-label.mjs'
 import { closedExecutions, executionKey, readHeartbeats } from './run-liveness.mjs'
 import { readTaskLinks } from './task-links.mjs'
+import { readLiveText } from './live-log.mjs'
 import { classifyLock } from '../crew-ui/task-locks.mjs'
 
 const defaults = { stage:4, developer:2, stages:{dev:'developer',review:'reviewer',qa:'qa',doc:'doc'}, fixed:[] }
@@ -20,6 +21,17 @@ export function wipConfig(state) {
     throw Error('Invalid .crew/wip.json')
   return config
 }
+
+/** The rows of live.log text, in the shape run liveness is checked with. */
+export const logEvents = log => log.split('\n').flatMap(line => {
+  // Mismo formato de fila y misma evidencia de vida que usa el dashboard de Crew.
+  const row = /^(\S+)  (\S+)  (\S+)  (\S+)  (.*)$/.exec(line)
+  if (!row) return []
+  const [, time, session, identity, action, detail] = row
+  const execution = / execution=([a-f0-9-]{36})$/.exec(detail)
+  return [{ time, session, agent: identity.replace(/^requested_by=/, ''), action,
+    executionId: execution?.[1], text: execution ? detail.slice(0, execution.index) : detail }]
+})
 
 const TASK = /^(.+)-(\d+)-([a-zA-Z0-9_.-]+)$/
 export async function capacity(state, config, can, requestedAgent, linking) {
@@ -38,17 +50,9 @@ export async function capacity(state, config, can, requestedAgent, linking) {
   const role = requestedAgent ?? (FIXED.includes(can) ? can : Object.hasOwn(STAGES,key) ? STAGES[key] : null)
   if (can && !role) throw Error('Indicate --stage for a task or use a configured stage or fixed role: ' + can)
   let log = ''
-  try { log = fs.readFileSync(path.join(state,'live.log'),'utf8') }
+  try { log = await readLiveText(state) ?? '' }
   catch (error) { if (error.code !== 'ENOENT' || !fs.existsSync(state)) throw error }
-  // Mismo formato de fila y misma evidencia de vida que usa el dashboard de Crew.
-  const events = log.split('\n').flatMap(line => {
-    const row = /^(\S+)  (\S+)  (\S+)  (\S+)  (.*)$/.exec(line)
-    if (!row) return []
-    const [, time, session, identity, action, detail] = row
-    const execution = / execution=([a-f0-9-]{36})$/.exec(detail)
-    return [{ time, session, agent: identity.replace(/^requested_by=/, ''), action,
-      executionId: execution?.[1], text: execution ? detail.slice(0, execution.index) : detail }]
-  })
+  const events = logEvents(log)
   const ended = closedExecutions(events)
   await readHeartbeats(state, events, ended)
 

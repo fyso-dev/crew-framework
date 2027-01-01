@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { bindRuns } from './links.mjs'
 import { phase, progress } from './progress.mjs'
+import { readLiveText } from '../tools/live-log.mjs'
 
 const windowMs = 30*86400000
 const emptyDeliveryCounts = () => ({started:0,passed:0,failed:0,incomplete:0,blocked:0})
@@ -305,7 +306,7 @@ export async function improvements(crew, {insights, now = Date.now()} = {}) {
       if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
     }
   }
-  const log = await readFile(join(crew,'live.log'),'utf8')
+  const log = await readLiveText(crew) ?? ''
   const events = log.split('\n').flatMap(line=>{
     const [time,session,actor,action,text] = line.split('  ')
     if (!text || !actor.startsWith('requested_by=') || !/^ETP-\d+$/.test(session)) return []

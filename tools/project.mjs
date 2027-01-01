@@ -23,6 +23,7 @@ const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.m
 const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/',
   '/operator-chat/', '/recovery/', '/optimization/', '/scheduler/', '/flows/', '/flows-archive/', '/approvals/', '/human-actions/', '/new-tasks/',
   '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp',
+  '/board-state-archive.md', '/.board-state-archive.md.*.tmp',
   '/roles-imported.json', '/.roles-imported-*.tmp']
 
 function parseVersion(value) {
@@ -65,10 +66,24 @@ function readJsonFile(path, { optional = false } = {}) {
   return value
 }
 
+// Limits the scheduler applies to its finished jobs and logs.
+export const retentionDefaults = Object.freeze({doneJobs:500, doneDays:30, logBytes:16 * 1024 * 1024})
+
 export function validateConfig(config, path) {
   if (typeof config.name !== 'string' || !config.name.trim()) throw new Error(`Project config needs a name: ${path}`)
   parseVersion(config.framework)
   if (config.purpose !== undefined && typeof config.purpose !== 'string') throw new Error(`Project purpose must be text: ${path}`)
+  if (config.retention !== undefined) {
+    const retention = config.retention
+    if (!retention || typeof retention !== 'object' || Array.isArray(retention)) {
+      throw new Error(`Project retention settings must be an object: ${path}`)
+    }
+    for (const [field, value] of Object.entries(retention)) {
+      if (!Object.hasOwn(retentionDefaults, field) || !Number.isSafeInteger(value) || value < 1) {
+        throw new Error(`Invalid retention.${field}: ${path}`)
+      }
+    }
+  }
   if (config.evolution !== undefined) {
     const evolution = config.evolution
     if (!evolution || typeof evolution !== 'object' || Array.isArray(evolution)) {

@@ -60,8 +60,18 @@ All rates are rounded to 4 decimals, minutes to 2, cost to 6; percentiles are ne
 | Tokens per stage and per delivered ticket | sums of `tokens`; a delivered ticket has a flow with status `completed` |
 | Cost per delivered ticket | sum of each session's reported total, over tickets with a report |
 | Cache-write share | `cacheWrite / (input + cacheRead + cacheWrite)` |
-| Peak input | per attempt, the largest single request input (Claude: input + cache read + cache write; Codex: `last_token_usage.input_tokens`); p50, p90, max and count over the cap |
+| Peak input | per attempt, the largest single request input (Claude: input + cache read + cache write; Codex: `last_token_usage.input_tokens`); p50, p90, max and count over the cap, per stage, also in `insights.md`. This cap belongs to the rules file; a project's [token limits](flows.md#token-limits) are separate |
 | Telemetry coverage | attempts with a transcript, a model, an effort, and a breakdown by provider |
+
+## Base drift
+
+Present only when some attempt carries a [base measurement](flows.md#keeping-the-base-in-sync). `baseDrift` compares each finished attempt of a stage after the writing one with the previous finished attempt of that stage on the same ticket:
+
+- `reruns`: how many such pairs there are.
+- `baseOnly`: the merge base changed and the patch ID did not. The re-run came only from the base.
+- `mixed`: both changed. Resolving a conflict changes the patch ID, so some re-runs caused by the base count here.
+- `withoutData`: one of the two was not measured or could not be read, or they do not cover the same repositories.
+- `refreshes`: times the writing stage was sent back before review. A refreshed attempt is not a try of the stage in first-pass yield.
 
 ## Block causes
 

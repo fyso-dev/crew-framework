@@ -272,7 +272,7 @@ export async function startDefrag(project, { reconcile, output = process.stdout,
   const recover = async () => {
     try {
       await reconcile?.()
-    } catch {}
+    } catch { /* The recorded history stays on screen. */ }
   }
   const abort = new AbortController()
   const stop = () => abort.abort()
@@ -285,7 +285,7 @@ export async function startDefrag(project, { reconcile, output = process.stdout,
       // A stalled reconciliation or a signal cannot hold back the single frame.
       const settled = new AbortController()
       const release = AbortSignal.any([stopped, settled.signal])
-      await Promise.race([recover(), delay(5000, undefined, { signal: release }).catch(() => {})])
+      await Promise.race([recover(), delay(5000, undefined, { signal: release }).catch(() => { /* The delay is aborted once recovery settles. */ })])
       settled.abort()
       output.write(frame(false) + '\n')
       return 0

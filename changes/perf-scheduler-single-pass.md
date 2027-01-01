@@ -1,0 +1,1 @@
+- The scheduler no longer starts a scan while the previous one is in flight, and its liveness checks share one `ps` table instead of spawning two `ps` per check. Crew is documented as POSIX-only (macOS, Linux).

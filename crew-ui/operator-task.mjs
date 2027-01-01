@@ -1,6 +1,7 @@
 import {constants} from 'node:fs'
 import {lstat, open} from 'node:fs/promises'
-import {resolve} from 'node:path'
+import {basename, dirname, resolve} from 'node:path'
+import {liveTail} from '../tools/live-log.mjs'
 import {codexThreadId} from '../tools/state-root.mjs'
 import {identityPattern as identityPart, projectSessionNames} from './operator.mjs'
 import {taskOwners} from './flow-policy.mjs'
@@ -9,6 +10,15 @@ export const maxBytes = 512 * 1024
 export const row = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(.*)$/
 
 export async function recentLines(log, {privateFile = false} = {}) {
+  // live.log continues from its previous segment; every other log is one file.
+  if (basename(log) === 'live.log') {
+    const tail = await liveTail(dirname(log),maxBytes,{privateFile})
+      .catch(error => { if (error.code === 'ENOENT') return {text:''}; throw error })
+    const lines = tail.text.split('\n')
+    if (tail.truncated) lines.shift()
+    lines.pop()
+    return lines
+  }
   let file
   try { file = await open(log, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
   catch (error) { if (error.code === 'ENOENT') return []; throw error }

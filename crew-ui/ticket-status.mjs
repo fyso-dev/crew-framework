@@ -121,10 +121,13 @@ export const flowReasons = {
   ...designReasons,
   'Crew Factory plan waits for approval':'El plan de Crew Factory espera tu decisión en Flujos.',
   'Approval rejected':'Solicitud rechazada por el usuario.',
+  'Session input cap exceeded':'La sesión anterior superó el límite de contexto del proyecto. Al relanzar el paso aceptas continuar en una conversación nueva.',
+  'Ticket token budget exceeded':'El ticket superó su presupuesto de tokens. Al relanzar el paso le das un presupuesto más.',
   'Invalid approval request':'Solicitud de autorización inválida.',
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
   'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
   'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
+  'Missing or invalid base lines':'La etapa no indicó dónde quedó su trabajo para compararlo con la rama base.',
   'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
   'Return limit reached':'Se alcanzó el límite de retornos.',
   'Missing rejection evidence':'Falta evidencia del rechazo.',
@@ -136,6 +139,7 @@ export const flowReasons = {
   'Unconfirmed launch identity':'No se pudo confirmar la identidad de la ejecución.',
   'No verified successful stage exit':'No se pudo confirmar que el paso terminó correctamente.',
   'Missing or ambiguous result':'Falta un resultado claro del agente.',
+  'The final answer contradicts the submitted result':'La respuesta final contradice el resultado que envió el agente.',
   'Task status changed':'Cambió el estado de la tarea.',
   'CREW_RESULT: BLOCKED':'El agente se detuvo. Lee su último mensaje.',
   'CREW_RESULT: REJECTED':'El agente rechazó el paso.',
@@ -218,8 +222,10 @@ export function flowDate(value) {
 export const ciWaitText = (check, deadline) => 'CI en espera · ' + check + (deadline ? ' · Límite ' + deadline : '') + ' · Reanudación automática'
 
 const noReason = 'No hay una causa registrada.'
-function flowCause({status,returnLimitReached,canRetry,reason}) {
+function flowCause({status,returnLimitReached,canRetry,reason,limit}) {
   if (returnLimitReached && !canRetry) return 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.'
+  if (limit) return flowReason(reason) + ' Tokens usados: ' + limit.used.toLocaleString('es-AR') +
+    '. Permitidos: ' + limit.cap.toLocaleString('es-AR') + '.'
   if (reason) return flowReason(reason)
   return status === 'blocked' ? noReason : ''
 }
