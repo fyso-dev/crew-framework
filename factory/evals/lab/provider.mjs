@@ -62,7 +62,7 @@ export function install(box, item, config, live) {
   const options = join(box.root, 'provider.json')
   const visible = readdirSync(box.repo).filter(file => file !== '.git').sort()
   save(options, { root: box.root, visible, files: item.task.files, calls: config.maxCalls,
-    ...(live?.bridge ? { bridge: live.bridge } :
+    ...(live?.bridge ? { bridge: live.bridge, recovery: live.recovery } :
       live ? { live } : { scenario: config.scenario, patches: item.path, finding: item.finding }) })
   const script = '#!' + process.execPath + '\nimport(' + JSON.stringify(wrapper) + ').then(m => m.dispatch(' +
     JSON.stringify(options) + ')).catch(() => process.exitCode = 97)\n'
@@ -195,7 +195,7 @@ export async function dispatch(path) {
       (slot > 1 && !existsSync(join(root, (slot - 1) + '.done')))) throw Error('unconfirmed')
   save(prefix + '.dispatch', { role, startedAt: new Date().toISOString() })
   try {
-    const events = options.bridge ? await bridgeEvents(options.bridge, role, prompt)
+    const events = options.bridge ? await bridgeEvents(options, role, prompt, slot)
       : options.live ? infer(options, role, prompt, slot) : simulate(options, role, prompt, slot)
     const sessions = events.filter(event => event.type === 'thread.started')
     if (sessions.length !== 1 || !validSessionId(sessions[0].thread_id)) throw Error('unconfirmed')

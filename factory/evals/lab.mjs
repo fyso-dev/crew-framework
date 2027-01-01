@@ -126,7 +126,7 @@ async function main(args) {
   const report = config.report ? compare(config.report, observations) : await experiment(config)
   if (config.export !== undefined) exportEvidence(report, config.export)
   console.log(config.json ? JSON.stringify(report, null, 2) : summary(report))
-  process.exitCode = !report.comparison ? 2 : report.runs.every(run => run.accepted) ? 0 : 1
+  process.exitCode = !report.comparison && !report.recovery?.complete ? 2 : report.runs.every(run => run.accepted) ? 0 : 1
 }
 
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {

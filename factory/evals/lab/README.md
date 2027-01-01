@@ -141,10 +141,104 @@ el cambio de nombre y sigue bloqueando el segundo. Las revisiones sucesivas de
 PR que también cambiaron entre esos commits quedan fuera del caso. El control
 no demuestra una reducción de intervenciones.
 
+## Una corrección dentro del mismo run
+
+Este ejercicio usa un solo motor, `feceb2463c18e4dcf027e5c4273226e10511d65d`.
+Mantiene la [tarea](cases/reservas/case.json), la semilla limpia
+`68b8851dc9e89c0fc1b331eec5032e9e0dd89354`, los siete criterios y la memoria
+apagada. El experimento tiene una identidad nueva, sin base ni delta A/B.
+Los recibos del [piloto anterior](https://github.com/fyso-dev/crew-framework/pull/201/artifacts/2)
+siguen indicando una falla en `invalid-input` de causa específica desconocida.
+
+### Qué se mide
+
+En el recorrido pareado, la aceptación se ejecuta después de que el comando
+`crew run` devuelve la entrega. En ese momento se perdió la oportunidad de
+darle el hallazgo al worker dentro del mismo run. Para esta prueba, el
+adaptador del laboratorio evalúa el primer candidato **durante** la revisión
+de Factory. Usa la transición nativa `changes-requested`. No modifica el
+motor, reabre estados terminados ni crea otro plan o worktree.
+
+1. Después del plan, el primer turno de trabajo instala un [candidato
+   sintético fijo](chat/control.mjs) con un defecto deliberado. La cantidad
+   entera fuera de rango llega al control de stock. La versión está fijada
+   por huella y es independiente de la solución de referencia. Ese turno es
+   preparación del experimento, sin inferencia.
+2. Factory ejecuta la suite visible. En la primera revisión, el
+   [control externo](cases/reservas/check.mjs) debe comprobar los seis aciertos
+   y el fallo específico de estado del paso 6. Sin esa evidencia exacta, la
+   corrección no se envía. El número de paso describe solo este caso controlado.
+   La revisión devuelve un único hallazgo sobre la validación de cantidades.
+   No transmite entradas del examen, trazas, código del evaluador ni el parche.
+3. Factory entrega el hallazgo al segundo turno de trabajo en el mismo
+   worktree. Se comprueban la identidad del run, árbol, plan, hallazgo y
+   archivos. El proveedor reconstruye la consulta desde datos conocidos.
+   Sólo acepta un módulo completo `service.mjs`. Los tests y la documentación
+   del primer candidato quedan fijos. Ningún prompt, ruta o texto libre del
+   contenedor va al proveedor.
+4. La suite visible vuelve a ejecutarse. Una sesión independiente revisa el
+   contrato, el módulo original y los tres archivos finales. Si aprueba,
+   se vuelven a aplicar los siete controles externos en procesos nuevos.
+   Para aceptar, el candidato debe haber cambiado desde el rechazo, coincidir
+   con el revisado y pasar todos los controles. Agotar el único intento de
+   reparación conserva el rechazo. Un resultado incierto requiere conciliar
+   reservas, nunca repetir automáticamente el envío.
+
+El recibo distingue cinco turnos de Factory y hasta cuatro llamadas remotas.
+Las etapas locales tienen identificadores de protocolo, sin atribuirles uso
+de IA. `operatorEvents` cuenta eventos de operador dentro del único run
+automático con dos lanzamientos, sin instrucciones adicionales. La cobertura
+de asistencia por otros canales y los costos monetarios quedan sin dato
+salvo comprobante. Un resultado positivo sólo acredita esta corrección
+controlada. Aprender de una lección aprobada requiere un experimento separado.
+
+### Ejecución local sin credenciales
+
+```sh
+salida=$(mktemp -d)
+node factory/evals/chat.mjs --offline "$salida/unico" --recovery
+node factory/evals/lab.mjs --report "$salida/unico" --export "$salida/informe"
+```
+
+Abrí `informe/report.html`. Las respuestas son programadas. El resultado
+esperado es un rechazo inicial 6/7 y una aceptación 7/7. Para verificar
+rechazos con directorios nuevos, agregá a la primera orden de Node
+`--fixture still-invalid`, `--fixture bad-check` o `--fixture review-blocked`.
+Deben terminar con código 1 por falla externa, falla visible o pedido de
+cambios, respectivamente. El reporte sólo lee la reserva. El ejercicio guarda
+`recovery.json`, los dos candidatos por huella y los resultados por criterio.
+`--report` y `--export` funcionan también ante una reserva sin cierre. El
+código 2 indica incertidumbre y el 3 impide reutilizar un directorio.
+
+### Despacho real de una sola corrección
+
+Seguí los controles del [piloto manual](#antes-de-lanzar), con
+**exercise = recovery**. Confirmá Free y disponibilidad exclusiva para el
+mismo modelo `openai/gpt-oss-120b`, al menos **4 solicitudes y 20.120 tokens**
+del día, 8.000 tokens/minuto y los intentos anteriores conciliados.
+La reserva incluye prueba inicial, plan, corrección y revisión final.
+Son `736 + 4.352 + 7.424 + 7.608`. Se conserva la configuración del proveedor
+y el límite de 480 s. Cuatro solicitudes separadas por al menos 61 s ocupan
+como mínimo 183 s desde el primer inicio hasta el último. No hay reenvíos.
+Si no pasa el check visible final, el cuarto intercambio confirma la omisión
+sin inferencia ni aprobación. La consulta repetida de una descarga vacía
+sigue acotada a la misma posición del canal.
+
+El selector predeterminado `pair` usa el presupuesto mayor de dos motores.
+No alternes proveedor, modo ni memoria al recuperar una descarga. El resumen
+de Actions identifica los archivos de esta prueba con `-recovery-`. La CI
+del PR usa únicamente respuestas programadas en ambos recorridos.
+Los [headers de Groq](https://console.groq.com/docs/rate-limits) indican
+solicitudes restantes del día y tokens restantes del minuto. El saldo de
+tokens del día se verifica por separado en la organización. No lo deduzcas
+de un reinicio por minuto ni atribuyas costo cero por el plan nominal.
+
 ## Piloto manual con Groq
 
 El [workflow](../../../.github/workflows/groq-lab.yml) corre una prueba inicial
-de inferencia y, si pasa, un único par. Usá este recorrido para Groq. Requiere
+de inferencia y, si pasa, un único par con `exercise = pair` o la
+[corrección de un candidato controlado](#una-corrección-dentro-del-mismo-run)
+con `exercise = recovery`. Requiere
 revisión e integración previa del workflow y sus dependencias en `main`.
 [GitHub sólo permite el despacho manual de workflows en la rama predeterminada](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 Mientras el cambio esté en un PR, el ensayo de Actions usa respuestas programadas.
@@ -162,14 +256,15 @@ El estado verde de ese ensayo deja sin verificar el acceso al proveedor real.
    del proyecto verificá la [cuota vigente](https://console.groq.com/docs/rate-limits).
    La referencia Free para este modelo es 10 solicitudes por minuto, 100 por día,
    8.000 tokens por minuto y 200.000 por día. Puede variar por cuenta.
-   Dejá margen para siete solicitudes y 39.504 tokens del día, con una ventana
+   Para el par, dejá margen para siete solicitudes y 39.504 tokens del día.
+   Para una corrección, reservá cuatro solicitudes y 20.120 tokens. Dejá una ventana
    de un minuto libre antes de arrancar. Evitá uso concurrente de esa cuota.
 3. Conciliá intentos previos del piloto con los recibos de Actions y el registro
    del proveedor. Si falta una respuesta o hay una reserva sin cerrar, investigá
    antes de lanzar otro par. Verificá por separado el presupuesto de Actions.
 4. Confirmá que el SHA completo de `main` coincide con el código revisado,
    incluidos el workflow, las acciones locales y el adaptador. En **Actions →
-   Crew Groq lab → Run workflow** elegí `main`. Cargá `trusted_sha` con ese
+   Crew Groq lab → Run workflow** elegí `main` y el `exercise` revisado. Cargá `trusted_sha` con ese
    SHA de 40 caracteres, `free_plan` con `GROQ_FREE_CONFIRMED` y `quota` con
    `QUOTA_AND_HISTORY_VERIFIED`. Enviá una sola vez y guardá el ID del run.
    El workflow rechaza un reintento del mismo run. Un nuevo despacho manual

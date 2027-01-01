@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createPublicKey, diffieHellman, gener
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { limits, requireDispatch } from './policy.mjs'
+import { limits, recoveryLimits, recoveryMode, requireDispatch } from './policy.mjs'
 import { reason } from './protocol.mjs'
 
 // The two runners have ephemeral X25519 keys. The only cleartext request
@@ -24,17 +24,20 @@ function unpack(key, name, bytes) {
 }
 
 export function actionIdentity(env, side) {
+  recoveryMode(env)
   if (env.LAB_MODE === 'groq') requireDispatch(env)
   else if (env.LAB_MODE !== 'offline' || env.GITHUB_EVENT_NAME !== 'pull_request') throw Error('untrusted-dispatch')
   if (side && (env.LAB_SIDE !== side || (env.LAB_MODE === 'groq' && env.GITHUB_JOB !== side) ||
       ((side !== 'provider' || env.LAB_MODE !== 'groq') && 'GROQ_API_KEY' in env))) throw Error('untrusted-dispatch')
   if (!/^[1-9]\d*$/.test(env.GITHUB_RUN_ID) || !/^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT) ||
       !/^[0-9a-f]{40}$/.test(env.LAB_TRUSTED_SHA)) throw Error('untrusted-dispatch')
-  return env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT + '-' + env.LAB_TRUSTED_SHA
+  return env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT + '-' + env.LAB_TRUSTED_SHA +
+    (recoveryMode(env) ? '-recovery' : '')
 }
 
 export function channel(dir, side, env) {
   const identity = actionIdentity(env, side)
+  const cap = recoveryMode(env) ? recoveryLimits.calls : limits.calls
   if (!['factory', 'provider'].includes(side)) throw Error('channel-unconfirmed')
   const pair = generateKeyPairSync('x25519')
   const publicBytes = pair.publicKey.export({ type: 'spki', format: 'der' })
@@ -46,7 +49,7 @@ export function channel(dir, side, env) {
   let sent = 0
   let received = 0
   function send(data) {
-    if (++sent > limits.calls) throw Error('unexpected-request')
+    if (++sent > cap) throw Error('unexpected-request')
     const name = label(side, sent)
     const path = join(out, name)
     const hello = sent === 1 && side === 'factory'
@@ -58,7 +61,7 @@ export function channel(dir, side, env) {
     linkSync(path + '.partial', path)
   }
   async function receive() {
-    if (++received > limits.calls) throw Error('unexpected-request')
+    if (++received > cap) throw Error('unexpected-request')
     const name = label(peer, received)
     const file = join(dir, 'in', name)
     const end = performance.now() + 185000
@@ -113,19 +116,20 @@ export function client(link, manifest, record) {
   return { invoke, finish }
 }
 
-// A fixed seven-slot protocol, even if a failed visible check precludes a
+// A fixed four- or seven-slot protocol, even if a failed visible check precludes a
 // review. A skipped review consumes no call and cannot count as approval.
-export async function serve(link, createBroker, persist) {
+export async function serve(link, createBroker, persist, recovery = false) {
   let manifest
   let receipt
   const provider = createBroker((row, event) => {
     persist({ manifest, ...row }, event)
     receipt = { ...row }
   })
-  for (let slot = 1; slot <= limits.calls; slot++) {
+  const cap = recovery ? recoveryLimits.calls : limits.calls
+  for (let slot = 1; slot <= cap; slot++) {
     const packet = await link.receive()
     manifest ??= packet.manifest
-    const arm = slot === 1 ? 'smoke' : slot <= 4 ? 'baseline' : 'candidate'
+    const arm = slot === 1 ? 'smoke' : slot <= 4 && !recovery ? 'baseline' : 'candidate'
     const review = slot === 4 || slot === 7
     receipt = null
     try {

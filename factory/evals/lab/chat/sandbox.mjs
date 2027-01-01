@@ -61,7 +61,8 @@ export function sandboxArgs(slot, config) {
     '--ipc=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534',
     '--pids-limit=128', '--memory=768m', '--tmpfs=/tmp:rw,exec,nosuid,nodev,size=192m,mode=1777',
     '--log-driver=none', '-w', '/tmp', '--env=PATH=/usr/bin:/bin', '--env=HOME=/tmp', config.image.id,
-    '/usr/bin/node', '/factory/evals/lab/chat/inside.mjs', slot.arm, slot.runId, config.harness, slot.engine]
+    '/usr/bin/node', '/factory/evals/lab/chat/inside.mjs', slot.arm, slot.runId, config.harness, slot.engine,
+    ...(config.exercise === 'recovery' ? ['recovery'] : [])]
 }
 
 export function dispose(id) {

@@ -13,22 +13,25 @@ on:
       - 'factory/test/lab.test.js'
       - 'factory/test/chat-lab.test.js'
       - 'factory/test/groq-lab.test.js'
+      - 'factory/test/recovery-lab.test.js'
 
 permissions:
   contents: read
 
 jobs:
   groq-offline:
-    name: Groq protocol (${{ matrix.side }}, offline)
+    name: Groq protocol (${{ matrix.side }}, offline)${{ matrix.exercise == 'recovery' && ' recovery' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         side: [factory, provider]
+        exercise: [pair, recovery]
     env:
       LAB_MODE: offline
       LAB_SIDE: ${{ matrix.side }}
+      LAB_EXERCISE: ${{ matrix.exercise }}
       LAB_TRUSTED_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

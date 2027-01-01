@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { actionIdentity, channel, serve } from './channel.mjs'
 import { groq, observe, paced } from './groq.mjs'
-import { requireDispatch, revisions, synthetic } from './policy.mjs'
+import { limits, recoveryLimits, recoveryMode, repairProof, requireDispatch, revisions, synthetic } from './policy.mjs'
 import { broker, reason } from './protocol.mjs'
 
 // The provider runner never imports or runs a generated solution. The only
@@ -10,26 +10,29 @@ import { broker, reason } from './protocol.mjs'
 async function provideAnswers(env, dir) {
   const wire = channel(join(env.RUNNER_TEMP, 'lab-wire'), 'provider', env)
   synthetic()
+  const recovery = recoveryMode(env)
+  if (recovery) repairProof('')
   let provide
   if (env.LAB_MODE === 'groq') {
     requireDispatch(env)
     const send = paced(groq(env.GROQ_API_KEY))
     delete env.GROQ_API_KEY
-    provide = record => broker(send, record, observe)
+    const policy = recovery ? recoveryLimits : limits
+    provide = record => broker(send, record, (reply, stage, row) => observe(reply, stage, row, policy), recovery)
   } else {
     const { loadCases } = await import('../../lib/harness.mjs')
     const { here, revision } = await import('../isolation.mjs')
     const { fixture } = await import('./fixture.mjs')
     const [item] = loadCases(join(here, 'cases'), ['reservas'])
-    const answer = fixture(item, revision(process.cwd(), revisions.baseline), 'reference')
-    provide = record => broker(answer, record)
+    const answer = fixture(item, revision(process.cwd(), revisions.candidate), recovery ? 'recovery' : 'reference')
+    provide = record => broker(answer, record, null, recovery)
   }
   await serve(wire, provide, (row, event) => {
     // Strictly typed observations only. Retain indeterminate reservations
     // even if the consumer dies before acknowledging its answer.
     writeFileSync(join(dir, 'api-' + row.index + '.' + event + '.json'), JSON.stringify(row) + '\n',
       { flag: 'wx', flush: true, mode: 0o600 })
-  })
+  }, recovery)
 }
 
 async function main(env) {

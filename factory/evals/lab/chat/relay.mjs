@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSyn
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { actionIdentity } from './channel.mjs'
-import { requireDispatch, synthetic } from './policy.mjs'
+import { recoveryLimits, recoveryMode, repairProof, requireDispatch, synthetic } from './policy.mjs'
 
 // This helper has no API credentials or model transport. Repeating an
 // artifact lookup never repeats a provider operation.
@@ -33,6 +33,7 @@ async function relay() {
       if (git('rev-parse', 'refs/remotes/origin/main') !== env.GITHUB_SHA) throw Error()
     }
     synthetic()
+    if (recoveryMode(env)) repairProof('')
     mkdirSync(base, { mode: 0o700 })
     return
   }
@@ -45,7 +46,8 @@ async function relay() {
     if (readFileSync(done, 'utf8').trim() !== '0') throw Error()
     return
   }
-  if (!['factory', 'provider'].includes(side) || !/^[1-7]$/.test(index)) throw Error()
+  if (!['factory', 'provider'].includes(side) || !/^[1-7]$/.test(index) ||
+      (recoveryMode(env) && Number(index) > recoveryLimits.calls)) throw Error()
   const name = from => 'tmp-' + identity + '-' + from + '-' + index + '.bin'
   const peer = name(side === 'factory' ? 'provider' : 'factory')
   const incoming = join(base, 'download-' + index)

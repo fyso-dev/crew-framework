@@ -1,5 +1,5 @@
 name: Sesión del laboratorio
-description: Una prueba inicial y tres etapas solicitadas por Factory en cada revisión.
+description: Una prueba inicial y tres consultas por motor. La recuperación usa un solo motor.
 runs:
   using: composite
   steps:
@@ -7,27 +7,30 @@ runs:
       uses: ./.github/actions/lab-turn
       with:
         slot: '1'
-    - name: Plan base
+    - name: Primer plan
       uses: ./.github/actions/lab-turn
       with:
         slot: '2'
-    - name: Implementación base
+    - name: Implementación o corrección
       uses: ./.github/actions/lab-turn
       with:
         slot: '3'
-    - name: Revisión base
+    - name: Primera revisión del proveedor
       uses: ./.github/actions/lab-turn
       with:
         slot: '4'
     - name: Plan candidato
+      if: ${{ env.LAB_EXERCISE != 'recovery' }}
       uses: ./.github/actions/lab-turn
       with:
         slot: '5'
     - name: Implementación candidata
+      if: ${{ env.LAB_EXERCISE != 'recovery' }}
       uses: ./.github/actions/lab-turn
       with:
         slot: '6'
     - name: Revisión candidata
+      if: ${{ env.LAB_EXERCISE != 'recovery' }}
       uses: ./.github/actions/lab-turn
       with:
         slot: '7'

@@ -10,6 +10,7 @@ import { usageAttempts } from '../../src/usage.js'
 import { execute, readJson } from '../lib/harness.mjs'
 import { cleanup, fingerprint, harness, prepare, readFiles, save, sha } from './isolation.mjs'
 import { install, model } from './provider.mjs'
+import { finding } from './chat/control.mjs'
 
 export function contract(item, maxAttempts, context) {
   const { title, files, checks, criteria } = item.task
@@ -18,7 +19,7 @@ export function contract(item, maxAttempts, context) {
       worker: { provider: 'codex', model, network: false } } }
 }
 
-function observe(box, task, result, trial) {
+function observe(box, task, result, trial, recovery) {
   const runs = join(box.repo, '.git', 'crew-runs')
   const history = events(runs, task.id)
   const state = readJson(join(runs, task.id, 'state.json'))
@@ -30,6 +31,26 @@ function observe(box, task, result, trial) {
   const ids = runIds(runs)
   const starts = history.filter(event => event.type === 'plan').length
   trial.duplicates = starts && ids.includes(task.id) ? starts - 1 + ids.length - 1 : null
+  if (recovery) {
+    const initial = readJson(join(box.root, 'rejection.json'))
+    const first = history.indexOf(reviews[0])
+    const launches = history.filter(e => e.type === 'attempt' && e.stage === 'executing')
+    const instructions = history.filter(e => ['steered', 'plan-approved', 'pause-requested', 'awaiting-approval'].includes(e.type))
+    if (initial && initial.runId === task.id && initial.worktree === sha(state?.workspace?.cwd ?? '') &&
+        isDeepStrictEqual(initial.candidate, reviews[0]?.candidate) && reviews[0].verdict === 'changes-requested' &&
+        isDeepStrictEqual(reviews[0].findings, [finding]) && initial.feedback === fingerprint(finding) &&
+        isDeepStrictEqual(history.slice(0, first).filter(e => e.type === 'checked' &&
+          isDeepStrictEqual(e.candidate, initial.candidate)).map(e => e.command), task.checks)) {
+      trial.initial = { ...initial, visible: true }
+    }
+    // Only count the operator channels inside this isolated Factory run.
+    // There is no claim about outside help, setup or earlier lab development.
+    if (starts === 1 && state?.attempt === 1 && launches.length === 2 && first > history.indexOf(launches[0]) &&
+        first < history.indexOf(launches[1]) && launches.every((event, i) => event.attempt === i + 1 &&
+          isDeepStrictEqual(event.steering, { steeringHashes: [], steeringNames: [] }))) {
+      trial.operatorEvents = instructions.length
+    }
+  }
   trial.reviews = reviews.map(e => ({
     attempt: e.attempt, verdict: e.verdict, candidate: e.candidate?.digest,
     findings: e.findings?.map(finding => fingerprint(finding)) ?? null,
@@ -69,7 +90,12 @@ function observe(box, task, result, trial) {
   trial.worktree = sha(workspace.cwd)
   const captured = captureCandidate(workspace)
   const same = event => isDeepStrictEqual(event?.candidate, captured.candidate)
-  const checks = history.filter(e => e.type === 'checked' && same(e)).map(e => e.command)
+  if (recovery && (!trial.initial || trial.operatorEvents !== 0 || workers.length !== 2 ||
+      !isDeepStrictEqual(rows.map(r => r.kind).slice(0, 4), ['plan', 'worker', 'review', 'worker']))) {
+    return 'recovery-unconfirmed'
+  }
+  const finalHistory = recovery ? history.slice(history.indexOf(reviews[0]) + 1) : history
+  const checks = finalHistory.filter(e => e.type === 'checked' && same(e)).map(e => e.command)
   trial.candidate = captured.candidate
   trial.visible = isDeepStrictEqual(task.checks, checks)
   const pauses = ['review-exhausted', 'check-exhausted', 'check-repeated']
@@ -94,7 +120,7 @@ async function run(box, item, task, config, live, trial) {
     cwd: box.repo, env: box.env, timeout: config.timeoutSeconds * 1000,
   })
   trial.factoryMs = Math.round(performance.now() - started)
-  const evidence = observe(box, task, result, trial)
+  const evidence = observe(box, task, result, trial, live?.recovery)
   if (typeof evidence === 'string') return evidence
   const { captured, workspace } = evidence
   const { grade } = await import(pathToFileURL(join(item.path, 'check.mjs')))
@@ -107,6 +133,7 @@ async function run(box, item, task, config, live, trial) {
     return 'acceptance-unconfirmed'
   }
   trial.checks = checks
+  if (live?.recovery) trial.gradedAt = new Date().toISOString()
   if (item.id === 'reservas' && checks['invalid-input'] === false && inputFailure) trial.inputFailure = inputFailure
   trial.accepted = Object.values(checks).every(Boolean)
   return trial.accepted ? 'accepted' : 'acceptance-failed'

@@ -11,7 +11,9 @@ import { calibrate } from './calibration.mjs'
 
 // One immutable image, a different disposable container for each side.
 // No repository mount, provider config, network interface or host credentials.
-const [arm, id, expectedHarness, expectedEngine] = process.argv.slice(2)
+const [arm, id, expectedHarness, expectedEngine, exercise] = process.argv.slice(2)
+const recovery = exercise === 'recovery'
+if (exercise !== undefined && (!recovery || arm !== 'candidate')) throw Error('unexpected-guest')
 const [item] = loadCases(join(here, 'cases'), ['reservas'])
 if (!['baseline', 'candidate'].includes(arm) || process.getuid() !== 65534 ||
     Object.keys(process.env).some(key => !['PATH', 'HOME', 'HOSTNAME'].includes(key)) ||
@@ -33,10 +35,11 @@ const server = createServer(socket => {
 })
 server.listen(bridge)
 await once(server, 'listening')
-const result = await measure(item, revision, { id, ...contract(item, 1) },
-  { maxCalls: 3, timeoutSeconds: limits.factorySeconds, harness: expectedHarness }, { bridge })
+const result = await measure(item, revision, { id, ...contract(item, recovery ? 2 : 1) },
+  { maxCalls: recovery ? 5 : 3, timeoutSeconds: limits.factorySeconds, harness: expectedHarness },
+  { bridge, ...(recovery && { recovery: id }) })
 server.close()
 responses.close()
 process.stdin.unref()
-if (result.accepted !== null) result.scopeProbe = await calibrate(item, revision)
+if (!recovery && result.accepted !== null) result.scopeProbe = await calibrate(item, revision)
 process.stdout.write(JSON.stringify({ result }) + '\n')

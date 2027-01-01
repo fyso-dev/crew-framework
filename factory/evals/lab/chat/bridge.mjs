@@ -2,6 +2,7 @@ import { renameSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { readFiles } from '../isolation.mjs'
 import { digest, files, hash, parseAnswer, thread } from './policy.mjs'
+import { control } from './control.mjs'
 
 // Runs entirely in the networkless guest. Verify the actual plan in Factory's
 // worker handoff and the worktree read by its reviewer. Send only proofs.
@@ -15,8 +16,23 @@ export function proof(role, prompt) {
   return role + ' ' + hash(prompt.slice(start + marker.length, end))
 }
 
-export async function bridgeEvents(bridge, role, prompt) {
-  const message = proof(role, prompt)
+function apply(edits, names = files) {
+  for (const name of names) {
+    const tmp = '.' + name + '.tmp'
+    writeFileSync(tmp, edits[name], { flag: 'wx' })
+    renameSync(tmp, name)
+  }
+}
+
+export async function bridgeEvents(options, role, prompt, slot) {
+  const { bridge, recovery } = options
+  let message
+  if (recovery) {
+    const { recover } = await import('./gate.mjs')
+    message = recover(options, role, prompt, slot, apply)
+    if (Array.isArray(message)) return message
+  }
+  message ??= proof(role, prompt)
   const socket = createConnection(bridge)
   socket.write(message + '\n')
   let data = ''
@@ -26,12 +42,8 @@ export async function bridgeEvents(bridge, role, prompt) {
   let text = answer
   if (role === 'worker') {
     const edits = parseAnswer(role, JSON.stringify(answer))
-    // Like an editor, replace each tracked file atomically in the same directory.
-    for (const name of files) {
-      const tmp = '.' + name + '.tmp'
-      writeFileSync(tmp, edits[name], { flag: 'wx' })
-      renameSync(tmp, name)
-    }
+    if (recovery && files.slice(1).some(name => edits[name] !== control[name])) throw Error('invalid-edits')
+    apply(edits, recovery ? ['service.mjs'] : files)
     text = 'Edits applied'
   } else if (role === 'review') text = JSON.stringify(answer)
   return [

@@ -53,7 +53,7 @@ const header = (headers, field) => {
 }
 
 // A header mismatch can stop a pilot. Matching limits are not billing proof.
-export function observe(reply, stage, row) {
+export function observe(reply, stage, row, policy = limits) {
   if (reply.body?.model === model) row.model = model
   const usage = reply.body?.usage ?? {}
   const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = usage
@@ -77,7 +77,7 @@ export function observe(reply, stage, row) {
   if (rpd !== 100 || tpm !== 8000 || !count(remaining) || !count(tokens) || remaining > rpd || tokens > tpm) {
     throw Error('quota-unconfirmed')
   }
-  if (remaining < limits.calls - row.index) throw Error('quota')
+  if (remaining < policy.calls - row.index) throw Error('quota')
 }
 
 export function paced(send, { now = () => performance.now(), wait = delay } = {}) {
