@@ -16,6 +16,7 @@ import { continuationKinds, continuationOf, continuations, daguComplete, policyF
 import { cacheWarm, previousRound, roundPrompt, roundStage } from './review-round.mjs'
 import { redact } from './redact.mjs'
 import { errorCause, logError, transientError } from './flow-errors.mjs'
+import { authorizationMissing, captureRepositories, checkRun, gateApplies, requestAuthorization } from './authorizations.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskStatusOf, taskView } from './task-status.mjs'
 import { readTaskLinks } from '../tools/task-links.mjs'
@@ -573,6 +574,9 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
     actions?.length && 'For owner approval of '+actions.join(', ')+', stop before acting. End with:\nCREW_APPROVAL_REQUEST: {"action":"<id>","target":"<repo/branch or ticket>","commit":"<40-hex>","summary":"<scope>","risk":"<risk>"}\nCREW_RESULT: BLOCKED',
     'Only perform ' + status + '. Do not schedule or delegate.' +
       (grant ? (grant.action === 'merge' ? ' Only the exact approved merge is allowed.' : ' Never merge. No publication beyond the exact grant.') : ' Do not merge or publish.'),
+    run.authorization?.actions.includes('base-refresh') && 'Board-state row ' + run.authorization.row +
+      ' covers base-refresh: if the head changed only by merging the base, and review and QA passed on the new head, ' +
+      'pushing it needs no new owner decision. Any other change does. Never merge the pull request or force-push.',
     interactive ? interactiveEnding :
       'Give a concise handoff. End with exactly one standalone CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
     steps[step-1].plan && planStageInstruction,
@@ -653,6 +657,12 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   run.session = session
   run.retryAllowed = false
   if (steps[step-1].interactive && !humanResume && hasConversation(run)) await writeConversationCopy(state,run)
+  // Read now, so the prompt and the saved run say the same. The launch checks it again.
+  delete run.authorization
+  if (gateApplies(run)) {
+    const {covered,row,actions,repositories} = await checkRun(state,run)
+    if (covered) run.authorization = {row,actions,repositories}
+  }
   // Only a normal advance continues a review: a retry, a grant and every other continuation have their own session.
   const roundResume = !retry && !grant && !ciResume && !humanResume ? await warmRound(state,run) : null
   const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume,roundResume)
@@ -780,6 +790,12 @@ async function launchPolicy(state, steps, binding) {
   const policy = await policyFor(state)
   if (policy.requireBoard && binding === undefined) throw Error('This project requires a verified board item')
   validateFlowPath(steps,policy)
+  // The repositories the gate asks for must be reported before it.
+  const {before, repositoriesFrom} = policy.authorization ?? {}
+  const gate = steps.findIndex(step => step.status === before)
+  if (repositoriesFrom && gate > 0 &&
+      !steps.slice(0,gate).some(step => policy.requiredEvidence[step.status]?.includes(repositoriesFrom)))
+    throw Error('No stage before ' + before + ' is required to report "' + repositoriesFrom + '"')
   return policy
 }
 
@@ -829,10 +845,12 @@ function checkPrompts(state, run, spec) {
   // A plan that will not fit is named by the path of its copy, which has to fit too.
   const planner = run.steps.find(step => step.plan)
   const expected = planner && {status:planner.status,bytes:maxStagePlan,path:planCopy(state,run.task),text:'x'.repeat(maxText)}
+  // The line a base-refresh authorization adds has to fit too.
+  const authorized = run.policy?.authorization && {authorization:{row:99999999,actions:['base-refresh']}}
   for (const [index,{interactive}] of run.steps.entries()) {
-    const staged = {...run,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {}),
+    const staged = {...run,...authorized,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {}),
       ...(expected ? {stagePlan:expected} : {})}
-    if (spec.extends || interactive || planner) stagePrompt(staged,'handoff',true)
+    if (spec.extends || interactive || planner || authorized) stagePrompt(staged,'handoff',true)
     if (interactive) stagePrompt(staged,'',false,null,null,{round:999})
   }
 }
@@ -1119,6 +1137,15 @@ async function verifyClaimedJob(state, job, snapshot) {
   if (breach) throw Error(breach.kind === 'session' ? sessionCapReason : ticketBudgetReason)
   await requireIdle(state,run)
   await verifyReservedJob(state,job)
+  if (gateApplies(run)) {
+    const authorization = await checkRun(state,run)
+    if (!authorization.covered) throw Error(authorizationMissing + authorization.reason)
+    // The queued prompt already names a base-refresh row. It must still be the one that covers the stage.
+    if (run.authorization?.actions.includes('base-refresh') &&
+        (authorization.row !== run.authorization.row || !authorization.actions.includes('base-refresh')))
+      throw Error(authorizationMissing + 'base-refresh on board-state row ' + run.authorization.row +
+        ' changed after this stage was queued. Retry the stage.')
+  }
   if (afterDesign) await writeIssueBack(state,run)
   if (run.board && !run.ciResume && !run.humanResume) {
     // The scheduler holds the sole claim. Never hold a short-lived filesystem
@@ -1200,6 +1227,11 @@ async function check(state, run, identity = processIdentity) {
     return stop(state,run,lostStagePlan,true)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && limitReasons.includes(job.error))
     return stopOverLimit(state,run,job.error)
+  // Nothing was launched. The owner accepts the filed action and retries the stage.
+  if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error?.startsWith(authorizationMissing)) {
+    delete run.authorization
+    return stop(state,run,job.error + await requestAuthorization(state,run),true)
+  }
   // Nothing was launched. The person removes what is in the way, or puts the copy back, and retries the stage.
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
       (job.error === issueUnwritable || job.error?.startsWith(issueCopyLost + '. Restore '))) return stop(state,run,job.error,true)
@@ -1692,6 +1724,7 @@ async function acceptOutput(state,run,receipt) {
     const blocked = await blockOnInvalidBoardEvidence(state,run,evidence,last === 'CREW_RESULT: OK')
     if (blocked) return blocked
     rememberFlowDelivery(run,evidence,last === 'CREW_RESULT: OK')
+    if (last === 'CREW_RESULT: OK') captureRepositories(run,evidence)
     run.evidence = evidence
     run.handoff = evidence.summary
   }

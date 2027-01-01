@@ -127,21 +127,32 @@ export async function taskCommands(state, session) {
     templates.map(command => command.replaceAll(taskMarker,task)) : []}
 }
 
+// The owner authorization a project requires before a stage: see authorizations.mjs.
+function validAuthorization(value, codes, strict, requiredEvidence) {
+  if (!record(value) || Object.keys(value).some(key => !['before','actions','repositoriesFrom'].includes(key))) return false
+  const {before, actions, repositoriesFrom} = value
+  return codes.includes(before) && Array.isArray(actions) && actions.length > 0 && new Set(actions).size === actions.length &&
+    actions.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(id)) &&
+    (repositoriesFrom === undefined || (strict && typeof repositoriesFrom === 'string' &&
+      Object.values(requiredEvidence).some(fields => fields.includes(repositoriesFrom))))
+}
+
 export function parseFlowPolicy(value = {}, codes) {
-  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands} = value
-  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands'].includes(key)) ||
+  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands, authorization} = value
+  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands','authorization'].includes(key)) ||
       [strict,requireBoard,allowStandalone].some(flag => typeof flag !== 'boolean') ||
       !Array.isArray(approvalActions) || new Set(approvalActions).size !== approvalActions.length ||
       approvalActions.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) ||
       !record(requiredEvidence) || Object.entries(requiredEvidence).some(([key,fields]) =>
         !codes.includes(key) || !Array.isArray(fields) || fields.some(field => typeof field !== 'string' || !/^[\w-]{1,80}$/.test(field))) ||
       (allowedPaths !== undefined && (!Array.isArray(allowedPaths) || !allowedPaths.length || allowedPaths.some(path =>
-        !Array.isArray(path) || !path.length || path.some(code => !codes.includes(code))))))
+        !Array.isArray(path) || !path.length || path.some(code => !codes.includes(code))))) ||
+      (authorization !== undefined && !validAuthorization(authorization,codes,strict,requiredEvidence)))
     throw Error('Invalid flow policy')
   const commands = parseAgentCommands(agentCommands)
   // Left out when empty, so a run pinned before this setting existed still equals the same policy read now.
   return {strict,requireBoard,allowStandalone,requiredEvidence,approvalActions,allowedPaths,
-    ...(commands.length ? {agentCommands:commands} : {})}
+    ...(commands.length ? {agentCommands:commands} : {}), ...(authorization ? {authorization} : {})}
 }
 
 /** The command prefixes the agent of this reserved stage may run, from the policy its run pinned when it started. Never
