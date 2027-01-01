@@ -399,9 +399,13 @@ test('#32 a folder that is already a checkout is not ready while its creation ru
     const cut = await create('ETP-7')
     assert.equal(cut.status, 'incomplete')
     assert.doesNotMatch(cut.note, /remove|delete/i)
-    // bin/worktree run by hand records that it completed the folder.
+    assert.equal(payload(await call(f.handle, 'crew_status', {ticket:'ETP-7'})).worktree.ready, false)
+    // The answer names the way out for a project whose script does not write the journal.
+    assert.ok(cut.note.includes(`set "status" to "created" in ${journal}`), cut.note)
     await writeFile(journal, JSON.stringify({ticket:'ETP-7', status:'created'}))
     assert.equal((await create('ETP-7')).status, 'exists')
+    assert.equal(payload(await call(f.handle, 'crew_status', {ticket:'ETP-7'})).worktree.ready, true)
+    assert.equal(payload(await start(f.handle, 'ETP-7')).cwd, join(f.workspace, 'worktrees', 'ETP-7'))
     // A held lock blocks whatever the journal says.
     const lock = await acquireLock(f.state, 'ETP-7', process.pid, 'worktree-ETP-7')
     assert.equal((await create('ETP-7')).status, 'in_progress')

@@ -155,9 +155,10 @@ A ticket folder is not used while its creation holds the lock
 (`in_progress`), or when a creation was cut short and no end was recorded
 (`incomplete`). A creation that reported a failure does not block a folder that
 is already a checkout. Crew records each creation in
-`.crew/operator-chat/worktree-ETP-n.json` with `"status": "running"`; a
-`bin/worktree` run by hand that completes the folder, `--align-modules`
-included, sets `status` to `created` there.
+`.crew/operator-chat/worktree-ETP-n.json` with `"status": "running"`. Whoever
+completes the folder later sets `status` to `created` there: a `bin/worktree`
+that does it itself needs no further step, otherwise edit the file once the
+folder is complete.
 Set `factoryOnly: true` in the Etendo Factory configuration to display only
 native Factory transcripts in the Etendo feed. Archive older project state
 outside `.crew` before moving an existing project to a fresh history.

@@ -34,7 +34,7 @@ import { boardReviewContext, boardReviewSnapshotDefinition, boardSnapshotDefinit
   mcpBoardSnapshot, mcpSubmitBoardReview } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
 import { defaultWaitSeconds, maxWaitSeconds, waitForSession } from './session-wait.mjs'
-import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
+import { createTicketWorktree, creationOpen, readWorktreeJournal } from './worktree-action.mjs'
 import { operatorRuntime } from './operator-runtime.mjs'
 
 const object = (properties, required = []) => ({type:'object', properties, required, additionalProperties:false})
@@ -469,7 +469,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             if (!ticketPattern.test(at ?? '')) throw Error('An explicit ticket (ETP-n) is required')
             const registry = (await readRegistry(state))[at] ?? {chat:[], dev:[]}
             const feed = (await pageThreads(at, await readUiState(state, project), assignment)).map(item => item.sessionId)
-            const target = await launchTarget(workspace, at).catch(error => ({error:error.message, code:error.code}))
+            const found = await launchTarget(workspace, at).catch(error => ({error:error.message, code:error.code}))
+            // A checkout whose creation is running or was cut short is not usable yet; crew_create_worktree says what to do.
+            const target = !found.error && await creationOpen(state, at)
+              ? {error:'The creation of this worktree is still running or did not finish', code:'creation_unfinished'} : found
             // A ticket without a (usable) worktree still answers: it says so and how to create it, and lists known sessions as unknown.
             const ids = [...new Set([...registry.dev, ...feed])]
             const runs = await readRunCwds(state)
