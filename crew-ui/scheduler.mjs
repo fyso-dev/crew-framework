@@ -10,7 +10,7 @@
 // Delivery is at most once: a claimer that died after starting a dispatch leaves "unknown", which is never retried.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -23,6 +23,7 @@ import {
 } from './operator.mjs'
 import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
+import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
 
 export const maxPendingJobs = 50
@@ -39,23 +40,7 @@ const cancellationPath = (state, id) => join(directory(state, 'cancelled-series'
 const cancelled = (state, id) => stat(cancellationPath(state, id)).then(() => true).catch(error => { if (error.code === 'ENOENT') return false; throw error })
 const readJob = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null)
 const names = path => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error })
-const startHash = started => createHash('sha256').update(started ?? '').digest('hex').slice(0, 8)
-const missingStartHash = startHash()
-const queueOwnerPattern = /^(\d+)\.([a-f0-9]{8})\.[a-f0-9-]{36}$/
 let schedulerStart
-
-function pidMayBeAlive(pid) {
-  try { process.kill(pid, 0); return true }
-  catch (error) { return error.code !== 'ESRCH' }
-}
-
-async function claimOwnerMayBeAlive(pid, hash, identity) {
-  const owner = await identity(pid)
-  if (owner?.started && hash !== missingStartHash) return startHash(owner.started) === hash
-  // A failed ps lookup cannot prove the owner exited. Signal 0 checks only
-  // whether the PID still exists, without interrupting a running job.
-  return pidMayBeAlive(pid)
-}
 
 // Publish a fully formed, nonempty lock directory atomically. Only the
 // uniquely named owner entry is removed on release or proven owner death.
@@ -81,7 +66,7 @@ async function withQueueLock(state, operation) {
         if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error
       }
       const [entry] = await names(lock)
-      const match = queueOwnerPattern.exec(entry ?? '')
+      const match = ownerPattern.exec(entry ?? '')
       if (match) {
         const pid = Number(match[1])
         const live = pid === process.pid ? match[2] === hash || hash === missingStartHash || match[2] === missingStartHash :
@@ -91,7 +76,7 @@ async function withQueueLock(state, operation) {
       await delay(10)
     }
     for (const entry of await names(area)) {
-      const match = queueOwnerPattern.exec(entry)
+      const match = ownerPattern.exec(entry)
       if (match && !pidMayBeAlive(Number(match[1]))) await rm(join(area,entry), {recursive:true, force:true})
     }
     return await operation()
@@ -99,11 +84,6 @@ async function withQueueLock(state, operation) {
     if (held) await removeOwner(join(lock, owner))
     else await rm(prepared, {recursive:true, force:true})
   }
-}
-
-async function removeOwner(path) {
-  try { await rmdir(path) }
-  catch (error) { if (error.code !== 'ENOENT') throw error }
 }
 
 async function assertQueueSpace(state) {
