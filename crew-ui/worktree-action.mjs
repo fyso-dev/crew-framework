@@ -1,5 +1,6 @@
 // Explicit "create the ticket worktree" action. It only ever runs the workspace's own bin/worktree with a fixed argument
-// vector (the validated ticket, optionally --dry-run): no caller-supplied path, option or command reaches it.
+// vector (the validated ticket, optionally --dry-run): no caller-supplied path, option or command reaches it. A ticket
+// started on a repository also names it in CREW_REPOSITORY, one of the keys Crew accepts.
 // Existing worktrees are kept (idempotent), concurrent calls cannot start two creations, and a creation that was cut off
 // is reported with where it stopped instead of being deleted or retried over it.
 import { spawn } from 'node:child_process'
@@ -9,6 +10,7 @@ import { join } from 'node:path'
 
 import { withoutIssueToken } from './issue-origin.mjs'
 import { acquireLock, area, harnessEnv, ticketPattern, writeJson } from './operator.mjs'
+import { classifyLock } from './task-locks.mjs'
 import { launchTarget, within } from './placement.mjs'
 import { bounded } from './redact.mjs'
 import { ensureTicketSettings } from './ticket-settings.mjs'
@@ -33,27 +35,46 @@ export async function readWorktreeJournal(state, ticket) {
   try { return JSON.parse(await readFile(journalPath(state, ticket), 'utf8')) } catch { return null }
 }
 
+// No end was recorded for the last creation here: it is still going or was cut short. A bin/worktree that completes the
+// folder outside Crew records it by changing this status.
+const unfinished = journal => journal?.status === 'running'
+
+/** The root is a checkout before bin/worktree is done: is a creation holding its lock, or left open in the journal? */
+export async function creationOpen(state, ticket) {
+  const holder = await classifyLock(state, 'worktree-' + ticket)
+  return Boolean(holder && holder.state !== 'stale') || unfinished(await readWorktreeJournal(state, ticket))
+}
+
 /**
  * Creates (or confirms) the worktree of an explicit ticket.
  * status: exists | created | dry_run | in_progress | incomplete | failed. An error is thrown only for invalid requests.
  */
-export async function createTicketWorktree({workspace, state, ticket, dryRun = false, env = process.env, timeoutMs = worktreeTimeoutMs}) {
+export async function createTicketWorktree({workspace, state, ticket, repository, dryRun = false, env = process.env,
+  timeoutMs = worktreeTimeoutMs}) {
   if (!ticketPattern.test(ticket ?? '')) throw fail('An explicit ticket (ETP-n) is required', 'invalid_ticket', 400)
   const ready = await launchTarget(workspace, ticket).catch(error => ({error}))
-  if (!ready.error) return {ticket, status:'exists', created:false, worktree:ready.worktree, cwd:ready.cwd, note:'The worktree already exists and was kept unchanged.'}
+  const exists = ready.error ? null
+    : {ticket, status:'exists', created:false, worktree:ready.worktree, cwd:ready.cwd, note:'The worktree already exists and was kept unchanged.'}
+  // A folder is ready only without an open creation. That is read after the folder: a creation takes its lock and writes
+  // the journal before it makes it.
+  if (exists && !await creationOpen(state, ticket)) return exists
   const {root, path} = await script(workspace)
-  const childEnv = await withoutIssueToken(state, harnessEnv(env))
+  // Set even without a repository: a value Crew inherited must not reach the script.
+  const childEnv = await withoutIssueToken(state, harnessEnv(env, {CREW_REPOSITORY:repository}))
   const target = join(root, 'worktrees', ticket)
-  const present = await lstat(target).catch(() => null)
-  const journal = await readWorktreeJournal(state, ticket)
-  if (present) {
-    // Something is at the destination but it is not a usable worktree: a creation in flight or one that was cut off.
+  if (exists || await lstat(target).catch(() => null)) {
+    // Something is at the destination that cannot be used as it is: a creation in flight or one that was cut off.
     // bin/worktree refuses to touch an existing destination and so does this action: nothing is deleted or overwritten.
     const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket)
     if (!lock) return {ticket, status:'in_progress', created:false, path:target, note:'A worktree creation for this ticket is still running; check again shortly.'}
+    // Read under the lock: the creation may have ended since the first look.
+    const journal = await readWorktreeJournal(state, ticket)
     await lock.release()
-    return {ticket, status:'incomplete', created:false, path:target, reason:ready.error.message, lastAttempt:journal ?? undefined,
-      note:`${target} exists but is not a usable worktree. Nothing was changed. Inspect it, then remove it yourself or finish it with bin/worktree ${ticket} --align-modules.`}
+    if (exists && !unfinished(journal)) return exists
+    // A project script need not write the journal, so the way out of an open creation is part of the answer.
+    const close = unfinished(journal) ? ` Once the folder is complete, set "status" to "created" in ${journalPath(state, ticket)}.` : ''
+    return {ticket, status:'incomplete', created:false, path:target, reason:ready.error?.message, lastAttempt:journal ?? undefined,
+      note:`${target} ${exists ? 'was left by a creation that did not finish' : 'exists but is not a usable worktree'}. Nothing was changed and it may hold work in use. Inspect it and finish it with the project's own script.${close}`}
   }
   if (!['no_worktree'].includes(ready.error.code)) throw ready.error
   if (dryRun) {
