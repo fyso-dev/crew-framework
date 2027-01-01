@@ -73,6 +73,41 @@ test('retention runs at start and hourly, not per tick, and its failure never st
   assert.ok(errors.mock.calls.some(call => call.arguments[0] === 'Crew retention: full disk'))
 })
 
+test('insights are refreshed only with a median budget, one at a time, and their failure never stops dispatch', async t => {
+  const p = await project()
+  t.after(p.close)
+  t.mock.timers.enable({apis:['setInterval']})
+  const errors = t.mock.method(console, 'error', () => {})
+  const calls = [], passes = []
+  const start = insights => startScheduler({state:p.state, workspace:p.workspace, dispatch:recorder(calls), now:later(),
+    intervalMs:10, retentionMs:100, retention:async () => {}, insights})
+
+  const without = start(async () => { passes.push('unset') })
+  await without.tick()
+  await without.stop()
+  assert.deepEqual(passes, [])
+
+  await writeFile(join(p.state, 'workflow.json'), JSON.stringify({limits:{ticketMedianRatio:2}}))
+  const job = await newJob(p)
+  const failing = start(async state => { passes.push(state); throw Error('no report') })
+  await failing.tick()
+  await failing.stop()
+  assert.deepEqual(passes, [p.state])
+  assert.deepEqual(calls, [job.id])
+  assert.ok(errors.mock.calls.some(call => call.arguments[0] === 'Crew insights: no report'))
+
+  // A refresh still running is not joined by the next hourly one, and stop() aborts it.
+  passes.length = 0
+  const slow = start((state, {signal}) => {
+    passes.push(state)
+    return new Promise(done => signal.addEventListener('abort', done, {once:true}))
+  })
+  await until(() => passes)
+  t.mock.timers.tick(100)
+  await slow.stop()
+  assert.deepEqual(passes, [p.state])
+})
+
 test('a due time needs an explicit timezone, a real calendar date and the future', () => {
   const now = Date.parse('2030-01-01T00:00:00Z')
   assert.equal(parseDueTime('2030-01-02T10:00:00-03:00', now), Date.parse('2030-01-02T13:00:00Z'))
