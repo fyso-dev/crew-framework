@@ -39,6 +39,10 @@ Run `crew init` once at the project root. It creates `.crew/config.json`, `.crew
 
 Use `crew status` to see the project name, pinned framework version, installed version, exact-pin compatibility, and installed core instructions path. `crew update` advances to a compatible installed version without changing the project's purpose, history, or other config fields. It rejects downgrades and major-version changes.
 
+## Transfer a project profile
+
+Use `crew profile export` to describe portable project configuration, `crew profile preview` to check another installation, and `crew profile stage` to prepare inert candidate files. Nothing is activated. Profiles may be stored separately from the code repository. See [portable project profiles](docs/project-profile.md).
+
 ## Audit a project
 
 Run `crew audit --json` on a clean Git checkout to inspect the nine [Steward audit checks](docs/audit.md) and optional [project criteria](docs/audit.md#project-criteria). The report separates planned reviews, owner declarations, live and archived activity, and verified delivery evidence. Use `crew audit --record` to save the result privately for **Estado → Salud del proyecto**. Normal Steward sessions also record observations automatically. The panel separates the last attempt from the last complete report. If the code and private Crew state live in different directories, [verify their binding](docs/audit.md#choosing-the-project-and-source) before using `crew audit --state-root /private/project --workspace . --json`. Recurring findings become proposals for review. Keep the owner's decision, execution receipts and product acceptance separate.
