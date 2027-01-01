@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { startWebhookServer, verifyWebhookProject, webhookConfig } from '../src/webhook.js'
 import { readInbox } from '../src/inbox.js'
+import { dispatchWebhookInbox } from '../src/webhook-dispatch.js'
+import { queueRunId } from '../src/events.js'
 
 const secret = 'test-only-secret-0123456789-not-production'
 const privateBody = 'PAYLOAD_PRIVATE_CONTENT_DO_NOT_RECORD'
@@ -178,6 +180,8 @@ test('selected inbox issue uses authoritative single issue endpoint and preserve
   verifyWebhookProject(f.root,webhookConfig(modeInbox))
   f.git('remote','set-url','origin','https://github.com/owner/other.git')
   assert.throws(()=>verifyWebhookProject(f.root,webhookConfig(modeInbox)),/origin does not match/)
+  f.git('remote','set-url','--push','origin','https://github.com/owner/repo.git')
+  assert.throws(()=>verifyWebhookProject(f.root,webhookConfig(modeInbox)),/origin does not match/)
 })
 
 test('actual Factory CLI starts loopback receiver; mapped worker reads only the issue with no webhook secret or payload passed',async t => {
@@ -223,20 +227,28 @@ test('two listeners sharing the same Git state claim an issue once even with dif
   assert.deepEqual(calls,[7])
 })
 
-test('eligible webhook reserves exactly one native queue run and waits for human plan approval',async t => {
-  const f = gitFixture(t)
+async function ownerSockets(t,root) {
   // Run the real queue when the environment supports its owner socket. Do not disguise other errors.
   const probe = createServer()
   try {
     await new Promise((resolve,reject) => {
       probe.once('error',reject)
-      probe.listen(join(f.root,'probe.sock'),resolve)
+      probe.listen(join(root,'probe.sock'),resolve)
     })
   } catch (error) {
-    if (error.code === 'EPERM' || error.code === 'EACCES') return t.skip('Local sandbox forbids native queue Unix owner sockets')
+    if (error.code === 'EPERM' || error.code === 'EACCES') {
+      t.skip('Local sandbox forbids native queue Unix owner sockets')
+      return false
+    }
     throw error
   }
   await new Promise(resolve=>probe.close(resolve))
+  return true
+}
+
+test('eligible webhook reserves exactly one native queue run and waits for human plan approval',async t => {
+  const f = gitFixture(t)
+  if (!await ownerSockets(t,f.root)) return
   mkdirSync(join(f.root,'src'))
   writeFileSync(join(f.root,'src','example.js'),'// baseline\n')
   f.git('add','src/example.js')
@@ -292,4 +304,74 @@ process.stdin.on('end',()=>{
   await delay(100)
   assert.equal(runs().length,1)
   assert.deepEqual(launches(),[{planner:true,hasSecret:false,hasPayload:false}])
+})
+
+test('dispatch reports the failed native pass as nonzero and selects exactly the delivered issue',async t => {
+  const f = gitFixture(t), stop = new AbortController(), calls = []
+  const input = {root:f.root,directory:f.directory,config:modeInbox,number:7}
+  const pass = failed => async (options,config,signal,pin,selection) => {
+    calls.push({root:options.root,config,signal,pin,selection})
+    return failed
+  }
+  assert.equal(await dispatchWebhookInbox(input,stop.signal,pass(true)),1)
+  assert.equal(await dispatchWebhookInbox(input,stop.signal,pass(false)),0)
+  assert.equal(await dispatchWebhookInbox(input,stop.signal,pass(undefined)),0) // no eligible issue
+  assert.equal(calls.length,3)
+  for (const call of calls) {
+    assert.deepEqual(call.selection,{issueNumber:7})
+    assert.deepEqual(call.config,inbox)
+    assert.equal(call.root,f.root)
+    assert.equal(call.pin,undefined)
+  }
+  stop.abort()
+  assert.equal(await dispatchWebhookInbox(input,stop.signal,pass(false)),1)
+  assert.equal(calls.length,3)
+})
+
+test('eligible webhook native queue failure is durably recorded without retry or model launch',async t => {
+  const f = gitFixture(t)
+  if (!await ownerSockets(t,f.root)) return
+  mkdirSync(join(f.root,'src'))
+  writeFileSync(join(f.root,'src','example.js'),'// baseline\n')
+  f.git('add','src/example.js')
+  f.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','source')
+  f.write(authoritative(7))
+  // Reserve the exact branch in advance. Native startRun must fail before calling an agent.
+  const oldPath = process.env.PATH
+  let entry
+  try {
+    process.env.PATH = f.bin+':'+oldPath
+    ;[entry] = readInbox(f.root,inbox,'HEAD',{issueNumber:7})
+  } finally { process.env.PATH = oldPath }
+  f.git('branch','crew/'+queueRunId(entry.id,entry.revision))
+  const trace = join(f.root,'unexpected-provider')
+  writeFakeCli(join(f.bin,'codex'),`require('node:fs').writeFileSync(${JSON.stringify(trace)},'unexpected');process.exit(1)`)
+  const config = join(f.root,'webhook.json')
+  writeFileSync(config,JSON.stringify(modeInbox))
+  const child = spawn(process.execPath,[new URL('../bin/crew.js',import.meta.url).pathname,'webhook',config],
+    {cwd:f.root,env:f.env,stdio:['ignore','pipe','pipe']})
+  t.after(()=>{if (child.exitCode===null) child.kill('SIGTERM')})
+  let output = ''
+  child.stdout.on('data',chunk=>{output+=chunk})
+  await waitFor(()=>output.includes('/webhooks/github') || child.exitCode!==null)
+  const url = /http:\/\/127\.0\.0\.1:\d+\/webhooks\/github/.exec(output)[0]
+  assert.equal((await request(url)).status,202)
+  const storage = join(f.root,'.git','crew-runs','webhooks')
+  let result
+  await waitFor(()=>{
+    try {
+      const name = readdirSync(storage).find(name=>name.endsWith('-result.json'))
+      if (name) result = JSON.parse(readFileSync(join(storage,name),'utf8'))
+      return !!result
+    } catch { return false }
+  })
+  assert.equal(result.status,'pass-failed')
+  assert.equal(existsSync(trace),false)
+  assert.equal(f.rows().length,2,'one fixture read plus one authoritative dispatch read')
+  assert.equal((await request(url)).status,202)
+  await delay(100)
+  assert.equal(f.rows().length,2)
+  const exited = new Promise(resolve=>child.once('exit',resolve))
+  child.kill('SIGTERM')
+  assert.equal(await exited,0)
 })

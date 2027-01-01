@@ -23,6 +23,8 @@ export async function runInboxPass(options, config, signal, pinnedBase, selectio
   if (entries.length) {
     const failed = await runQueue(options, { tasks: entries, base: pinnedBase?.ref }, {
       once: true, signal, retainEntries: true, pinnedBase, inspectedBase,
+      // A selected issue is a one-shot trigger: its result must surface a failed native run.
+      reportFailure: selection?.issueNumber !== undefined,
     })
     if (!signal.aborted) {
       console.log('Inbox: cola procesada. Las revisiones ya registradas no se repiten.')

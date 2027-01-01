@@ -1,21 +1,30 @@
 // One native inbox pass per explicit webhook mapping, in an isolated child so slow GitHub reads and
 // agent work never delay the webhook HTTP listener. No delivery body or webhook secret is sent here.
+import { pathToFileURL } from 'node:url'
 import { runInboxPass } from './intake.js'
 import { codex } from './codex.js'
 import { claude } from './claude.js'
 import { verifyWebhookProject, webhookConfig } from './webhook.js'
 
-const stop = new AbortController()
-for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => stop.abort())
 const agents = {codex,claude}
-process.once('message',async ({root,directory,config,number} = {}) => {
+
+export async function dispatchWebhookInbox({root,directory,config,number} = {},signal,pass = runInboxPass) {
   try {
     config = webhookConfig(config)
-    if (config.mode !== 'inbox' || !Number.isSafeInteger(number) || number < 1) throw Error('Invalid dispatch')
+    if (signal.aborted || config.mode !== 'inbox' || !Number.isSafeInteger(number) || number < 1) return 1
     verifyWebhookProject(root,config)
-    await runInboxPass({root,directory,agent:input => agents[input.task.provider](input)},
-      config.inbox,stop.signal,undefined,{issueNumber:number})
-    process.exitCode = stop.signal.aborted ? 1 : 0
-  } catch { process.exitCode = 1 }
-  finally { if (process.connected) process.disconnect() }
-})
+    const failed = await pass({root,directory,agent:input => agents[input.task.provider](input)},
+      config.inbox,signal,undefined,{issueNumber:number})
+    return signal.aborted || failed === true ? 1 : 0
+  } catch { return 1 }
+}
+
+// Only the forked entry point registers process listeners. Importing the helper does not launch work.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const stop = new AbortController()
+  for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => stop.abort())
+  process.once('message',async input => {
+    process.exitCode = await dispatchWebhookInbox(input,stop.signal)
+    if (process.connected) process.disconnect()
+  })
+}
