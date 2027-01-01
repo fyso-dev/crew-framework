@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { parseFlowPolicy, parseTaskCommands, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { parseRouting } from './model-routing.mjs'
 
 export const taskStatusLabels = Object.freeze({
   unset:'Sin estado', planned:'Planificada', design:'Diseño', dev:'En desarrollo', review:'En revisión',
@@ -29,7 +30,7 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
 // `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
 export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy','taskCommands'].includes(key)) ||
+  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','routing','retry','requireEvidence','flowPolicy','taskCommands'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
@@ -47,8 +48,9 @@ export function workflow(config, error = null, extended = false) {
   const {roles = {}, retry, requireEvidence = []} = config
   if (!Array.isArray(requireEvidence) || requireEvidence.some(code => !codes.includes(code)))
     throw Error('Invalid workflow evidence requirements')
-  if (!record(roles) || Object.entries(roles).some(([code, role]) => !codes.includes(code) ||
-    typeof role !== 'string' || !identityPattern.test(role))) throw Error('Invalid workflow roles')
+  if (!record(roles) || Object.keys(roles).some(code => !codes.includes(code))) throw Error('Invalid workflow roles')
+  // taskRoles stays a map of names. Routes travel apart, and only when the project sets them.
+  const routed = parseRouting(roles, config.routing)
   if (retry !== undefined && (!record(retry) || !Array.isArray(retry.from) || !retry.from.length ||
     (retry.globalFlowLimit !== undefined && typeof retry.globalFlowLimit !== 'boolean') ||
     !Number.isSafeInteger(retry.limit) || retry.limit < 1 || !codes.includes(retry.to) ||
@@ -57,7 +59,9 @@ export function workflow(config, error = null, extended = false) {
       !transitions[code].includes(retry.to) || !transitions[code].includes(retry.escalate))))
     throw Error('Invalid workflow retry policy')
   const commands = parseTaskCommands(config.taskCommands)
-  return {...(commands.length ? {taskCommands:commands} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
+  return {...(commands.length ? {taskCommands:commands} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:routed.roles,
+    ...(Object.keys(routed.routes).length ? {taskRoutes:routed.routes} : {}),
+    ...(routed.routing ? {taskRouting:routed.routing} : {}), taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
 }
 
 export async function readWorkflow(state) {

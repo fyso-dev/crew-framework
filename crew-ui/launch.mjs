@@ -20,6 +20,7 @@ import {
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { builtin, effortArgs, efforts } from './model-routing.mjs'
 import { etendoFactoryTarget } from './factory-target.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
@@ -82,7 +83,7 @@ export async function launchProjectSession({adapters, session, ...options}) {
 }
 
 export async function launch(options) {
-  const {state, ticket, flow, flowJob, agent, model, resume, newSessionId} = options
+  const {state, ticket, flow, flowJob, agent, model, effort, resume, newSessionId} = options
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
   // Only a reserved flow stage sets agentCommands, engine and planFile: what a caller passes is replaced.
@@ -95,7 +96,7 @@ export async function launch(options) {
   return withTaskClaim(state, link?.key ?? ticket, async () => {
     if (flow) {
       if (!flowJob || flowJob.target.session !== ticket || flowJob.target.agent !== agent ||
-          flowJob.target.model !== model || flowJob.prompt !== options.prompt ||
+          flowJob.target.model !== model || flowJob.target.effort !== effort || flowJob.prompt !== options.prompt ||
           (resume ? (Boolean(flowJob.ciResume) === Boolean(flowJob.humanResume) || options.sessionId !== flowJob.nativeId || newSessionId !== undefined) :
             (Object.hasOwn(flowJob,'ciResume') || Object.hasOwn(flowJob,'humanResume') || flowJob.nativeId !== newSessionId)))
         throw Error('Expected the exact reserved flow attempt')
@@ -143,7 +144,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, effort, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -151,6 +152,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   if (engine === 'factory' && (resume || !['generic','etendo'].includes(adapter.id)))
     throw Error('The Factory engine requires a new reserved stage with a supported project adapter')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
+  if (effort !== undefined && !efforts.includes(effort)) throw Error('Invalid effort')
   if (newSessionId !== undefined && (resume || !uuidPattern.test(newSessionId))) throw Error('Invalid new session id')
   if (resume && (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId))) throw Error(`Unknown Claude session for this ${adapter.id === 'etendo' ? 'ticket' : 'session name'}`)
   // Etendo keeps its ticket rule (Crew's registry or the page's feed for that ticket). Every other scope is authorized only by
@@ -199,7 +201,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   if (flow && resume && (!priorLaunch || !previousLaunch || resumedPrior || previousLaunch.trustedSupervisor ||
       (previousLaunch.flowJobId ?? previousJobId) !== (priorLaunch.flowJobId ?? previousJobId) || previousLaunch.pid !== priorLaunch.pid ||
       previousLaunch.started !== priorLaunch.started || previousLaunch.ticket !== scope || previousLaunch.sessionId !== sessionId ||
-      previousLaunch.agent !== agent || previousLaunch.model !== model || previousLaunch.adapter !== adapter.id ||
+      previousLaunch.agent !== agent || previousLaunch.model !== model || previousLaunch.effort !== effort ||
+      previousLaunch.adapter !== adapter.id ||
       previousLaunch.cwd !== cwd || previousLaunch.root !== root || previousLaunch.worktree !== (target.worktree ?? root) ||
       priorLaunch.cwd !== cwd || priorLaunch.root !== root || priorLaunch.worktree !== previousLaunch.worktree))
     throw Error('Prior stage launch target or identity changed')
@@ -288,7 +291,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       ...(planFile ? ['Read(/' + literal(planFile) + ')'] : [])]
     const denied = agentCommands.length || ownTask.configured ?await protectedRules(state) : []
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
-    const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
+    const claude = [claudeBinary(env), '-p', '--model', model, ...effortArgs(effort), '--permission-mode', 'acceptEdits', '--mcp-config', config,
       ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
     const command = engine === 'factory' ? [process.execPath, factoryStage, '--session-id', id] : claude
     const run = adapter.invocation({workspace, scope, label, claude:command, target:{...target, cwd}, env})
@@ -319,7 +322,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // Starting work under an archived name brings it back to the page. The task is already running, so this never fails the launch.
     await restoreSession(state, scope).catch(fallback('session restore after launch'))
     const identity = await processIdentity(child.pid)
-    await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}),
+    await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, provider:builtin.provider, model, ...(effort ? {effort} : {}), label, resume:Boolean(resume), ...(exception ? {exception} : {}),
       ...(flowJobId ? {flowJobId,...offsets} : {}), ...(boardReview ? {boardReview} : {}),
       ...(steward && !gated ? {steward:true} : {}), ...(link ? {task:link.task, ...(link.stage ? {stage:link.stage} : {})} : {}), spawnedAt, at:new Date().toISOString()})
     if (boardReview) child.stdin.end(prompt)

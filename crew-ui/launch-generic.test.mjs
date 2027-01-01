@@ -17,6 +17,7 @@ import { createHandler } from './mcp-crew.mjs'
 import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeLaunchRecord, writeUiState } from './operator.mjs'
 import { boardScheduleGate, refreshBoardReport } from './board-operations.mjs'
 import { createDispatcher, listJobs, runDue, scheduleNew } from './scheduler.mjs'
+import { launchProjectSession } from './launch.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
@@ -317,6 +318,27 @@ test('a session without a task does not inherit the parent\'s, and Etendo projec
     await plain.close()
     await etendo.close()
   }
+})
+
+test('an effort reaches the CLI and the launch record on start and resume', async () => {
+  const p = await project()
+  try {
+    const {workspace,state,env} = p
+    const adapters = createAdapterRegistry({etendo:false, adapters:[]})
+    const launchAs = args => launchProjectSession({adapters, workspace, state, env, session:'app-3', agent:'token-saver', model:'sonnet', prompt:'x', chatIds:[], effort:'high', ...args})
+    const {sessionId} = await launchAs({})
+    const [first] = await until(p.claude)
+    assert.deepEqual(first.argv.slice(0, 6), ['-p', '--model', 'sonnet', '--effort', 'high', '--permission-mode'])
+    const record = await readLaunchRecord(state, 'app-3', sessionId)
+    assert.deepEqual([record.provider, record.effort], ['claude', 'high'])
+    await p.release('start','app-3')
+    await until(async () => !existsSync(lockPath(p,'session-app-3')))
+    await launchAs({resume:true, sessionId})
+    const resumed = await until(async () => (await p.claude()).find(call => call.argv.includes('--resume')))
+    assert.equal(resumed.argv[resumed.argv.indexOf('--effort') + 1], 'high')
+    await p.release('resume','app-3')
+    await assert.rejects(launchAs({effort:'max'}), /Invalid effort/)
+  } finally { await p.close() }
 })
 
 test('one call waits for a session to end, without stopping it or holding back other calls, and only for its own name', async () => {

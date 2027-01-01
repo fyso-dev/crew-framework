@@ -56,7 +56,7 @@ export async function readJson(path,limit = 2 * 1024 * 1024) {
 
 // --- Settings ----------------------------------------------------------------------------------------------------
 
-export const defaults = {flow:'delivery',model:'sonnet',
+export const defaults = {flow:'delivery',
   statuses:{queue:['Dev'],dev:'Dev',ready:'Review',reopen:['Review'],qa:'QA',blocked:'Blocked',merged:'Merged'},
   frozen:['Plan','Approval','Doc'],maxAttempts:3,exclude:[],requireUnassigned:true,checkouts:{},requiredWorkflows:{},note:'',
   merge:{}}
@@ -71,7 +71,7 @@ export function checkConfig(data) {
   const {board,statuses} = config
   if (!/^[a-z0-9][a-z0-9-]{0,38}$/i.test(board?.owner ?? '') || !Number.isSafeInteger(board?.number) || board.number < 1)
     bad('board necesita owner y number')
-  if (!identityPattern.test(config.flow) || !/^[\w.-]{1,60}$/.test(config.model)) bad('flow o model')
+  if (!identityPattern.test(config.flow) || (config.model !== undefined && !/^[\w.-]{1,60}$/.test(config.model))) bad('flow o model')
   if (!words(statuses.queue) || !statuses.queue.length || !words(statuses.reopen) ||
       ['dev','ready','qa','blocked','merged'].some(key => typeof statuses[key] !== 'string' || !statuses[key])) bad('statuses')
   if (statuses.queued !== undefined && !statuses.queue.includes(statuses.queued)) bad('statuses.queued debe ser una columna de statuses.queue')

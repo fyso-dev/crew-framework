@@ -17,6 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import { assertStandalone, guardsSession, policyFor, validCiResume, validHumanResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { daguUnavailable } from './dagu.mjs'
+import { efforts } from './model-routing.mjs'
 import { launchProjectSession, reservedAdapters } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
@@ -197,10 +198,11 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
 }
 
 /** Starts a new conversation with a configured role, through the project launcher. */
-export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, now = Date.now()}) {
+export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, effort, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, now = Date.now()}) {
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role for the new conversation (.crew/agents)')
   const chosen = model ?? caller?.model
   if (typeof chosen !== 'string' || !modelPattern.test(chosen)) throw Error('A Claude model is required: opus, sonnet, haiku, fable or a claude-* id')
+  if (effort !== undefined && !efforts.includes(effort)) throw Error('Invalid effort')
   const name = session ?? 'scheduled-' + randomUUID().slice(0, 8)
   if (typeof name !== 'string' || !identityPattern.test(name)) throw Error('Invalid session name')
   const owner = adapter ?? (caller?.session === name ? caller.adapter : undefined)
@@ -212,7 +214,7 @@ export async function scheduleNew({workspace, state, caller, at, agent, prompt, 
       origin?.session !== name || agent === 'supervisor'))
     throw Error('Only a reserved stage can resume after an answer')
   const resume = ciResume ?? humanResume
-  const target = {kind:resume ? 'claude-session' : 'new-session', session:name, agent, model:chosen,
+  const target = {kind:resume ? 'claude-session' : 'new-session', session:name, agent, model:chosen, ...(effort ? {effort} : {}),
     ...(owner ? {adapter:owner} : {}), ...(resume ? {sessionId:resume.sessionId} : {})}
   return create(state, {at, now, prompt, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, target,
     origin:origin ?? (caller ? {session:caller.session ?? 'operator', ...(caller.agent ? {agent:caller.agent} : {})} : undefined)})
@@ -482,11 +484,11 @@ async function runScheduledJobs({state, workspace, dispatch, now, identity, flow
 export function createDispatcher({workspace, state, env = process.env, etendo = false, operator = true, adapters, kinds = {}}) {
   const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
   const launch = async (job, resume) => {
-    const {session, agent, model, sessionId, adapter} = job.target
+    const {session, agent, model, effort, sessionId, adapter} = job.target
     const registry = await reservedAdapters({adapter,etendo,adapters,env})
     if (adapter && registry.resolve(session).id !== adapter) throw unavailable(`Launch adapter "${adapter}" is not loaded in this server`)
     const result = await launchProjectSession({adapters:registry, workspace, state, flowJob:job, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
-      agent, model, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
+      agent, model, effort, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
     return {session, sessionId:result.sessionId, pid:result.pid}
   }
   const handlers = {

@@ -329,6 +329,12 @@ test('Sigue names the task whose blocked flow is resumed next, while another flo
   assert.equal(status.next,'app-2 · reanuda su flujo detenido')
 })
 
+test('a board with no model leaves the choice to the flow routing', () => {
+  assert.equal(config.model,undefined)
+  assert.equal(checkConfig({board:config.board,model:'opus'}).model,'opus')
+  assert.throws(() => checkConfig({board:config.board,model:''}),/model/)
+})
+
 test('the owner note and the facts about the card open the prompt and are never cut', () => {
   const note = 'x'.repeat(300)
   const settings = checkConfig({board:config.board,note,checkouts:{app:'/' + 'c'.repeat(200)}})

@@ -305,6 +305,65 @@ test('rejection follows the configured return once, then stops until explicit re
   assert.equal((await p.view()).status,'completed')
 })
 
+const routes = p => p.dispatched.map(job => [job.target.model,job.target.effort])
+
+test('each stage runs with the model and effort of the project, pinned when the flow starts', async t => {
+  const p = await project(t,[dev,review])
+  const config = effort => writeFile(join(p.state,'workflow.json'),JSON.stringify({routing:{model:'opus',effort:'low'},
+    roles:{dev:{agent:'developer',model:'haiku',effort},review:'reviewer'}}))
+  await config('high')
+  await startFlow(p.options)
+  await config('medium')
+  await p.tick('BLOCKED')
+  await advanceFlows(p.state)
+  const blocked = await p.view()
+  await p.retry(blocked.attemptId)
+  for (let stage = 0; stage < 2; stage++) {
+    await p.tick()
+    await advanceFlows(p.state)
+  }
+  assert.deepEqual(routes(p),[['haiku','high'],['haiku','high'],['opus','low']])
+  assert.deepEqual((await p.view()).routes,
+    [{provider:'claude',model:'haiku',effort:'high'},{provider:'claude',model:'opus',effort:'low'}])
+})
+
+test('a run saved before routes still advances with its step and launch models', async t => {
+  const p = await project(t,[{...dev,model:'haiku'},review])
+  await startFlow(p.options)
+  const path = join(p.state,'flows',task + '.json')
+  const {routes:pinned, ...old} = JSON.parse(await readFile(path,'utf8'))
+  assert.equal(pinned.length,2)
+  // The queued job of this run already carries the same model and no effort.
+  await writeJson(path,old)
+  await p.tick()
+  await advanceFlows(p.state)
+  await p.tick()
+  assert.deepEqual(routes(p),[['haiku',undefined],['sonnet',undefined]])
+})
+
+test('a queued job whose effort differs from the reservation is refused', async t => {
+  const p = await project(t,[{...dev,effort:'high'}])
+  await startFlow(p.options)
+  const [job] = await listJobs(p.state)
+  assert.equal(job.target.effort,'high')
+  const path = join(p.state,'scheduler','pending',job.id + '.json')
+  const saved = JSON.parse(await readFile(path,'utf8'))
+  await writeJson(path,{...saved,target:{...saved.target,effort:'low'}})
+  await p.tick()
+  assert.equal(p.dispatched.length,0)
+})
+
+test('an unsupported effort or provider stops a flow before anything is reserved', async t => {
+  const p = await project(t)
+  for (const [config,message] of [[{routing:{effort:'max'}},/routing\.effort/],
+    [{roles:{dev:{agent:'developer',provider:'openai'}}},/roles\.dev\.provider/]]) {
+    await writeFile(join(p.state,'workflow.json'),JSON.stringify(config))
+    await assert.rejects(startFlow(p.options),message)
+  }
+  assert.deepEqual(await listJobs(p.state),[])
+  assert.equal(p.dagu.starts.length,0)
+})
+
 test('only the verified pre-launch status refusal is recoverable after restoration', async t => {
   const p = await project(t)
   const first = await startFlow(p.options)

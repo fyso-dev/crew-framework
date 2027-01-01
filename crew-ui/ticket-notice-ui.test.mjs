@@ -631,6 +631,17 @@ test('a running stage, a pending one and repeated attempts have their own marks 
   assert.equal(spoken(pending), 'Publicación, Pendiente')
 })
 
+test('a stage names the route pinned for it, and a run without routes names none', () => {
+  const page = stagePage('blocked', {edit:sample => {
+    sample.flows[0].routes = [{provider:'claude',model:'opus',effort:'high'},null,{provider:'claude',model:'sonnet'}]
+  }})
+  const titles = page.steps().map(step => step.title)
+  assert.match(titles[0], / · claude · opus · high$/)
+  assert.doesNotMatch(titles[1], /claude/)
+  assert.match(titles[2], / · claude · sonnet$/)
+  assert.ok(stagePage('blocked').steps().every(step => !step.title.includes('claude')))
+})
+
 test('a stage with a readable conversation links to it, and one without is plain text', () => {
   const page = stagePage('blocked', {edit:sample => { sample.events = sample.events.filter(event => event.sessionId !== sessionOf(1)) }})
   const [unlinked, ...linked] = page.steps()
