@@ -19,7 +19,7 @@ export function contract(item, maxAttempts, context) {
       worker: { provider: 'codex', model, network: false } } }
 }
 
-function observe(box, task, result, trial, recovery) {
+function observe(box, task, result, trial, recovery, learning) {
   const runs = join(box.repo, '.git', 'crew-runs')
   const history = events(runs, task.id)
   const state = readJson(join(runs, task.id, 'state.json'))
@@ -31,11 +31,15 @@ function observe(box, task, result, trial, recovery) {
   const ids = runIds(runs)
   const starts = history.filter(event => event.type === 'plan').length
   trial.duplicates = starts && ids.includes(task.id) ? starts - 1 + ids.length - 1 : null
+  const launches = history.filter(e => e.type === 'attempt' && e.stage === 'executing')
+  const instructions = history.filter(e => ['steered', 'plan-approved', 'pause-requested', 'awaiting-approval'].includes(e.type))
+  if (learning && starts === 1 && state?.attempt === 1 && launches.length === 1 && launches[0].attempt === 1 &&
+      isDeepStrictEqual(launches[0].steering, { steeringHashes: [], steeringNames: [] })) {
+    trial.operatorEvents = instructions.length
+  }
   if (recovery) {
     const initial = readJson(join(box.root, 'rejection.json'))
     const first = history.indexOf(reviews[0])
-    const launches = history.filter(e => e.type === 'attempt' && e.stage === 'executing')
-    const instructions = history.filter(e => ['steered', 'plan-approved', 'pause-requested', 'awaiting-approval'].includes(e.type))
     if (initial && initial.runId === task.id && initial.worktree === sha(state?.workspace?.cwd ?? '') &&
         isDeepStrictEqual(initial.candidate, reviews[0]?.candidate) && reviews[0].verdict === 'changes-requested' &&
         isDeepStrictEqual(reviews[0].findings, [finding]) && initial.feedback === fingerprint(finding) &&
@@ -83,6 +87,7 @@ function observe(box, task, result, trial, recovery) {
       rows.some((row, i) => row.provider !== 'codex' || row.model !== model ||
         row.kind !== trial.attempts[i].role || !trial.attempts[i].session)) return 'dispatch-unconfirmed'
   trial.retries = workers.length - 1
+  if (learning && trial.operatorEvents !== 0) return 'run-unconfirmed'
   const { workspace, outcome } = state
   if (dirname(workspace.cwd) !== box.temp || workspace.branch !== 'crew/' + task.id ||
       workspace.base !== trial.seed) return 'workspace-mismatch'
@@ -120,12 +125,15 @@ async function run(box, item, task, config, live, trial) {
     cwd: box.repo, env: box.env, timeout: config.timeoutSeconds * 1000,
   })
   trial.factoryMs = Math.round(performance.now() - started)
-  const evidence = observe(box, task, result, trial, live?.recovery)
+  const learning = config.exercise === 'learning'
+  const evidence = observe(box, task, result, trial, live?.recovery, learning)
   if (typeof evidence === 'string') return evidence
   const { captured, workspace } = evidence
   const { grade } = await import(pathToFileURL(join(item.path, 'check.mjs')))
   let inputFailure
-  const checks = grade(readFiles(workspace.cwd, task.files), detail => { inputFailure = detail })
+  const files = readFiles(workspace.cwd, task.files)
+  const checks = grade(files, detail => { inputFailure = detail })
+  if (learning) trial.holdoutProof = await config.probe(files['service.mjs'], captured.candidate.digest)
   requireSameCandidate(captured, captureCandidate(workspace))
   if (!checks || !Object.keys(checks).length ||
       !isDeepStrictEqual(Object.keys(checks).sort(), Object.keys(item.acceptance).sort()) ||
@@ -135,6 +143,7 @@ async function run(box, item, task, config, live, trial) {
   trial.checks = checks
   if (live?.recovery) trial.gradedAt = new Date().toISOString()
   if (item.id === 'reservas' && checks['invalid-input'] === false && inputFailure) trial.inputFailure = inputFailure
+  if (learning) return 'holdouts-pending'
   trial.accepted = Object.values(checks).every(Boolean)
   return trial.accepted ? 'accepted' : 'acceptance-failed'
 }

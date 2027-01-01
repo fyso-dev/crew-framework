@@ -236,7 +236,7 @@ test('the same isolated workflow selects one fixed protocol before any call and 
   const live = read('workflows/groq-lab.yml')
   const offline = read('workflows/learning-lab.yml')
   const turns = read('actions/lab-exchange/action.yml')
-  const scope = /\[pair, recovery\]/
+  const scope = /\[pair, recovery, learning\]/
   assert.match(live, scope)
   assert.match(offline, scope)
   assert.match(live, /LAB_EXERCISE: .*inputs\.exercise/)

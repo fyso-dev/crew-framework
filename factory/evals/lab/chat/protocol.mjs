@@ -1,4 +1,5 @@
 import { budgetFor, digest, errors, hash, limits, model, parseAnswer, recoveryLimits, repairProof, requestFor, reservationTokens, stages } from './policy.mjs'
+import { assignment, studyMemory } from './study.mjs'
 
 export const reason = e => errors.includes(e?.message) ? e.message : 'provider-unconfirmed'
 
@@ -21,7 +22,11 @@ export function parseCompletion(stage, reply, recovery = false, expectedModel = 
 
 // A trusted transport can fix its own wire representation and token policy
 // once per broker. Neither is selected by a packet or a model response.
-export function broker(complete, record, observe, recovery = false, transport = null) {
+export function broker(complete, record, observe, recovery = false, transport = null, pair = 0) {
+  if (pair !== 0) {
+    if (recovery || transport) throw Error('unexpected-request')
+    studyMemory(pair)
+  }
   const policy = recovery ? recoveryLimits : limits
   const reservation = transport?.reservation ?? (recovery ? recoveryLimits.totalTokens : reservationTokens)
   const estimate = transport?.estimate ?? budgetFor
@@ -43,7 +48,8 @@ export function broker(complete, record, observe, recovery = false, transport = 
     }
     let body
     try {
-      body = requestFor(stage, context, recovery)
+      const treated = pair !== 0 && stage === 'plan' && assignment(pair, arm) === 'on'
+      body = requestFor(stage, context, recovery, treated)
       if (transport) body = transport.encode(body)
     } catch (error) {
       // Only a failure while constructing this request proves non-dispatch.

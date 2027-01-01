@@ -6,6 +6,8 @@ import { fingerprint, save } from './isolation.mjs'
 import { explanation, inputFailure } from './diagnosis.mjs'
 import { budgetFor, controlHash, hash, model, recordedLimits, recoveryTokens, revisions, seedCommit, stages, thread } from './chat/policy.mjs'
 import { finding, rejectedControl } from './chat/control.mjs'
+import { assignment } from './chat/study.mjs'
+import { learningResult, verifyStudy } from './learning.mjs'
 
 const unknown = { interventions: null, avoidable: null, rescues: null, humanSeconds: null }
 const count = n => Number.isSafeInteger(n) && n >= 0
@@ -26,13 +28,16 @@ function read(path) {
 
 export function createPair(dir, config, revisions, repeats = 1) {
   const slots = []
+  const pair = config.exercise === 'learning' ? config.memory.pair : null
   for (let repeat = 1; repeat <= repeats; repeat++) {
     const order = config.exercise === 'recovery' ? ['candidate'] : repeat % 2 ? arms : ['candidate', 'baseline']
     for (const arm of order) {
       const { commit, engine } = revisions[arm]
-      slots.push({ runId: 'lab-' + randomUUID(), arm, repeat, commit, engine })
+      slots.push({ runId: 'lab-' + randomUUID(), arm, repeat: pair ?? repeat, commit, engine,
+        ...(pair && { condition: assignment(pair, arm) }) })
     }
   }
+  if (config.exercise === 'learning') verifyStudy(config, slots)
   const plan = { version: 1, experiment: randomUUID(), createdAt: new Date().toISOString(), config, slots }
   seal(join(dir, 'manifest.json'), plan)
   return plan
@@ -40,6 +45,7 @@ export function createPair(dir, config, revisions, repeats = 1) {
 
 export async function executePair(dir, measure) {
   const plan = read(join(dir, 'manifest.json'))
+  if (plan.config.exercise === 'learning') verifyStudy(plan.config, plan.slots)
   const manifest = fingerprint(plan)
   for (const slot of plan.slots) {
     const prefix = join(dir, slot.runId)
@@ -231,6 +237,10 @@ export function compare(dir, observations = []) {
   })
   const report = { experiment, config, runs, comparison: null }
   const recovery = config.exercise === 'recovery'
+  const learning = config.exercise === 'learning' || config.memory?.mode === 'learning' || slots.some(s => 'condition' in s)
+  if (learning && (!['chat-fixture', 'groq'].includes(config.provider) || recovery)) {
+    throw new UsageError('Par de aprendizaje incompatible')
+  }
   if (recovery) {
     verifyRecovery(config, runs)
     report.recovery = { complete: false }
@@ -247,6 +257,10 @@ export function compare(dir, observations = []) {
       run.networkMs = sum(rows.map(row => row.networkMs))
       run.withoutQuotaWaitMs = count(run.elapsedMs) && count(run.quotaWaitMs) && run.elapsedMs >= run.quotaWaitMs
         ? run.elapsedMs - run.quotaWaitMs : null
+    }
+    if (learning) {
+      report.learning = learningResult(report)
+      return report
     }
     if (!report.api.length || report.api.some(row => row.outcome !== 'ok')) return report
   }
@@ -282,15 +296,20 @@ export function summary(report) {
   for (const run of report.runs) {
     const failed = Object.entries(run.checks ?? {}).filter(([, pass]) => !pass).map(([id]) => id)
     const detail = inputFailure(config.case, run)
-    lines.push([run.arm + ' ' + run.repeat, run.commit, 'Factory ' + field(run.phase),
+    lines.push([(run.condition ?? run.arm) + ' ' + run.repeat, run.commit, 'Factory ' + field(run.phase),
       run.reason + (failed.length ? ' (' + failed.join(', ') + ')' : ''), run.elapsedMs == null ? 'tiempo sin dato' : run.elapsedMs + ' ms',
       ...(detail ? ['invalid-input · ' + explanation(detail)] : []),
+      ...(report.learning ? ['original ' + score(run.checks), 'variantes ' + score(run.holdouts),
+        'eventos de operador ' + field(run.operatorEvents)] : []),
       ...(config.provider === 'groq' ? ['espera por cuota (ms) ' + field(run.quotaWaitMs),
         'tiempo sin pausa por cuota (ms) ' + field(run.withoutQuotaWaitMs)] : []),
       'reintentos ' + field(run.retries), 'intervenciones ' + field(run.interventions),
       'tokens ' + field(run.input) + '/' + field(run.output), 'USD ' + field(run.usd), run.runId].join(' · '))
   }
-  if (report.recovery) {
+  if (report.learning) {
+    lines.push('Mismo motor · par ' + config.memory.pair + ' · orden ' + config.memory.order +
+      ' · ' + report.learning.signal + ' · una pareja no demuestra aprendizaje ni ahorro.')
+  } else if (report.recovery) {
     const [run] = report.runs
     lines.push('Recuperación · un solo brazo · primer candidato controlado · ' +
       (run.initial ? 'rechazo externo 6/7' : 'rechazo sin confirmar') + ' · ' +
@@ -301,4 +320,8 @@ export function summary(report) {
     ' → ' + comparison.candidate.accepted + '/' + comparison.candidate.runs +
     ' · diferencia de intervenciones evitables ' + field(comparison.delta.avoidable))
   return lines.join('\n')
+}
+
+function score(checks) {
+  return checks ? Object.values(checks).filter(Boolean).length + '/' + Object.keys(checks).length : 'sin dato'
 }

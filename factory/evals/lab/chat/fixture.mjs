@@ -24,6 +24,9 @@ export function fixture(item, source, scenario) {
     apply('reference.patch')
     if (scenario === 'false-positive') apply('negative.patch')
     edits = readFiles(box.repo, files)
+    // A plausible off-by-one error passes the seven historical checks.
+    if (scenario === 'holdout-miss') edits['service.mjs'] = edits['service.mjs']
+      .replace('quantity <= 0', 'quantity <= 0 || quantity >= Number.MAX_SAFE_INTEGER')
     // Exercise complete, formatted files with escaped quotes and UTF-8 names.
     // The original pilot retained usage and a size failure, not generated text.
     const tests = JSON.parse(edits['regression.json'])

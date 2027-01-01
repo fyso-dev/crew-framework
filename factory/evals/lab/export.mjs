@@ -5,6 +5,8 @@ import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
 import { explanation, inputFailure } from './diagnosis.mjs'
 import { controlHash, errors, model, recordedLimits, recoveryTokens, reservationTokens, revisions, stages } from './chat/policy.mjs'
+import { learningPair, registration, studyMemory } from './chat/study.mjs'
+import { learningResult } from './learning.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
 const number = value => Number.isFinite(value) && value >= 0 ? value : null
@@ -36,6 +38,7 @@ function operation(row) {
 function receipt(run) {
   return {
     runId: id(run.runId), through: digest(run.through), arm: pick(run.arm, ['baseline', 'candidate']),
+    ...('condition' in run && { condition: pick(run.condition, ['on', 'off']) }),
     commit: digest(run.commit), engine: digest(run.engine), repeat: number(run.repeat),
     candidate: digest(run.candidate?.digest), tree: digest(run.candidate?.tree), worktree: digest(run.worktree),
     phase: pick(run.phase, ['review', 'paused', 'failed', 'interrupted', 'awaiting-approval', 'active']),
@@ -146,11 +149,16 @@ export function exportEvidence(report, directory) {
   const chat = provider === 'chat-fixture' || provider === 'groq'
   const limits = recordedLimits(config)
   const recovery = config.exercise === 'recovery'
+  const learning = config.exercise === 'learning'
+  const study = learning ? registration() : null
+  if (learning && (!chat || !report.learning || report.comparison || !Array.isArray(report.api) ||
+      fingerprint(learningResult(report)) !== fingerprint(report.learning))) throw new UsageError('Par de aprendizaje incompatible')
   const reservation = recovery ? recoveryTokens : reservationTokens
-  const arms = recovery ? [revisions.candidate] : Object.values(revisions)
+  const arms = recovery ? [revisions.candidate] : learning ? [revisions.candidate, revisions.candidate] : Object.values(revisions)
   if (recovery && (!chat || config.control !== controlHash || config.reservationTokens !== reservation ||
       !report.recovery || report.comparison)) throw new UsageError('Recuperación incompatible')
-  if (chat && (config.model !== model || config.memory.mode !== 'off' || fingerprint(config.limits) !== fingerprint(limits) ||
+  if (chat && (config.model !== model || config.memory.mode !== (learning ? 'learning' : 'off') ||
+      fingerprint(config.limits) !== fingerprint(limits) ||
       runs.length !== arms.length || runs.some((run, i) => run.commit !== arms[i]) ||
       !Array.isArray(report.api))) throw new UsageError('Comparación de Groq incompatible')
   const { LAB_HEAD, LAB_BASE, LAB_TRUSTED_SHA, LAB_MODE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
@@ -161,7 +169,8 @@ export function exportEvidence(report, directory) {
   if ((LAB_TRUSTED_SHA || LAB_MODE) && (!chat || !actions || actions.run !== GITHUB_RUN_ID ||
       actions.attempt !== GITHUB_RUN_ATTEMPT || config.harnessCommit !== LAB_TRUSTED_SHA ||
       LAB_MODE !== (provider === 'groq' ? 'groq' : 'offline') ||
-      (process.env.LAB_EXERCISE ?? 'pair') !== (recovery ? 'recovery' : 'pair'))) {
+      (process.env.LAB_EXERCISE ?? 'pair') !== (config.exercise ?? 'pair') ||
+      (learning && learningPair(process.env) !== config.memory.pair))) {
     throw new UsageError('El informe de Groq no corresponde a este workflow')
   }
   if (LAB_HEAD || LAB_BASE) {
@@ -174,6 +183,8 @@ export function exportEvidence(report, directory) {
   const identity = { experiment: id(experiment), actions, case: item.id, seed: item.base }
   const tests = report.runs.map((run, i) => ({
     runId: runs[i].runId, commit: runs[i].commit, through: runs[i].through, visible: flag(run.visible),
+    ...(learning && { condition: runs[i].condition, candidate: runs[i].candidate,
+      holdouts: Object.fromEntries(study.ids.map(key => [key, flag(run.holdouts?.[key])])) }),
     ...(recovery && { candidate: runs[i].candidate, initial: run.initial ? {
       candidate: runs[i].initial.candidate, visible: flag(run.initial.visible),
       external: Object.fromEntries(Object.keys(item.acceptance).map(key => [key, flag(run.initial.checks?.[key])])),
@@ -187,7 +198,7 @@ export function exportEvidence(report, directory) {
     seed: item.base, harness: digest(config.harness), task: digest(config.task), criteria: digest(config.criteria),
     rubric: digest(config.rubric),
     provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive', 'invalid-input', 'oversized-review',
-      'recovery', 'still-invalid', 'bad-check', 'review-blocked']),
+      'recovery', 'still-invalid', 'bad-check', 'review-blocked', 'holdout-miss']),
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
     version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,
@@ -196,9 +207,13 @@ export function exportEvidence(report, directory) {
       reservationTokens: config.reservationTokens === reservation ? reservation : null,
       resourceLimits: flag(config.image.resources), freeDeclared: provider === 'groq' ? true : null,
       billingReceipt: null, actionsCostUsd: null }),
-    memory: { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },
+    ...(learning && { capacityDeclaredAt: date(config.capacityDeclaredAt) }),
+    memory: learning ? studyMemory(config.memory.pair) :
+      { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },
     maxAttempts: number(config.maxAttempts), maxCalls: number(config.maxCalls), timeoutSeconds: number(config.timeoutSeconds),
-  }, runs, compared: Boolean(report.comparison), ...(chat && { api: report.api.map(operation) }),
+  }, runs, compared: learning ? report.learning.complete : Boolean(report.comparison), ...(chat && { api: report.api.map(operation) }),
+  ...(learning && { learning: { ...learningResult(report), settings: study.settings, order: study.order,
+    requirement: study.requirement, reviewAfter: study.reviewAfter, scope: study.scope } }),
   ...(recovery && { recovery: { complete: report.recovery.complete === true, control: controlHash,
     stages: ['plan', 'controlled-input', 'independent-rejection', 'correction', 'review'] } }) }
   mkdirSync(directory, { mode: 0o700 })
@@ -206,8 +221,36 @@ export function exportEvidence(report, directory) {
   const results = { ...identity, visibleChecks: item.task.checks, tests }
   save(join(directory, 'test-results.json'), results)
   writeFileSync(join(directory, 'report.html'), html(evidence, results, item), { flag: 'wx', mode: 0o600 })
-  const render = recovery ? recoveryMarkdown : markdown
+  const render = recovery ? recoveryMarkdown : learning ? learningMarkdown : markdown
   writeFileSync(join(directory, 'report.md'), render(evidence, item, tests), { flag: 'wx', mode: 0o600 })
+}
+
+function learningMarkdown({ config, runs, learning, actions, api }, item, tests) {
+  const show = value => value ?? 'sin dato'
+  const score = data => Object.values(data).includes(null) ? 'sin dato' :
+    Object.values(data).filter(Boolean).length + '/' + Object.keys(data).length
+  return [
+    '# Factory · Memoria del plan · par ' + config.memory.pair + ' · ' + config.memory.order, '',
+    item.request, '', config.provider === 'groq' ? 'Groq · piloto solicitado' : 'Simulación sin inferencia · respuestas programadas',
+    '', 'Mismo motor, semilla limpia y controles externos. Solo varía la lección del plan. Una pareja no demuestra aprendizaje ni ahorro.',
+    '', '| Memoria | Resultado | Original | Variantes | Correcciones | Duplicados | Operador en Factory | Intervenciones | Evitables |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...runs.map((r, i) => '| ' + [r.condition, r.reason, score(tests[i].external), score(tests[i].holdouts),
+      r.retries, r.duplicates, r.operatorEvents, r.interventions, r.avoidable].map(show).join(' | ') + ' |'),
+    '', '| Memoria | Total ms | Espera ms | Sin espera ms | Entrada | Salida | USD |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    ...runs.map(r => '| ' + [r.condition, r.elapsedMs, r.quotaWaitMs, r.withoutQuotaWaitMs, r.input, r.output, r.usd]
+      .map(show).join(' | ') + ' |'),
+    '', '- Señal ' + learning.signal + ' · se requieren cuatro pares reales alternados y verificación independiente.',
+    '- Meta de 30 % menos intervenciones evitables por entrega aceptada, sin pérdida de calidad ni duplicados.',
+    '- Actions ' + show(actions?.run) + ' · intento ' + show(actions?.attempt) + ' · laboratorio ' + show(config.harnessCommit),
+    '- Motor ' + runs[0].commit + ' · semilla ' + config.seed + ' · modelo fijado ' + config.model,
+    '- Registro previo ' + config.memory.registration + ' · lección ' + config.memory.digest,
+    '- Variantes ' + config.memory.holdouts + ' · solo se publican identificadores y resultados.',
+    '- Hasta siete operaciones y ' + config.reservationTokens + ' tokens. Prueba inicial ' + show(api[0]?.total) + ' tokens.',
+    '- Inferencia y Actions sin comprobantes de importe. El uso simulado no representa consumo del modelo.',
+    ...runs.map(r => '- ' + r.condition + ' · ' + r.runId + ' · ' + show(r.through)), '',
+  ].join('\n')
 }
 
 function recoveryMarkdown({ config, runs: [run], recovery, actions, api }, item, [test]) {

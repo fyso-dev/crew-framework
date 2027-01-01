@@ -35,7 +35,9 @@ function memory(values) {
     if (!stat.isFile() || stat.size > 16000) throw Error()
     const bytes = readFileSync(file)
     if (sha(bytes) !== digest) throw Error()
-    const { approved, approvedBy, evidence, lesson } = JSON.parse(bytes)
+    const { approved, approvedBy, evidence, lesson, scope } = JSON.parse(bytes)
+    // A scoped experimental grant cannot authorize shared context across arms.
+    if (scope === 'reservas:planner-only') throw Error()
     if (approved !== true || ![approvedBy, evidence, lesson].every(text =>
       typeof text === 'string' && text.trim() && !text.includes('\0')) || Buffer.byteLength(lesson) > 12000) throw Error()
     return { mode: 'approved', digest, lesson }
@@ -84,8 +86,8 @@ function preflight() {
 async function experiment(options) {
   const [item] = loadCases(join(here, 'cases'), [options.case ?? 'reservas'])
   const repo = resolve(options.repo ?? join(here, '../../..'))
-  const revisions = { baseline: revision(repo, options.baseline), candidate: revision(repo, options.candidate) }
   const { lesson, ...snapshot } = memory(options)
+  const revisions = { baseline: revision(repo, options.baseline), candidate: revision(repo, options.candidate) }
   const target = resolve(options.out)
   if (!lstatSync(dirname(target), { throwIfNoEntry: false })) throw new UsageError('El directorio padre debe existir')
   const dir = join(realpathSync(dirname(target)), basename(target))
@@ -126,7 +128,8 @@ async function main(args) {
   const report = config.report ? compare(config.report, observations) : await experiment(config)
   if (config.export !== undefined) exportEvidence(report, config.export)
   console.log(config.json ? JSON.stringify(report, null, 2) : summary(report))
-  process.exitCode = !report.comparison && !report.recovery?.complete ? 2 : report.runs.every(run => run.accepted) ? 0 : 1
+  process.exitCode = !report.comparison && !report.recovery?.complete && !report.learning?.complete
+    ? 2 : report.runs.every(run => run.accepted) ? 0 : 1
 }
 
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {

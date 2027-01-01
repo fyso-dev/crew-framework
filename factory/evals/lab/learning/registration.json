@@ -1,0 +1,59 @@
+{
+  "schema": "crew-factory-learning/1",
+  "scope": "reservas:planner-only",
+  "sourceRun": "53081118039",
+  "excludedFromEvaluation": true,
+  "engine": {
+    "commit": "feceb2463c18e4dcf027e5c4273226e10511d65d",
+    "sha256": "017d194d44e29e701e69f74c14f9f1c14e38066e3587c139cf1896f1b7d708f1"
+  },
+  "seed": "68b8851dc9e89c0fc1b331eec5032e9e0dd89354",
+  "requirement": "5eae860d4a11d25f0556aed0fc605a43e6c85c0cb5b484a0503ea09d25bcec6a",
+  "task": "0183ba154fbc5708e6be18a09c62e68c84b906d244b34dbe7ca87dd46b98e589",
+  "criteria": "a4dcbbd6daba58e1055468c9b5ffc0d5e87a3df5958ae97521224817fddd84ae",
+  "rubric": "7fbc178ba0a6880f72a3a787f0be37b954a4f9ce7d0980c785f20648dd6bcdfb",
+  "lessonText": "508688ebf8dca52b3ab2d22455212a4f6f79d95aec2ffc0c3099f5237687ff48",
+  "holdouts": "a6f51fc6356d7ce2c79787ab819e4f90c7c8f6066a60fd4a82b3d24006412fc1",
+  "ids": [
+    "H1",
+    "H2",
+    "H3",
+    "H4"
+  ],
+  "order": [
+    "off-on",
+    "on-off",
+    "off-on",
+    "on-off"
+  ],
+  "settings": {
+    "provider": "groq",
+    "model": "openai/gpt-oss-120b",
+    "temperature": 0.1,
+    "seed": 188,
+    "reasoning": "low",
+    "limits": "dc59a106d4ca8f1a780c4ef2c54b62082810d5d676960f4083dc7c373f9787e1",
+    "attemptsPerArm": 1,
+    "secondsPerArm": 480,
+    "maxCalls": 7,
+    "reservationTokens": 39504,
+    "spacingMs": 61000
+  },
+  "plans": {
+    "off": "d66686e0113e51c8e3fc66e7e7c25740e8d660b6c822f06f99d869f26425eb64",
+    "on": "254d90fd09cd7525f1589f19ef0fda64e71db7994c91106fca5c4268f5db803b"
+  },
+  "primary": "First attempt with visible checks, approved exact candidate, all seven external checks and all four held-out sequences.",
+  "differential": "Only count a transfer win if both pass the original checks and only the treated arm passes all held-out checks.",
+  "reviewAfter": {
+    "completeLivePairs": 4,
+    "minimumTransferWinsPerOrder": 1,
+    "minimumAcceptedOn": 4,
+    "maximumDuplicates": 0,
+    "maximumOperatorEvents": 0,
+    "maximumCorrections": 0,
+    "minimumRelativeReductionInAvoidableInterventionsPerAcceptance": 0.3,
+    "coverage": "All starts including rejected deliveries. Both arms need accepted deliveries and a positive baseline rate. No substitution for missing observations."
+  },
+  "automaticAdoption": false
+}

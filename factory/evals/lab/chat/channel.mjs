@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { limits, recoveryLimits, recoveryMode, requireDispatch } from './policy.mjs'
 import { reason } from './protocol.mjs'
+import { learningPair } from './study.mjs'
 
 // The two runners have ephemeral X25519 keys. The only cleartext request
 // is the fixed smoke handshake. Neither the link key nor the provider key
@@ -31,8 +32,9 @@ export function actionIdentity(env, side) {
       ((side !== 'provider' || env.LAB_MODE !== 'groq') && 'GROQ_API_KEY' in env))) throw Error('untrusted-dispatch')
   if (!/^[1-9]\d*$/.test(env.GITHUB_RUN_ID) || !/^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT) ||
       !/^[0-9a-f]{40}$/.test(env.LAB_TRUSTED_SHA)) throw Error('untrusted-dispatch')
+  const pair = learningPair(env)
   return env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT + '-' + env.LAB_TRUSTED_SHA +
-    (recoveryMode(env) ? '-recovery' : '')
+    (pair ? '-learning-' + pair : recoveryMode(env) ? '-recovery' : '')
 }
 
 export function channel(dir, side, env) {

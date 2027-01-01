@@ -39,14 +39,26 @@ const row = (label, cells) => '<tr><th scope="row">' + label + '</th>' + cells.m
 const download = (file, data, label) => '<a download="' + file + '" href="data:application/json;charset=utf-8,' +
   encodeURIComponent(JSON.stringify(data, null, 2) + '\n') + '">' + label + ' ↓</a>'
 
+const side = run => run.condition ? (run.condition === 'off' ? 'Sin lección' : 'Con lección') :
+  run.arm === 'baseline' ? 'Base' : 'Candidata'
+const score = checks => Object.values(checks).includes(null) ? unknown :
+  Object.values(checks).filter(Boolean).length + '/' + Object.keys(checks).length
+
 function comparison(pair, tests, item, multiple) {
+  const result = run => tests.find(test => test.runId === run.runId)
+  const variants = result(pair[0]).holdouts
   const caption = multiple ? '<h3>Par ' + pair[0].repeat + '</h3>' : ''
   const table = (title, rows) => caption + '<table><thead><tr><th scope="col">' + title + '</th>' +
     pair.map(run => '<th scope="col"><a href="#' + run.runId + '">' +
-      (run.arm === 'baseline' ? 'Base' : 'Candidata') + '</a>' + code(run.commit.slice(0, 8)) + '</th>').join('') +
+      side(run) + '</a>' + code(run.commit.slice(0, 8)) + '</th>').join('') +
     '</tr></thead><tbody>' + rows.map(([name, render]) => row(name, pair.map(render))).join('') + '</tbody></table>'
   const metrics = table('Métrica', [
     ['Aceptación', run => verdict(run.accepted)],
+    ...(variants ? [
+      ['Controles originales', run => score(result(run).external)],
+      ['Variantes inéditas', run => score(result(run).holdouts)],
+      ['Eventos del operador en Factory', run => value(run.operatorEvents ?? null)],
+    ] : []),
     ['Fase de Factory', run => run.reason === 'not-started' ? 'Sin iniciar' : phase[run.phase] ?? unknown],
     ['Revisión final', run => review[run.reviews?.at(-1)?.verdict] ?? unknown],
     ['Tiempo total', run => value(run.elapsedMs, ' ms')],
@@ -56,7 +68,7 @@ function comparison(pair, tests, item, multiple) {
       ['Red y proveedor', run => value(run.networkMs, ' ms')],
     ] : []),
     ['Tiempo en Factory', run => value(run.factoryMs, ' ms')],
-    ['Reintentos', run => value(run.retries)],
+    [variants ? 'Correcciones' : 'Reintentos', run => value(run.retries)],
     ['Ejecuciones duplicadas', run => value(run.duplicates)],
     ['Intervenciones', run => value(run.interventions)],
     ['Evitables', run => value(run.avoidable)],
@@ -67,10 +79,10 @@ function comparison(pair, tests, item, multiple) {
     ['Tokens de salida', run => value(run.output)],
     ['Costo en USD', run => value(run.usd)],
   ])
-  const result = run => tests.find(test => test.runId === run.runId)
   const checks = table('Prueba', [
     ['Suite visible del servicio', run => verdict(result(run).visible)],
     ...Object.entries(item.acceptance).map(([key, label]) => [escape(label), run => verdict(result(run).external[key])]),
+    ...Object.keys(variants ?? {}).map(id => ['Variante reservada ' + escape(id), run => verdict(result(run).holdouts[id])]),
     ...(pair.some(run => result(run).external['invalid-input'] === false) ? [
       ['Primer desvío al validar entradas', run => result(run).inputFailure
         ? escape(explanation(result(run).inputFailure)) : unknown],
@@ -80,7 +92,7 @@ function comparison(pair, tests, item, multiple) {
 }
 
 function evidence(run) {
-  const label = run.arm === 'baseline' ? 'Base' : 'Candidata'
+  const label = side(run)
   const stages = run.attempts.map(row => (actor[row.role] ?? 'Etapa') +
     (row.provider ? ' (' + (turn[row.provider.turn] ?? 'sin confirmar') + ')' : row.finishedAt ? '' : ' (sin confirmar)'))
   return '<details id="' + run.runId + '"><summary>' + label + ' · par ' + run.repeat + ' · ' +
@@ -89,10 +101,12 @@ function evidence(run) {
       entry('Ejecución', code(run.runId)), entry('Inicio', when(run.startedAt)), entry('Fin', when(run.finishedAt)),
       entry('Etapas observadas', stages.join(' → ') || unknown), entry('Resultado', code(run.reason)),
       entry('Árbol candidato', code(run.tree)), entry('Recibo SHA-256', code(run.through)),
+      ...(run.condition ? [entry('Candidato revisado', code(run.reviews?.at(-1)?.candidate)),
+        entry('Candidato evaluado', code(run.gradedAt ? run.candidate : null)), entry('Evaluación', when(run.gradedAt))] : []),
     ].join('') + '</dl></details>'
 }
 
-function chatEvidence({ api, config, runs }) {
+function chatEvidence({ api, config, runs, learning }) {
   const real = config.provider === 'groq'
   const smoke = api[0]
   const error = api.find(row => row.outcome !== 'ok')
@@ -104,12 +118,17 @@ function chatEvidence({ api, config, runs }) {
       'Las respuestas están programadas. El tiempo incluye el intercambio de mensajes y no mide la velocidad del modelo.'}</p>
     <dl>
       ${entry('Modelo fijado', code(config.model) + ' · Chat Completions · esfuerzo bajo')}
+      ${learning ? entry('Configuración', 'Temperatura 0,1 · semilla del proveedor 188 · una entrega por lado, sin correcciones disponibles.') : ''}
+      ${learning && real ? entry('Reserva declarada', when(config.capacityDeclaredAt) + ' · cubre los dos lados. No acredita el saldo actual de la cuenta.') : ''}
+      ${learning ? entry('Consumo total', api.length && api.every(r => r.total !== null) && learning.complete
+        ? value(api.reduce((sum, r) => sum + r.total, 0), ' tokens con prueba inicial') : unknown) : ''}
       ${entry('Prueba inicial', smoke?.outcome === 'ok' ? real ? 'Respuesta OK · ' + value(smoke.total, ' tokens') : 'Respuesta OK simulada' : 'Sin confirmar')}
       ${entry('Protocolo', api.length + ' de hasta 7 operaciones reservadas, incluida la prueba inicial.' + (real ? '' : ' Sin conexión con Groq.'))}
       ${entry('Presupuesto', 'Hasta ' + number.format(config.reservationTokens ?? config.limits.pairTokens) + ' tokens en total. Se reserva margen de formato y se incluye el razonamiento en la salida. En modo real hay al menos 61 s entre solicitudes y 30 s de espera máxima por respuesta. Sin reintentos.')}
       ${config.limits.reviewPrefix ? entry('Revisión completa', 'Se verifican los primeros 2.059 bytes y se reservan 659 tokens para ese texto fijo. Cada byte posterior se cuenta como un token. El máximo es de 7.600 bytes y 7.608 tokens con formato y salida.') : ''}
       ${api.filter(row => row.stage === 'review' && row.budgetTokens !== null).map(row =>
-        entry(row.arm === 'baseline' ? 'Revisión de la base' : 'Revisión de la candidata',
+        entry(learning ? 'Revisión · ' + side(runs.find(run => run.arm === row.arm)) :
+          row.arm === 'baseline' ? 'Revisión de la base' : 'Revisión de la candidata',
           value(row.inputBytes) + ' bytes · ' + value(row.budgetTokens) + ' tokens reservados · ' +
           (real ? value(row.total) + ' tokens observados.' : 'Respuesta programada.'))).join('')}
       ${entry('Ritmo del piloto', 'Siete solicitudes ocupan al menos 366 s entre el primer y el último inicio. Es una pausa programada por cuota.')}
@@ -248,13 +267,33 @@ function recoveryHtml(report, results, item) {
 }
 
 // No external assets, scripts or requests. The downloads contain the same projected JSON as the ZIP.
+function learningNotes({ learning, config }) {
+  const signal = {
+    scripted: 'Aprendizaje sin medir', incomplete: 'Evidencia incompleta', tie: 'Empate en este par',
+    'original-not-passed': 'Falló un requisito previo', 'on-only': 'Ventaja puntual con la lección',
+    'off-only': 'Ventaja puntual sin la lección',
+  }[learning.signal]
+  return `<article class="panel accent"><div class="eyebrow">Par ${config.memory.pair} de 4 · ${config.memory.order}</div>
+    <h2>${signal}</h2>
+    <p>Se contrasta una práctica de diseño de pruebas. Solo el plan del brazo con memoria recibe la lección. El revisor y el evaluador no reciben la asignación.</p>
+    <p class="detail">Una pareja sirve para comprobar el método y observar un caso. No demuestra aprendizaje ni ahorro.</p>
+  </article>
+  <article class="panel"><h3>Umbral registrado antes del ensayo</h3>
+    <p>Cuatro pares reales, alternando el orden. La entrega con lección debe pasar siempre. Se pide una ventaja en las variantes por cada orden, con los siete controles originales aprobados en ambos lados.</p>
+    <p class="detail">Cero duplicados, correcciones y eventos de operador. Para evaluar la meta del 30 % menos de intervenciones evitables por entrega aceptada se necesitan observaciones completas y una tasa inicial positiva.</p>
+    <p class="detail">${learning.allChannelsObserved ? 'Hay observación de todos los canales para este par.' :
+      'Falta observación de todos los canales. Los eventos de Factory cubren solo su propia ejecución.'} La adopción requiere revisión independiente.</p>
+  </article>`
+}
+
 export function html(report, results, item) {
   if (report.recovery) return recoveryHtml(report, results, item)
-  const { runs, config, actions, compared } = report
+  const { runs, config, actions, compared, learning } = report
   const groq = config.provider === 'groq'
   const chat = groq || config.provider === 'chat-fixture'
   const simulated = config.provider === 'fixture' || config.provider === 'chat-fixture'
-  const label = groq ? 'Groq · piloto solicitado' : chat ? 'Groq simulado · sin inferencia' : simulated ? 'Proveedor simulado' : 'Piloto con Codex'
+  const label = groq ? 'Groq · piloto solicitado' : learning ? 'Simulación sin inferencia' :
+    chat ? 'Groq simulado · sin inferencia' : simulated ? 'Proveedor simulado' : 'Piloto con Codex'
   const accepted = runs.filter(run => run.accepted).length
   const ok = compared && accepted === runs.length
   const pairs = runs.filter(run => run.arm === 'baseline').map(base =>
@@ -275,6 +314,8 @@ export function html(report, results, item) {
       'El control externo comparó las respuestas de cada entrega con los resultados esperados.'
   const next = report.api?.at(-1)?.dispatch === 'pre-dispatch' ? 'Revisá el tamaño del mensaje antes de iniciar otro par. Conservá los archivos completos y los límites de cuota.' :
     !compared ? 'Revisá el recibo pendiente antes de iniciar otra tarea. Conservá la reserva para evitar un segundo despacho.' :
+    learning && simulated ? 'El primer par real requiere un main revisado y verde, plan Free vigente, al menos 39.504 tokens diarios disponibles, 7 solicitudes y 8.000 tokens por minuto sin uso concurrente.' :
+    learning ? 'Conciliá los recibos del proveedor. Conservá este resultado y verificá cuota e historial antes de otra repetición registrada.' :
     !ok ? 'Revisá el primer criterio fallido y la revisión asociada. Conservá este caso como regresión.' :
     chat && simulated ? 'El piloto real requiere una revisión confiable en main. Verificá el plan Free y la cuota de la organización antes del lanzamiento manual.' :
     simulated ? 'Para evaluar el modelo, corré un par con inferencia autorizada y registrá cada intervención humana.' :
@@ -296,7 +337,7 @@ export function html(report, results, item) {
 <main>
   <section class="panel hero">
     <div>
-      <div class="eyebrow">${label} · ${when(runs[0].startedAt ?? report.api?.[0]?.startedAt)}</div>
+      <div class="eyebrow">${learning ? 'Memoria del plan · ' : ''}${label} · ${when(runs[0].startedAt ?? report.api?.[0]?.startedAt)}</div>
       <h1>${escape(item.headline)}</h1>
       <p class="lead">${escape(item.request)}</p>
     </div>
@@ -307,8 +348,9 @@ export function html(report, results, item) {
   </section>
   <div class="grid">
     <section class="panel" id="comparacion">
-      <h2>Base y candidata</h2>
-      <p class="sub">${same ? 'Ambas revisiones tienen el mismo código de motor. Es una prueba de control.' :
+      <h2>${learning ? 'El plan con y sin lección' : 'Base y candidata'}</h2>
+      <p class="sub">${learning ? 'Mismo motor, semilla limpia y presupuesto. Las columnas siguen el orden de ejecución.' :
+        same ? 'Ambas revisiones tienen el mismo código de motor. Es una prueba de control.' :
         'Misma semilla, criterios y presupuesto. Cada lado parte de un repositorio limpio.'}</p>
       ${pairs.map(pair => pair.metrics).join('')}
       <p class="note">«Sin dato» indica falta de observación. Solo se muestra cero cuando se midió.</p>
@@ -319,13 +361,13 @@ export function html(report, results, item) {
         <p>${scope}</p>
         <p class="detail">${detail}</p>
       </article>
-      <article class="panel accent">
+      ${learning ? learningNotes(report) : `<article class="panel accent">
         <div class="eyebrow">Aprendizaje</div>
         <h2>${observed ? 'Muestra exploratoria' : 'Ahorro sin medir'}</h2>
         <p>La meta es reducir un 30 % las intervenciones evitables, mantener la calidad y evitar duplicados.</p>
         <p class="detail">${observed ? 'Esta muestra por sí sola no demuestra una mejora.' :
           'Falta una observación humana completa para poner a prueba esa hipótesis.'}</p>
-      </article>
+      </article>`}
       <article class="panel"><h3>Próximo paso</h3><p>${next}</p></article>
     </aside>
   </div>
@@ -339,11 +381,21 @@ export function html(report, results, item) {
     <h2>Configuración y evidencia</h2>
     <dl>
       ${entry('Experimento', code(report.experiment))}
-      ${actions ? entry('GitHub Actions', 'Run ' + actions.run + ' · intento ' + actions.attempt) : ''}
+      ${actions ? entry('GitHub Actions', learning ?
+        '<a href="https://github.com/fyso-dev/crew-framework/actions/runs/' + actions.run + '/attempts/' + actions.attempt +
+        '">Run ' + actions.run + ' · intento ' + actions.attempt + '</a>' : 'Run ' + actions.run + ' · intento ' + actions.attempt) : ''}
       ${entry('Proveedor', groq ? 'Groq · modelo solicitado ' + code(config.model) :
         simulated ? 'Simulado · ' + code(config.scenario) + ' · sin modelo' : 'Codex · modelo solicitado ' + code(config.model))}
       ${chat ? entry('Commit del laboratorio', code(config.harnessCommit)) + entry('Imagen SHA-256', code(config.image)) : ''}
       ${entry('Memoria', config.memory.mode === 'off' ? 'Desactivada' : 'Lección aprobada · ' + code(config.memory.digest))}
+      ${learning ? [
+        entry('Uso autorizado', 'Solo en el plan del laboratorio · Ari, supervisor del laboratorio. Sin adopción en memoria productiva.'),
+        entry('Origen de la hipótesis', '<a href="https://github.com/fyso-dev/crew-framework/pull/204/artifacts/2">Recuperación controlada #204</a> · fuera de la muestra.'),
+        entry('Registro previo', code(config.memory.registration)), entry('Variantes SHA-256', code(config.memory.holdouts)),
+        entry('Requerimiento', code(learning.requirement)), entry('Contrato del par', code(config.task)),
+        ...report.api.filter(r => r.stage === 'plan').map(r =>
+          entry('Plan · ' + side(runs.find(run => run.arm === r.arm)), code(r.request) + ' · ' + value(r.inputBytes, ' bytes'))),
+      ].join('') : ''}
       ${entry('Límite por lado', config.maxAttempts + (config.maxAttempts === 1 ? ' intento' : ' intentos') + ' · hasta ' + config.maxCalls + ' llamadas · ' + config.timeoutSeconds + ' s de Factory')}
       ${entry('Entorno', 'Node ' + escape(config.node ?? 'sin dato') + ' · Git ' + escape(config.git ?? 'sin dato') + (config.version ? ' · ' + escape(config.version) : ''))}
       ${entry('Semilla', code(config.seed))}

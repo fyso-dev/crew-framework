@@ -231,6 +231,8 @@ The [earlier comparison](../tests/fixtures/compare-plans.mjs) also exercises rev
 
 Use the [source-only learning lab](../factory/evals/lab/README.md) to compare two local Crew commits on a fresh inventory service. Both arms get the same case, isolated seed, budget, provider and optional approved lesson. An external check can reject a candidate after the visible tests and reviewer pass. Keep the experiment directory private. Use `--report` to inspect an interruption without dispatching another worker. Report human help only with complete observations tied to each receipt.
 
+For the separate [planner lesson experiment](../factory/evals/lab/learning/README.md), use the same pinned Factory engine twice. Only one planner receives the scoped practice. Preserve the registered order, originals and held-out checks. A single pair cannot establish learning or a reduction in human help.
+
 ### Paired provider trial
 
 The [paired harness](../tests/fixtures/paired-pilot.mjs) defaults to an offline provider. One verified training correction supplies the diagnostic. Each held-out input starts from the same training snapshot, draft, goal, model and single author. The order of `off` and `diagnostic` is randomized for the first pair and reversed for the second. Predetermined output hashes and a separate read-only reviewer grade the work without an arm label. No held-out outcome trains another arm.

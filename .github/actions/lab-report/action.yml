@@ -13,6 +13,7 @@ runs:
         cat "$public/report.md" >> "$GITHUB_STEP_SUMMARY"
         kind="$LAB_MODE"
         if [ "$LAB_EXERCISE" = recovery ]; then kind="$LAB_MODE-recovery"; fi
+        if [ "$LAB_EXERCISE" = learning ]; then kind="$LAB_MODE-learning-$LAB_LEARNING_PAIR"; fi
         echo "kind=$kind" >> "$GITHUB_OUTPUT"
         html="$public/crew-groq-$kind-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LAB_TRUSTED_SHA.html"
         mv "$public/report.html" "$html"

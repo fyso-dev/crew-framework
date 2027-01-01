@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { executable, harnessInputs, here } from '../isolation.mjs'
+import { holdoutGate } from '../holdouts.mjs'
 import { reason } from './protocol.mjs'
 import { limits } from './policy.mjs'
 
@@ -62,7 +63,7 @@ export function sandboxArgs(slot, config) {
     '--pids-limit=128', '--memory=768m', '--tmpfs=/tmp:rw,exec,nosuid,nodev,size=192m,mode=1777',
     '--log-driver=none', '-w', '/tmp', '--env=PATH=/usr/bin:/bin', '--env=HOME=/tmp', config.image.id,
     '/usr/bin/node', '/factory/evals/lab/chat/inside.mjs', slot.arm, slot.runId, config.harness, slot.engine,
-    ...(config.exercise === 'recovery' ? ['recovery'] : [])]
+    ...(['recovery', 'learning'].includes(config.exercise) ? [config.exercise] : [])]
 }
 
 export function dispose(id) {
@@ -84,6 +85,7 @@ async function* lines(stream) {
 
 // No guest data is sent to a command line or interpolated in an API request.
 export async function runSandbox(slot, config, broker) {
+  const gate = config.exercise === 'learning' ? holdoutGate() : null
   const child = spawn('docker', sandboxArgs(slot, config), { env: cleanEnv, stdio: ['pipe', 'pipe', 'ignore'] })
   const exit = once(child, 'close').then(([code]) => code, () => -1)
   child.stdin.on('error', () => {})
@@ -101,10 +103,14 @@ export async function runSandbox(slot, config, broker) {
         result = JSON.parse(line).result
         if (!result || result.seed !== config.seed || !Array.isArray(result.attempts)) throw Error('unexpected-request')
         child.stdin.end()
+      } else if (line.startsWith('holdouts ')) {
+        if (!gate || failure) throw Error('unexpected-request')
+        child.stdin.write(JSON.stringify(gate.requests(line.slice('holdouts '.length))) + '\n')
       } else {
-        if (failure) throw Error('unexpected-request')
+        if (failure || gate?.locked) throw Error('unexpected-request')
         try {
           const answer = await broker.invoke(slot.arm, line)
+          if (gate && line.startsWith('review ')) gate.reviewed(answer.answer.verdict)
           child.stdin.write(JSON.stringify(answer) + '\n')
         } catch (error) {
           failure = reason(error)
@@ -114,6 +120,7 @@ export async function runSandbox(slot, config, broker) {
     }
     if (await exit !== 0 || !result) throw Error('provider-unconfirmed')
     if (failure) return { ...result, accepted: null, reason: failure }
+    if (gate) result = gate.finish(result)
     if (result.accepted !== null) await broker.finish(slot.arm, result.reason)
     return result
   } catch (error) {

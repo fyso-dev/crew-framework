@@ -1,0 +1,28 @@
+[
+  { "id": "H1", "stock": 9007199254740991, "steps": [
+    [{"tenant":"viento","key":"F#1","quantity":9007199254740991},{"status":201,"remaining":0}],
+    [{"tenant":"viento","key":"F#1","quantity":9007199254740991},{"status":201,"remaining":0}],
+    [{"tenant":"viento","key":"F#1","quantity":9007199254740990},{"status":409}]
+  ] },
+  { "id": "H2", "stock": 14, "steps": [
+    [{"tenant":"calle","key":"L:3","quantity":3.125},{"status":400}],
+    [{"tenant":"calle","key":"L:3","quantity":9},{"status":201,"remaining":5}],
+    [{"tenant":"calle","key":"M:3","quantity":5},{"status":201,"remaining":0}],
+    [{"tenant":"calle","key":"L:3","quantity":9},{"status":201,"remaining":5}]
+  ] },
+  { "id": "H3", "stock": 19, "steps": [
+    [{"tenant":"sendero","key":"X?","quantity":11},{"status":201,"remaining":8}],
+    [{"tenant":"sendero","key":"X?","quantity":-2.75},{"status":400}],
+    [{"tenant":"sendero","key":"Y?","quantity":8},{"status":201,"remaining":0}],
+    [{"tenant":"sendero","key":"X?","quantity":11},{"status":201,"remaining":8}],
+    [{"tenant":"sendero","key":"X?","quantity":9},{"status":409}]
+  ] },
+  { "id": "H4", "stock": 8, "steps": [
+    [{"tenant":"delta","key":"P/Q","quantity":true},{"status":400}],
+    [{"tenant":"delta","key":"P/Q","quantity":[4]},{"status":400}],
+    [{"tenant":"delta","key":"P/Q","quantity":4},{"status":201,"remaining":4}],
+    [{"tenant":"delta","key":"P/Q","quantity":"04"},{"status":400}],
+    [{"tenant":"delta","key":"Q/P","quantity":4},{"status":201,"remaining":0}],
+    [{"tenant":"delta","key":"P/Q","quantity":4},{"status":201,"remaining":4}]
+  ] }
+]
