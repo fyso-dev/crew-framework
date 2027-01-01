@@ -13,7 +13,7 @@ import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyB
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { agentRoute, builtin, climbRoute, efforts, resolveRoute, routeLabel } from './model-routing.mjs'
 import { continuationKinds, continuationOf, continuations, daguComplete, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
-import { cacheWarm, previousRound, roundPrompt, roundStage } from './review-round.mjs'
+import { cacheWarm, coldRoundSection, previousRound, roundPrompt, roundStage, savedRound } from './review-round.mjs'
 import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readSubmission } from './stage-result.mjs'
 import { redact } from './redact.mjs'
 import { errorCause, logError, transientError } from './flow-errors.mjs'
@@ -549,7 +549,7 @@ function taskPrompt(run) {
   return lines.join('\n')
 }
 
-function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null,humanResume = null,roundResume = null) {
+function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null,humanResume = null,roundResume = null,coldRound = null) {
   const {task,steps,step} = run
   const {status,instruction,agent,interactive} = steps[step-1]
   // The conversation already has the task request.
@@ -620,6 +620,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   }
   if (waits && size([...sections,waitInstructions,...taskSections,evidenceHeader]) <= maxText) sections.push(waitInstructions)
   sections.push(...taskSections)
+  const taskEnd = sections.length
   if (evidenceHeader) sections.push(evidenceHeader)
   const header = sections.join('\n') + '\n'
   while (raw && Buffer.byteLength(header + previous) > maxText) {
@@ -629,7 +630,15 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   const prompt = header + previous
   if (Buffer.byteLength(prompt) > maxText)
     throw Object.assign(Error('Flow prompt too large'),{code:'prompt_size'})
-  return prompt
+  if (!coldRound) return prompt
+  // It takes only the room that is left: it never shortens the handoff or stops the flow. Its findings are cut like the
+  // handoff, and with no room for a useful part of them it is left out.
+  for (let {findings} = coldRound;; findings = findings.slice(64)) {
+    const section = coldRoundSection({...coldRound,findings,cut:coldRound.cut || findings !== coldRound.findings})
+    const longer = sections.toSpliced(taskEnd,0,section).join('\n') + '\n' + previous
+    if (Buffer.byteLength(longer) <= maxText) return longer
+    if (findings.length <= 200) return prompt
+  }
 }
 
 function ciResumePrompt(wait) {
@@ -654,8 +663,12 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
     if (covered) run.authorization = {row,actions,repositories}
   }
   // Only a normal advance continues a review: a retry, a grant and every other continuation have their own session.
-  const roundResume = !retry && !grant && !ciResume && !humanResume ? await warmRound(state,run) : null
-  const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume,roundResume)
+  const advance = !retry && !grant && !ciResume && !humanResume
+  const roundResume = advance ? await warmRound(state,run) : null
+  // A review that cannot go on in its conversation is told what the rejected round found.
+  const coldRound = advance && !roundResume && run.coldRound &&
+    run.coldRound.attemptId === previousRound(run)?.previousJobId ? run.coldRound : null
+  const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume,roundResume,coldRound)
   const note = {role:agent, ...(handoff ? {evidence:handoff.slice(-1000)} : {})}
   // What each stage was handed, for a relaunch that starts from it.
   if (handoff) run.received = {...run.received, [step]:handoff.slice(-1000)}
@@ -2561,6 +2574,7 @@ async function finishStage(state,run,last,ownerRejected = false,base,declared = 
   if (last === 'CREW_RESULT: REJECTED') {
     record(run, 'rejected', last)
     if (base) run.timeline.at(-1).base = base
+    if (roundStage(stage) && !ownerRejected && run.handoff) run.coldRound = savedRound(run,base)
     if (!stage.onRejected) return stop(state, run, ownerRejected ? 'Approval rejected' : last, !ownerRejected)
     // A project may share one rejection budget across several stages. Stop
     // before reserving the return so the supervisor can retry the rejected step.
