@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { writeFakeCli } from '../test-support/fake-cli.js'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -134,10 +134,10 @@ test('record-only receipt is not promoted after enabling mapping; automatic or c
   t.after(()=>next.stop())
   await next.idle()
   assert.deepEqual(calls,[])
-  assert.throws(()=>webhookConfig({...modeInbox,inbox:{...inbox,source:{...inbox.source,repository:'owner/other'}}}),/invalid configuration/)
-  assert.throws(()=>webhookConfig({...modeInbox,inbox:{...inbox,task:{...inbox.task,workflow:{mode:'auto'}}}}),/invalid configuration/)
-  assert.throws(()=>webhookConfig({...modeRecord,command:['sh']}),/invalid configuration/)
-  assert.throws(()=>webhookConfig({...modeRecord,events:['pull_request.opened']}),/invalid configuration/)
+  assert.throws(()=>webhookConfig({...modeInbox,inbox:{...inbox,source:{...inbox.source,repository:'owner/other'}}}),/configuración inválida/)
+  assert.throws(()=>webhookConfig({...modeInbox,inbox:{...inbox,task:{...inbox.task,workflow:{mode:'auto'}}}}),/configuración inválida/)
+  assert.throws(()=>webhookConfig({...modeRecord,command:['sh']}),/configuración inválida/)
+  assert.throws(()=>webhookConfig({...modeRecord,events:['pull_request.opened']}),/configuración inválida/)
 })
 
 function gitFixture(t) {
@@ -174,14 +174,14 @@ test('selected inbox issue uses authoritative single issue endpoint and preserve
   assert.deepEqual(one[0].task.files,inbox.task.files)
   assert.deepEqual(f.rows()[0].args,['api','--method','GET','--hostname','github.com','repos/owner/repo/issues/7'])
   f.write(authoritative(8))
-  assert.throws(()=>readInbox(f.root,inbox,'HEAD',{issueNumber:7}),/unexpected GitHub issue identity/)
+  assert.throws(()=>readInbox(f.root,inbox,'HEAD',{issueNumber:7}),/la issue de GitHub no coincide/)
   f.write(authoritative(7,{labels:[]}))
   assert.deepEqual(readInbox(f.root,inbox,'HEAD',{issueNumber:7}),[])
   verifyWebhookProject(f.root,webhookConfig(modeInbox))
   f.git('remote','set-url','origin','https://github.com/owner/other.git')
-  assert.throws(()=>verifyWebhookProject(f.root,webhookConfig(modeInbox)),/origin does not match/)
+  assert.throws(()=>verifyWebhookProject(f.root,webhookConfig(modeInbox)),/el origin del proyecto no coincide/)
   f.git('remote','set-url','--push','origin','https://github.com/owner/repo.git')
-  assert.throws(()=>verifyWebhookProject(f.root,webhookConfig(modeInbox)),/origin does not match/)
+  assert.throws(()=>verifyWebhookProject(f.root,webhookConfig(modeInbox)),/el origin del proyecto no coincide/)
 })
 
 test('actual Factory CLI starts loopback receiver; mapped worker reads only the issue with no webhook secret or payload passed',async t => {
@@ -374,4 +374,43 @@ test('eligible webhook native queue failure is durably recorded without retry or
   const exited = new Promise(resolve=>child.once('exit',resolve))
   child.kill('SIGTERM')
   assert.equal(await exited,0)
+})
+
+test('webhook CLI reports startup problems in Rioplatense Spanish without revealing configuration or secrets',async t => {
+  const f = gitFixture(t)
+  const outside = fixture(t).root
+  const path = join(f.root,privateBody+'.json')
+  const cli = new URL('../bin/crew.js',import.meta.url).pathname
+  const invoke = (message,env=f.env,cwd=f.root) => {
+    const result = spawnSync(process.execPath,[cli,'webhook',path],{cwd,env,encoding:'utf8',timeout:5000})
+    assert.ifError(result.error)
+    assert.equal(result.status,1)
+    assert.equal(result.stdout,'')
+    assert.equal(result.stderr.trim(),message)
+    assert.ok(!result.stderr.includes(privateBody))
+    assert.ok(!result.stderr.includes(secret))
+  }
+  invoke('Webhook: no se pudo leer una configuración válida. Revisá el archivo JSON.')
+  writeFileSync(path,'{"private":"'+privateBody+'"}')
+  invoke('Webhook: no se pudo leer una configuración válida. Revisá el archivo JSON.')
+  writeFileSync(path,JSON.stringify(modeRecord))
+  const withoutSecret = {...f.env}
+  delete withoutSecret.CREW_WEBHOOK_SECRET
+  invoke('Webhook: configurá el secreto indicado por secretEnv (entre 32 y 512 bytes).',withoutSecret)
+  invoke('Webhook: configurá el secreto indicado por secretEnv (entre 32 y 512 bytes).',
+    {...f.env,CREW_WEBHOOK_SECRET:privateBody.slice(0,12)})
+  invoke('Webhook: ejecutá el comando dentro de un repositorio Git.',f.env,outside)
+  writeFileSync(path,JSON.stringify(modeInbox))
+  f.git('remote','set-url','origin','https://'+privateBody+'@github.com/owner/other.git')
+  invoke('Webhook: el origin del proyecto no coincide con el repositorio configurado. Revisá las URL de fetch y push.')
+  f.git('remote','set-url','origin','https://github.com/owner/repo.git')
+  writeFileSync(path,JSON.stringify(modeRecord))
+  writeFileSync(join(f.root,'.git','crew-runs'),privateBody)
+  invoke('Webhook: no se pudo abrir el directorio privado de estado.')
+  rmSync(join(f.root,'.git','crew-runs'))
+  const busy = createServer()
+  await new Promise(resolve=>busy.listen(0,'127.0.0.1',resolve))
+  t.after(()=>new Promise(resolve=>busy.close(resolve)))
+  writeFileSync(path,JSON.stringify({...modeRecord,port:busy.address().port}))
+  invoke('Webhook: no se pudo abrir el puerto en loopback. Revisá que esté libre.')
 })

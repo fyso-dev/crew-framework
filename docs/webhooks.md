@@ -25,7 +25,7 @@ crew-factory webhook /path/to/webhook.json
 node factory/bin/crew.js webhook /path/to/webhook.json
 ```
 
-The command prints `http://127.0.0.1:8787/webhooks/github` (or the chosen port). There is no public endpoint as installed. If the owner later decides to connect GitHub:
+The command prints `Webhook: http://127.0.0.1:8787/webhooks/github` (or the chosen port). Startup errors use the Factory CLI’s Spanish diagnostics and omit configuration contents, paths and credentials. There is no public endpoint as installed. If the owner later decides to connect GitHub:
 
 1. Put a trusted HTTPS reverse proxy in front of **only** `POST /webhooks/github`, preserving the request body bytes and GitHub signature/delivery/event headers. Do not forward the dashboard or bypass its hosted login boundary. Limit request size and rate at the proxy too. Keep the backend on loopback.
 2. In the selected repository's GitHub Settings → Webhooks, add the HTTPS URL, content type `application/json`, the same secret, SSL verification enabled and the **Issues** event only. The signed ping should receive a successful response. Do not use an organization-level hook in this first version.

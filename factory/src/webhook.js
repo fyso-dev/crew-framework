@@ -36,13 +36,13 @@ export function webhookConfig(raw) {
     }
     return {repository:repository.toLowerCase(),secretEnv,port,events:[...events],mode,
       ...(mode === 'inbox' ? {inbox:structuredClone(inbox)} : {})}
-  } catch { throw Error('Webhook: invalid configuration') }
+  } catch { throw Error('Webhook: configuración inválida') }
 }
 
 export function webhookSecret(config, env = process.env) {
   const secret = env[config.secretEnv]
   need(typeof secret === 'string' && Buffer.byteLength(secret) >= 32 && Buffer.byteLength(secret) <= 512,
-    'Webhook: configure the referenced secret (32–512 bytes)')
+    'Webhook: configurá el secreto indicado por secretEnv (entre 32 y 512 bytes).')
   return secret
 }
 
@@ -51,7 +51,7 @@ export function verifyWebhookProject(root, config) {
     try {
       const origin = pushOrigin(root,config.repository)
       need(git(root,['remote','get-url','--all','origin']) === origin,'origin')
-    } catch { throw Error('Webhook: project origin does not match the configured repository') }
+    } catch { throw Error('Webhook: el origin del proyecto no coincide con el repositorio configurado. Revisá las URL de fetch y push.') }
   }
 }
 
@@ -60,7 +60,7 @@ function directoryAt(path, mode, privateOnly = false) {
   const info = lstatSync(path)
   need(info.isDirectory() && realpathSync(path) === path &&
     (!privateOnly || (!(info.mode & 0o077) && (process.getuid === undefined || info.uid === process.getuid()))),
-  'Webhook: unsafe state directory')
+  'Webhook: el directorio de estado no es seguro')
 }
 
 function syncDirectory(path) {
@@ -85,7 +85,7 @@ function readRecord(folder,name) {
   try {
     fd = openSync(join(folder,name),constants.O_RDONLY | noLink)
     const info = fstatSync(fd)
-    need(info.isFile() && info.size <= 4096 && !(info.mode & 0o077),'Webhook: invalid receipt')
+    need(info.isFile() && info.size <= 4096 && !(info.mode & 0o077),'Webhook: registro de evento inválido')
     return JSON.parse(readFileSync(fd,'utf8'))
   } catch (error) { if (error.code === 'ENOENT') return null; throw error }
   finally { if (fd !== undefined) closeSync(fd) }
@@ -106,7 +106,7 @@ const deliveryFile = id => 'delivery-' + id + '.json'
 const effectFile = receipt => 'effect-' + digest(receipt.repository+'#'+receipt.number) + '.json'
 const policyId = config => digest(JSON.stringify({repository:config.repository,events:config.events,mode:config.mode,inbox:config.inbox}))
 const single = (req,name) => req.headersDistinct[name]?.length === 1 ? req.headers[name] : undefined
-const fail = status => Object.assign(Error('Webhook request refused'),{status})
+const fail = status => Object.assign(Error('Solicitud de webhook rechazada'),{status})
 const send = (res,status,name) => {
   if (res.destroyed || res.writableEnded) return
   res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Connection':'close'})
@@ -164,9 +164,11 @@ function validReceipt(receipt,filename) {
 
 export async function startWebhookServer({directory,config,secret,dispatch}) {
   config = webhookConfig(config)
-  need(typeof secret === 'string' && Buffer.byteLength(secret) >= 32 && Buffer.byteLength(secret) <= 512,'Webhook: secret unavailable')
-  need(config.mode === 'record' || typeof dispatch === 'function','Webhook: dispatcher unavailable')
-  const receipts = store(directory), controller = new AbortController()
+  need(typeof secret === 'string' && Buffer.byteLength(secret) >= 32 && Buffer.byteLength(secret) <= 512,'Webhook: no se configuró un secreto válido')
+  need(config.mode === 'record' || typeof dispatch === 'function','Webhook: no está disponible el procesamiento del inbox')
+  let receipts
+  try { receipts = store(directory) } catch { throw Error('Webhook: no se pudo abrir el directorio privado de estado.') }
+  const controller = new AbortController()
   const pending = [], queued = new Set()
   let working = null
   const compatible = receipt => receipt?.mode === 'inbox' && receipt.event === 'issues.opened' &&
@@ -232,14 +234,21 @@ export async function startWebhookServer({directory,config,secret,dispatch}) {
       server.once('error',reject)
       server.listen(config.port,'127.0.0.1',() => { server.off('error',reject); resolve() })
     })
-  } catch { controller.abort(); throw Error('Webhook: cannot listen on loopback') }
+  } catch { controller.abort(); throw Error('Webhook: no se pudo abrir el puerto en loopback. Revisá que esté libre.') }
   // Recover only receipts not yet claimed, for exactly the same local policy. Record-only or changed
   // policy receipts cannot be promoted by restarting. Malformed state never dispatches.
-  for (const file of receipts.deliveries()) {
-    try {
-      const receipt = receipts.read(file)
-      if (validReceipt(receipt,file)) schedule(receipt)
-    } catch { /* Invalid receipt: leave it for the owner to inspect. */ }
+  try {
+    for (const file of receipts.deliveries()) {
+      try {
+        const receipt = receipts.read(file)
+        if (validReceipt(receipt,file)) schedule(receipt)
+      } catch { /* Invalid receipt: leave it for the owner to inspect. */ }
+    }
+  } catch {
+    controller.abort()
+    await new Promise(resolve => server.close(resolve))
+    await working
+    throw Error('Webhook: no se pudieron recuperar los eventos registrados.')
   }
 
   return {server,async stop() {

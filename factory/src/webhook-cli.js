@@ -7,11 +7,11 @@ export function readWebhookSettings(path) {
   try {
     fd = openSync(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const info = fstatSync(fd)
-    if (!info.isFile() || info.size > 256 * 1024) throw Error('Invalid configuration')
+    if (!info.isFile() || info.size > 256 * 1024) throw Error('Configuración inválida')
     const raw = readFileSync(fd)
-    if (raw.length > 256 * 1024) throw Error('Configuration too large')
+    if (raw.length > 256 * 1024) throw Error('La configuración supera el tamaño permitido')
     config = webhookConfig(JSON.parse(raw.toString('utf8')))
-  } catch { throw Error('Webhook: could not read valid settings') }
+  } catch { throw Error('Webhook: no se pudo leer una configuración válida. Revisá el archivo JSON.') }
   finally { if (fd !== undefined) closeSync(fd) }
   const secret = webhookSecret(config)
   // The receiver alone holds these credentials. Git, gh and agents spawned afterwards never inherit them.
@@ -21,7 +21,7 @@ export function readWebhookSettings(path) {
 
 function childDispatch({root,directory,config}, {number,signal}) {
   return new Promise((resolve,reject) => {
-    if (signal.aborted) return reject(Error('Webhook: interrupted'))
+    if (signal.aborted) return reject(Error('Webhook: se interrumpió el procesamiento'))
     const child = fork(new URL('./webhook-dispatch.js',import.meta.url),[],{
       stdio:['ignore','ignore','ignore','ipc'],execArgv:[],
       env:Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith('CREW_WEBHOOK_'))),
@@ -29,14 +29,14 @@ function childDispatch({root,directory,config}, {number,signal}) {
     const abort = () => child.kill('SIGTERM')
     signal.addEventListener('abort',abort,{once:true})
     const cleanup = () => signal.removeEventListener('abort',abort)
-    child.once('error',() => { cleanup(); reject(Error('Webhook: dispatch unavailable')) })
+    child.once('error',() => { cleanup(); reject(Error('Webhook: no se pudo iniciar el procesamiento')) })
     child.once('exit',code => {
       cleanup()
       if (code === 0) resolve()
-      else reject(Error('Webhook: native inbox pass did not finish'))
+      else reject(Error('Webhook: no se completó la pasada del inbox'))
     })
     child.send({root,directory,config,number},error => {
-      if (error) { child.kill('SIGTERM'); cleanup(); reject(Error('Webhook: dispatch unavailable')) }
+      if (error) { child.kill('SIGTERM'); cleanup(); reject(Error('Webhook: no se pudo iniciar el procesamiento')) }
     })
   })
 }

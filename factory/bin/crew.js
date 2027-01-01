@@ -140,21 +140,23 @@ async function main(args) {
   if (command === 'flow') return console.log(checkFlow(instruction))
 
   // Remove the webhook secret before spawning even Git; only the receiver retains it.
-  let webhook
   if (command === 'webhook') {
     rejectGitOverrides()
-    const { readWebhookSettings } = await import('../src/webhook-cli.js')
-    webhook = readWebhookSettings(input)
+    const { readWebhookSettings, serveWebhook } = await import('../src/webhook-cli.js')
+    const webhook = readWebhookSettings(input)
+    const gitPath = (...flags) => execFileSync('git',['rev-parse',...flags],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+    let root, directory
+    try {
+      root = gitPath('--show-toplevel')
+      directory = resolve(gitPath('--git-common-dir'),'crew-runs')
+    } catch { throw Error('Webhook: ejecutá el comando dentro de un repositorio Git.') }
+    return serveWebhook({root,directory,...webhook})
   }
 
   const gitPath = (...flags) => execFileSync('git', ['rev-parse', ...flags], { encoding: 'utf8' }).trim()
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')
   if (command === 'usage') return showUsage(directory, args.slice(1))
   const root = gitPath('--show-toplevel')
-  if (command === 'webhook') {
-    const {serveWebhook} = await import('../src/webhook-cli.js')
-    return serveWebhook({root,directory,...webhook})
-  }
   if (command === 'monitor') {
     process.env.GIT_NO_LAZY_FETCH = '1'
     const reconcile = async () => {
