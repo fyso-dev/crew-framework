@@ -82,8 +82,59 @@ lectura del mismo run y las salidas públicas. `node factory/evals/workers-ai.mj
 --help` describe la entrada. No hay una ruta de ejecución libre con claves
 locales ni URL, instrucción o identificador de modelo configurables.
 
-El diagnóstico deja los modelos preseleccionados. Un par futuro necesita
-un transporte de Factory validado para este proveedor y un presupuesto de
-neuronas por etapa. Fijá proveedor, modelo y configuración antes de arrancar,
-mantenelos en ambos lados y registrá una identidad nueva. No uses los tiempos
-de modelos distintos para atribuir mejoras a Factory.
+## Transporte de Factory preparado, sin activar
+
+La biblioteca [transport.mjs](transport.mjs) arma peticiones reales al endpoint
+de [Chat Completions](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/)
+y exige el ID exacto [`@cf/openai/gpt-oss-120b`](https://developers.cloudflare.com/workers-ai/models/gpt-oss-120b/).
+Usa el protocolo de etapas de Factory con el mismo caso sintético y conserva
+la huella del JSON que efectivamente se envía. Fija temperatura 0,1, semilla
+188, `max_tokens` y JSON para implementación y revisión. Omite las opciones de
+razonamiento propias de Groq. Una corrida nueva necesita una identidad propia.
+Nunca cambies de proveedor o modelo entre los dos lados de una medición.
+
+**Ningún comando ni workflow actual carga esta biblioteca.** El diagnóstico
+solo puede probar el catálogo y su propio mensaje fijo. El transporte exige
+un futuro workflow manual separado en `main`, SHA confiable, job del proveedor,
+primer intento, acceso de inferencia y una asignación de Workers Free para
+esa cuenta y ese run. La asignación debe reflejar el saldo disponible del día
+UTC, uso exclusivo e intentos anteriores conciliados. Los datos de catálogo no
+acreditan ninguno de esos requisitos. Los tests usan claves ficticias y
+sustituyen HTTPS, sin consultar una cuenta.
+
+| Etapa | Entrada estimada máxima | Límite de salida | Neuronas estimadas |
+| --- | ---: | ---: | ---: |
+| Prueba inicial | 1.120 | 128 | 45 |
+| Plan | 4.096 | 768 | 183 |
+| Implementación | 5.632 | 2.304 | 337 |
+| Revisión | 8.624 | 896 | 336 |
+
+Se cuenta un token por byte de texto más 1.024 de formato, sin descontar
+prefijos. Se redondea cada etapa hacia arriba con el
+[tarifario](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+de 31.818 neuronas por millón de tokens de entrada y 68.182 por millón de
+salida. Se reserva un margen adicional del 25 % sobre la suma.
+
+| Ejercicio | Solicitudes máximas | Tokens presupuestados | Neuronas estimadas | Reserva mínima |
+| --- | ---: | ---: | ---: | ---: |
+| Corrección | 4 | 23.568 | 901 | 1.127 |
+| Par | 7 | 45.888 | 1.757 | 2.197 |
+
+El proveedor puede aplicar un formato distinto. Las estimaciones no acreditan
+consumo ni facturación. Hay un límite de 15 segundos por solicitud, sin
+redirecciones ni reenvíos. Si faltan los contadores, difiere el modelo,
+cambia el día o se agota el presupuesto, el intercambio se detiene.
+Las neuronas efectivas y los costos de inferencia y Actions siguen sin dato.
+
+Para habilitarlo en otro cambio revisado haría falta verificar la cuenta y
+los límites reales, validar la respuesta en una prueba mínima autorizada y
+conectar los dos runners aislados con su propio manifiesto y exportación.
+El host debe reservar una vez por run y guardar cada intención antes del
+envío y cada resultado antes de seguir. Ambos callbacks deben confirmar
+escritura durable y exclusiva mediante `true`. Si queda una operación
+pendiente, conciliá el recibo antes de un experimento nuevo.
+
+Probalo sin red desde la raíz con
+`node --test factory/test/workers-transport.test.js`. El test recorre el
+protocolo del proveedor con respuestas programadas, incluidos el par y la
+corrección. La aceptación de código corresponde al laboratorio de Factory.
