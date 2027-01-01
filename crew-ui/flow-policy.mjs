@@ -174,7 +174,7 @@ export async function stageLink(state, job) {
   return job.completion ? null : {...link, stage:run.steps[run.step-1].status}
 }
 
-/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core. */
+/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core, 'local' for a command of the project. */
 export async function stageEngine(state, job) {
   if (job.flow !== true || job.completion) return undefined
   const run = await reservation(state,job.origin?.session)

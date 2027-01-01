@@ -37,6 +37,7 @@ import { launchLimits } from './token-limits.mjs'
 export const scopeLock = (adapter, scope) => adapter.id === 'etendo' ? scope : 'session-' + scope
 
 const factoryStage = fileURLToPath(new URL('./factory-stage.mjs', import.meta.url))
+const localStage = fileURLToPath(new URL('./local-stage.mjs', import.meta.url))
 
 /** The adapter that owns a session name. Crew process sessions (steward-sessions.mjs) are always generic, even when an adapter would claim the name. */
 export async function resolveProjectAdapter({adapters, state, session}) {
@@ -153,6 +154,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role')
   if (engine === 'factory' && (resume || !['generic','etendo'].includes(adapter.id)))
     throw Error('The Factory engine requires a new reserved stage with a supported project adapter')
+  if (engine === 'local' && resume) throw Error('A local stage requires a new reserved stage')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
   if (effort !== undefined && !efforts.includes(effort)) throw Error('Invalid effort')
   if (newSessionId !== undefined && (resume || !uuidPattern.test(newSessionId))) throw Error('Invalid new session id')
@@ -292,17 +294,19 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // A later stage reads Crew's copy of the plan when it does not fit its prompt, also from a worktree outside it.
     const allowed = [...sessionTools,...commands.map(command => 'Bash(' + command + ':*)'),
       ...(planFile ? ['Read(/' + literal(planFile) + ')'] : [])]
-    const denied = agentCommands.length || ownTask.configured ?await protectedRules(state) : []
+    const workflow = await readWorkflow(state)
+    const denied = agentCommands.length || ownTask.configured || workflow.localStages ? await protectedRules(state) : []
     // Read at every launch, resumes included. An unreadable workflow sets no limits here.
-    const limits = engine === 'factory' ? {compactWindow:null, settings:null} :
-      launchLimits((await readWorkflow(state).catch(() => ({}))).taskLimits)
+    const limits = engine ? {compactWindow:null, settings:null} :
+      launchLimits(workflow.taskLimits)
     // One --settings only: repeating it is undocumented. An adapter that brings its own keeps it unchanged.
     const settings = !prepared.flags.includes('--settings') && (steward || limits.settings)
       ? {...(steward ? stewardSettings() : {}), ...limits.settings} : null
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, ...effortArgs(effort), '--permission-mode', 'acceptEdits', '--mcp-config', config,
       ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(settings ? ['--settings', JSON.stringify(settings)] : []), ...prepared.flags, ...(resume ? ['--resume', id] : ['--session-id', id])]
-    const command = engine === 'factory' ? [process.execPath, factoryStage, '--session-id', id] : claude
+    const stage = {factory:factoryStage, local:localStage}[engine]
+    const command = stage ? [process.execPath, stage, '--session-id', id] : claude
     const run = adapter.invocation({workspace, scope, label, claude:command, target:{...target, cwd}, env})
     const flowJobId = flow && flowJob?.flow === true ? flowJob.id : undefined
     if (priorLaunch) await archiveFlowLaunchRecord(state,previousJobId,previousLaunch)

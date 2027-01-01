@@ -4,11 +4,8 @@ import { join } from 'node:path'
 import { parseFlowPolicy, parseTaskCommands, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
 import { extensionUse } from './flow-templates.mjs'
-<<<<<<< HEAD
 import { parseRouting } from './model-routing.mjs'
-=======
 import { parseLimits } from './token-limits.mjs'
->>>>>>> refs/batch/pr/187
 
 export const taskStatusLabels = Object.freeze({
   unset:'Sin estado', planned:'Planificada', design:'Diseño', dev:'En desarrollo', review:'En revisión',
@@ -32,13 +29,19 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
 }
 
 // `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
+// The command of each status whose stage has engine "local": an argument array, run without a shell.
+function parseLocalStages(value = {}, codes) {
+  if (!record(value) || Object.entries(value).some(([code,command]) => !codes.includes(code) ||
+      !Array.isArray(command) || !command.length || command.length > 20 ||
+      command.some(part => typeof part !== 'string' || !part || part.length > 200 || /[\u0000-\u001f\u007f]/.test(part))))
+    throw Object.assign(Error('Invalid workflow localStages'),
+      {detail:'localStages asocia un estado con 1 a 20 textos (el programa y sus argumentos), de hasta 200 caracteres.'})
+  return value
+}
+
 export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
-<<<<<<< HEAD
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','routing','retry','requireEvidence','flowPolicy','taskCommands'].includes(key)) ||
-=======
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy','taskCommands','limits'].includes(key)) ||
->>>>>>> refs/batch/pr/187
+  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','routing','retry','requireEvidence','flowPolicy','taskCommands','limits','localStages'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
@@ -67,14 +70,11 @@ export function workflow(config, error = null, extended = false) {
       !transitions[code].includes(retry.to) || !transitions[code].includes(retry.escalate))))
     throw Error('Invalid workflow retry policy')
   const commands = parseTaskCommands(config.taskCommands)
-<<<<<<< HEAD
-  return {...(commands.length ? {taskCommands:commands} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:routed.roles,
+  const limits = parseLimits(config.limits)
+  const localStages = parseLocalStages(config.localStages,codes)
+  return {...(commands.length ? {taskCommands:commands} : {}), ...(limits ? {taskLimits:limits} : {}), ...(Object.keys(localStages).length ? {localStages} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:routed.roles,
     ...(Object.keys(routed.routes).length ? {taskRoutes:routed.routes} : {}),
     ...(routed.routing ? {taskRouting:routed.routing} : {}), taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
-=======
-  const limits = parseLimits(config.limits)
-  return {...(commands.length ? {taskCommands:commands} : {}), ...(limits ? {taskLimits:limits} : {}),flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
->>>>>>> refs/batch/pr/187
 }
 
 export async function readWorkflow(state) {

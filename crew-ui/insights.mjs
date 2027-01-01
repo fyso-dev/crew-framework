@@ -157,6 +157,7 @@ export function buildAttempts(flows, window, rules) {
       attempt.stage ??= event.status ?? null
       attempt.sessionId ??= event.sessionId ?? null
       attempt.step ??= event.step ?? null
+      attempt.local ||= doc.steps?.[event.step - 1]?.engine === 'local'
       attempt.events.push({event: event.event, at: event.at, reason: event.reason, file, fileOrder, index})
     })
   })
@@ -203,6 +204,10 @@ export function buildAttempts(flows, window, rules) {
       ...(handed ? {handedAt: handed.at} : {}),
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
       startMs: ms(startedAt) ?? 0, invalidTime,
+      // A local stage ran no model: its usage is known to be zero, not missing.
+      ...(attempt.local ? {provider: 'local', model: 'local', models: ['local'], efforts: [], toolCalls: 0,
+        tokens: {input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, total: 0},
+        costUsd: 0, sessionCostUsd: 0, costShared: false} : {}),
     }
     row.returnIndex = (returns.get(row.ticket) ?? []).filter(t => t <= row.startMs).length
     if (outcome === 'blocked') {
@@ -539,6 +544,10 @@ function stageMetrics(rows, rules) {
   return stages
 }
 
+// The zeros of local stages must not stand for the unknown usage of the model stages beside them.
+const measures = (rows, key) => rows.every(row => row.provider === 'local') ||
+  rows.some(row => row.provider !== 'local' && row[key] !== null && row[key] !== undefined)
+
 function ticketMetrics(rows, delivered) {
   const tickets = {}
   for (const ticket of [...new Set(rows.map(row => row.ticket))].sort()) {
@@ -552,7 +561,8 @@ function ticketMetrics(rows, delivered) {
       stages: [...new Set(mine.map(row => row.stage))].sort(),
       models: [...new Set(mine.flatMap(row => row.models ?? []))].sort(), efforts: [...new Set(mine.flatMap(row => row.efforts ?? []))].sort(),
       providers: [...new Set(mine.map(row => row.provider).filter(Boolean))].sort(),
-      tokens: sumTokens(mine), costUsd: sessions.size ? round(sum([...sessions.values()]), 6) : null, blockCauses: causes,
+      tokens: sumTokens(measures(mine, 'tokens') ? mine : []),
+      costUsd: sessions.size && measures(mine, 'sessionCostUsd') ? round(sum([...sessions.values()]), 6) : null, blockCauses: causes,
     }
   }
   return tickets
@@ -664,9 +674,10 @@ export function detect({rows, stages, tickets, coverage, causes}, rules) {
     }
   }
   const gap = rules.detectors['telemetry-gap']
-  if (on('telemetry-gap') && coverage.attempts >= gap.minN) {
+  const modeled = rows.filter(row => row.provider !== 'local')
+  if (on('telemetry-gap') && modeled.length >= gap.minN) {
     const worst = Math.min(coverage.transcriptRate, coverage.modelRate, coverage.effortRate)
-    if (worst < gap.threshold) add('telemetry-gap', 'all', null, worst, gap.threshold, coverage.attempts, rows.filter(row => !row.transcript))
+    if (worst < gap.threshold) add('telemetry-gap', 'all', null, worst, gap.threshold, modeled.length, modeled.filter(row => !row.transcript))
   }
   return out.sort((a, b) => b.score - a.score || compare(a.id, b.id)).map((rec, i) => ({rank: i + 1, ...rec}))
 }
@@ -686,11 +697,13 @@ export function buildInsights({files, index = null, rules, window = {since: null
   const enrichment = index ? enrichAttempts(all, index, {maxBytes: rules.limits.maxTranscriptBytes}) : {hashParts: [], skippedLarge: 0}
   const rows = all.filter(row => row.inWindow)
   const withSession = rows.filter(row => row.sessionId)
-  const rate = list => rows.length ? list / rows.length : 1
+  // Local stages have no transcript, model or effort to record, so they are not part of these rates.
+  const modeled = rows.filter(row => row.provider !== 'local')
+  const rate = key => modeled.length ? modeled.filter(row => row[key]).length / modeled.length : 1
   const coverage = {
     attempts: rows.length, withSessionId: withSession.length, withTranscript: rows.filter(row => row.transcript).length,
-    withModel: rows.filter(row => row.model).length, withEffort: rows.filter(row => row.effort).length, invalidTimestamps: all.filter(row => row.invalidTime).length, skippedLargeSessions: enrichment.skippedLarge,
-    transcriptRate: rate(rows.filter(row => row.transcript).length), modelRate: rate(rows.filter(row => row.model).length), effortRate: rate(rows.filter(row => row.effort).length),
+    withModel: modeled.filter(row => row.model).length, withEffort: rows.filter(row => row.effort).length, invalidTimestamps: all.filter(row => row.invalidTime).length, skippedLargeSessions: enrichment.skippedLarge,
+    transcriptRate: rate('transcript'), modelRate: rate('model'), effortRate: rate('effort'),
     byProvider: {},
   }
   for (const row of rows) bump(coverage.byProvider, row.provider ?? 'none')
