@@ -286,7 +286,7 @@ function renderHandoff() {
     delete panel.dataset.signature;
     panel.lastElementChild.replaceChildren();
   }
-  panel.hidden = projectStatusView() || boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || costsView() || catalogView() || !selected || (!role && !entries.length);
+  panel.hidden = factoryConfigurationView() || projectStatusView() || boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || costsView() || catalogView() || !selected || (!role && !entries.length);
   if (panel.hidden) return;
   const signature = JSON.stringify([key,entries,status,role,taskStatusLabels]);
   if (panel.dataset.signature === signature) return;

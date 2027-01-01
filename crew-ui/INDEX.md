@@ -46,6 +46,12 @@ Cases 1 to 3, and `blocked` or `approval` in case 5, need attention. Status is n
 
 Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecución finalizada**), with **Etapa bloqueada** or **Etapa rechazada** only if the flow recorded it for that run. A failed run says **La ejecución falló** (was **Falló** or **Ejecución fallida**). A long opening request is collapsed behind **Ver encargo completo** / **Ver menos**.
 
+## Factory configuration
+
+**Configuración de Factory** reads the selected project's current settings with a bounded, allowlisted projection. It distinguishes the local checkout (GitHub owner/name if known, branch and HEAD) from declared repository targets, current policy from a pinned run, Factory-internal model routing from the outer workflow, and valid/default/unavailable settings. It never displays raw commands, prompts, environment values or remote URLs.
+
+For a validated flat template with an agent stage, the view can prepare a model/effort change draft for the project's global operator. The draft shows the template version and the requested difference; it does not send the message or save anything. The existing `crew_save_flow` operation validates and saves the complete template after the operator verifies the version and the person confirms. Extended templates, Factory/local command stages, repository definitions, workflow policy and authorization settings do not gain a browser writer. See [Factory configuration](../docs/factory-configuration.md) for the editable boundary and the paths used today.
+
 ## Appearance
 
 **Apariencia** chooses the skin: **Crew** (the default) or **VS Code** (dark). It is in the top bar, and at 1100 px and below in the sidebar with the other view controls. The choice stays in this browser (`localStorage['crew-skin']`) and reaches its other tabs; an unknown value or blocked storage means **Crew**. Changing it keeps drafts, focus, scroll and open panels.

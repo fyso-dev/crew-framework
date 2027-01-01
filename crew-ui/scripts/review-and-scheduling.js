@@ -198,7 +198,7 @@ function labelQueueArchive() {
 }
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const taskView = !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
+  const taskView = !factoryConfigurationView() && !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
   const signature = JSON.stringify([selected,taskView,reviewQueue,queueControl,queueFeedback,taskFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;

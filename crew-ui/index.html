@@ -92,6 +92,7 @@
 <nav aria-label="Crew" id="primary-nav">
 <a class="navitem" id="sessions-nav" href="#"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg>Sesiones</a>
 <a class="navitem" id="project-status-nav" href="#view=project-status"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Estado</a>
+<a class="navitem" id="factory-configuration-nav" href="#view=factory-configuration"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="var(--fy-surface)"/><circle cx="16" cy="12" r="2" fill="var(--fy-surface)"/><circle cx="11" cy="17" r="2" fill="var(--fy-surface)"/></svg>Configuración de Factory</a>
 <a class="navitem" id="progress-nav" href="#view=progress"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/></svg>Seguimiento</a>
 <a class="navitem" id="flows-nav" href="#view=flows"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="2"/><rect x="14" y="15" width="7" height="6" rx="2"/><path d="M6 9v6a3 3 0 0 0 3 3h5"/></svg>Flujos</a>
 <a class="navitem" id="board-nav" href="#view=board" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>Tablero<span class="count warn" id="board-nav-count" hidden></span></a>
@@ -216,6 +217,14 @@
 <p id="project-status-feedback" role="status"></p>
 <section id="project-audit" aria-label="Salud del proyecto" class="card" hidden></section>
 <article id="project-status-document" class="card" hidden></article>
+</section>
+<section id="factory-configuration" aria-labelledby="heading" hidden>
+<div class="project-status-toolbar">
+  <small id="factory-config-time"></small>
+  <button class="pill line sm" id="factory-config-refresh" type="button">Actualizar configuración</button>
+</div>
+<p id="factory-config-feedback" role="status"></p>
+<div id="factory-config-content"></div>
 </section>
 <section id="board" aria-label="Tablero del proyecto" hidden>
 <div class="card board-overview">

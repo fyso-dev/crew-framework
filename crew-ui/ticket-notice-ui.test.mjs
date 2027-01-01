@@ -1206,7 +1206,7 @@ function deliveryPage({ticketKey = 'ETP-123', entries = [{summary:'Filtro listo.
     element:(tag, text, className) => Object.assign(new FakeNode(tag), text !== undefined && {text:String(text)}, className && {className}),
     messageBody:text => new FakeNode('div', text),
   }
-  const views = {projectStatusView:false, boardView:false, humanActionView:false, flowsView:false, improvementView:false, optimizationView:false,
+  const views = {factoryConfigurationView:false, projectStatusView:false, boardView:false, humanActionView:false, flowsView:false, improvementView:false, optimizationView:false,
     costsView:false, catalogView:false, progressView:false}
   for (const name of Object.keys(views)) globals[name] = () => views[name]
   const page = menuPage({extra:section('function renderHandoff', 'function renderSessionControls') + headerSource(), globals})

@@ -1,0 +1,21 @@
+# Factory configuration
+
+Open **Configuración de Factory** in the existing Crew dashboard. Select a project in the project chooser first. The settings are read from the currently selected project, not the browser or a machine-wide default. The location of a future portable manifest is a separate decision. Nothing is migrated.
+
+| What you see | Current source | How you change it |
+| --- | --- | --- |
+| Project checkout (branch, HEAD and recognized GitHub repository name), Crew build | Local Git inspection / installed Framework build | Read-only evidence of this checkout, not a run's checkout. Inspect the task's repository plan and flow for its actual checkout/receipt. |
+| Declared repository identities, relative paths, base branches and base-current policy | `.crew/repositories.json`; some adapters also have ticket-specific legacy policy | Edit the project's authorized policy outside this page. A declared relative path is not proof that a checkout exists. |
+| Factory internal policies (workers, read-only plan/review, scope mode, checks, attempt limits, context controls) | `.crew/factory.json`, its per-repository and PR policies | Project owner changes the policy using the supported format. The stage supplies a verified task requirement and approval. Ticket exceptions remain ticket-specific. |
+| General workflow roles, provider/model/effort routes, retries, escalation, gates and token limits | `.crew/workflow.json`, agent profiles and template stage overrides | Change the relevant project policy; the viewer does not authorize changes to command execution, gates, budgets or permissions. Unset limits are not evidence of unlimited provider quota. |
+| Flat template's explicit stage model and effort | `.crew/flows.json` | Preview a change draft in this view; open it in the global operator (or copy it). The user decides whether to send. Operator checks the template version, previews the change, obtains confirmation, then uses the existing `crew_save_flow` validator/writer. Saving does not start work. |
+| Extended templates, Factory/local engines | Existing template extension and engine policies | Read-only here. Extensions cannot be flattened by `crew_save_flow`; a Factory stage's model comes from its internal policy, not the outer template. |
+| Skills, tools, profiles, knowledge, audit and ongoing improvement | Project catalog, history and Steward | Open the existing catalog and audit views. Memory commands are described in [Markdown memory](markdown-memory.md). No implied learning toggle or proof of transfer. |
+
+A displayed route is resolved from the currently readable template, role, agent profile and workflow defaults without a launch-model override; the launcher can accept a model choice. The active run retains its pinned routing, stages and policy. Historical worktrees, commits, attempts and evidence remain separate. A refresh reads the configuration again and does not modify the project. Git remote userinfo, passwords, tokens, raw command lines, prompts and environment values are absent from this response.
+
+## Boundaries and next increment
+
+No dashboard writer exists today for repositories, workflow policy or Factory task policy. Do not add a generic file-write endpoint or treat a text editor as authorization. A future human-authorized configuration operation should validate the full schema with the same launch parser, refuse unsafe paths and changes outside the selected project, present the exact old/new effective values and scope, compare the expected revision before applying, serialize updates, record owner/time/revision and keep history. It should distinguish portable declarations from local resolved paths and leave already-reserved runs intact. Do not broaden authorization, relax acceptance, launch tasks, expose raw secrets or change billing as a side effect of saving settings.
+
+The current template draft is not a persisted edit or a published approval; the existing operator remains responsible for validation, checking concurrency, and applying the explicitly confirmed request. The owner can use the existing MCP route directly. See [Flows](flows.md#templates) and [repository plans](launch-adapters.md) for the source contracts.

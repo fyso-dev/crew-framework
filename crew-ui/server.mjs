@@ -50,6 +50,7 @@ import { projectDagu } from './dagu-service.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
 import { readStewardAudit } from './steward-audit.mjs'
 import { projectStatusUrl, readProjectStatus } from './project-status.mjs'
+import { readFactoryConfiguration } from './factory-configuration.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
@@ -1275,7 +1276,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         '<small>' + escapeHtml(observation ? observation.name : etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
     }
     const diagramLibrary = req.url === '/vendor/mermaid.min.js'
-    if (!['/events','/catalog','/board-report','/costs','/project-status'].includes(req.url) && !diagramLibrary) return send(404, 'text/plain', 'Not found')
+    if (!['/events','/catalog','/board-report','/costs','/project-status','/factory-configuration'].includes(req.url) && !diagramLibrary) return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
       return send(403, 'text/plain', 'Forbidden')
@@ -1284,10 +1285,16 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try { return send(200, 'text/javascript; charset=utf-8', await readFile(mermaidBundle)) }
       catch { return send(404, 'text/plain', 'Not found') }
     }
-    if (['/board-report','/costs','/project-status'].includes(req.url)) {
+    if (['/board-report','/costs','/project-status','/factory-configuration'].includes(req.url)) {
       if (req.headersDistinct.host?.length !== 1 ||
           (req.headers.origin !== undefined && req.headers.origin !== originFor(req,host))) {
         return send(403, 'text/plain', 'Forbidden')
+      }
+      if (req.url === '/factory-configuration') {
+        try {
+          const data = await readFactoryConfiguration({workspace,state,etendo,crewBuild,operator:Boolean(operator)})
+          return send(200,'application/json; charset=utf-8',JSON.stringify(data))
+        } catch { return send(503,'application/json; charset=utf-8',JSON.stringify({error:'No se pudo leer la configuración de Factory.'})) }
       }
       if (req.url === '/project-status') {
         try {

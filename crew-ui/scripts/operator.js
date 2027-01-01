@@ -220,7 +220,7 @@ if (document.documentElement.dataset.operator) {
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(job);
     }
-    const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
+    const inTasks = !factoryConfigurationView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
     const before = target, left = openTicket && taskKey(openTicket);
     openTicket = inTasks && selected ? taskKey(selected) : '';
     // A regrouped ticket is the same ticket: what was chosen over it still holds.
@@ -679,6 +679,18 @@ if (document.documentElement.dataset.operator) {
     updateJump();
     draft.focus({preventScroll:true});
   }
+  globalThis.crewFactoryConfigDraft = text => {
+    if (typeof text !== 'string' || !text.trim() || text.length > chatMaxLength) return false;
+    const {draft} = activePanel();
+    // Preserve a draft in the global root and in every other thread. No automatic submit.
+    if (openThread ? drafts.get('') : draft.value) return false;
+    setDestination('global');
+    openThreadView('',false);
+    draft.value = text;
+    setDrawer('operator');
+    draft.focus();
+    return true;
+  };
   // A notice's "Ver" opens the job's thread (global) or its ticket chat.
   function reveal(job) {
     const key = chatPanelKey(job);

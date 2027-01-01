@@ -10,7 +10,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | --- | --- | --- | --- |
 | `crew.mjs` | CLI; dispatches to `tools/` and `crew-ui/` | `crew.mjs` | live |
 | `core/` | Reusable protocol, role contracts and history report | `core/INDEX.md` | live |
-| `crew-ui/` | Dashboard, scheduler, Dagu flows, autopilot, project operator, MCP and audit | `crew-ui/server.mjs` | live |
+| `crew-ui/` | Dashboard, Factory project configuration, scheduler, Dagu flows, autopilot, project operator, MCP and audit | `crew-ui/server.mjs` | live |
 | `factory/` | Crew Factory development core, stages and CLI | `factory/README.md` | live |
 | `factory/evals/lab/` | Paired revisions, controlled repair and same-engine lesson experiments with independent acceptance, local Codex and Claude subscription runs, live Crew view, manual Groq and dormant Workers AI backup | `factory/evals/lab/README.md` | experiment |
 | `changes/` | Unreleased release notes, one file per change; `tools/changelog.mjs` assembles them | `changes/README.md` | live |
