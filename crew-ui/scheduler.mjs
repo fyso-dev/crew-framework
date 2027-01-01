@@ -10,8 +10,8 @@
 // Delivery is at most once: a claimer that died after starting a dispatch leaves "unknown", which is never retried.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -27,6 +27,7 @@ import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, re
 import { logError } from './flow-errors.mjs'
 import { applyRetention } from './retention.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
+import { peekJson, readJson, takeJson } from './state-io.mjs'
 
 export const maxPendingJobs = 50
 const busyLimitMs = 24 * 3600000
@@ -40,7 +41,6 @@ const pendingPath = (state, id) => join(directory(state, 'pending'), id + '.json
 const donePath = (state, id) => join(directory(state, 'done'), id + '.json')
 const cancellationPath = (state, id) => join(directory(state, 'cancelled-series'), id + '.json')
 const cancelled = (state, id) => stat(cancellationPath(state, id)).then(() => true).catch(error => { if (error.code === 'ENOENT') return false; throw error })
-const readJob = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null)
 const names = path => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error })
 let schedulerStart
 
@@ -225,7 +225,7 @@ async function readJobs(state, includeDone) {
   for (const [folder, status] of folders) {
     for (const name of await names(directory(state, folder))) {
       if (!name.endsWith('.json')) continue
-      const job = await readJob(join(directory(state, folder), name))
+      const job = await peekJson(join(directory(state, folder), name))
       if (!job?.id) continue
       const isCancelledSeries = status && job.recurrence && await cancelled(state, job.id)
       found.set(job.id, {...job, status:isCancelledSeries ? 'cancelled' : status ?? job.status})
@@ -276,12 +276,21 @@ async function requeue(state, claimed, job) {
   await withQueueLock(state, () => rename(claimed, pendingPath(state, job.id)))
 }
 
+/** Gives a claim back, so that a later pass can try it again. */
+const release = (state, claimed, id) => withQueueLock(state, () => rename(claimed, pendingPath(state, id)))
+
+/** The job of a claim this process holds. A damaged one is kept under pending/: any <id>.* in claimed/ reads as a dispatch. */
+const takeClaim = (state, claimed, id, onKept) => takeJson(claimed, {aside:pendingPath(state, id), onKept})
+
 export async function cancelJob(state, id) {
   if (!uuidPattern.test(id ?? '')) throw Error('Expected a scheduled task id')
   const claimed = await claimPath(state, id, processIdentity)
   const takePending = async () => {
     if (!await claim(state, pendingPath(state, id), claimed)) return
-    const job = await readJob(claimed)
+    let kept
+    const job = await takeClaim(state, claimed, id, path => { kept = basename(path) })
+      .catch(async error => { await release(state, claimed, id); throw error })
+    if (kept) throw Error(`Scheduled task ${id} was damaged and will not run; its file is kept as scheduler/pending/${kept}`)
     return finish(state, claimed, job, 'cancelled')
   }
   const pending = await takePending()
@@ -333,15 +342,29 @@ async function recover(state, identity) {
     if (await claimOwnerMayBeAlive(Number(pid), hash, identity)) continue
     const mine = await claimPath(state, id, identity)
     if (!await withQueueLock(state, () => claim(state, join(directory(state, 'claimed'), name), mine))) continue
-    const job = await readJob(mine)
-    if (await readJob(donePath(state, id)) || !job) await rm(mine, {force:true})
-    else {
-      const outcome = job.recurrence && await readJob(donePath(state, outcomeId(job)))
-      if (outcome) await continueSeries(state, mine, job, outcome)
-      else if (job.dispatchStartedAt) {
-        await completeOccurrence(state, mine, job, 'unknown', {error:'The scheduler stopped during dispatch; it may or may not have run and is not retried'})
-      } else await requeue(state, mine, job)
+    // A damaged receipt still means there was an outcome, so its job is never run again.
+    let job, done, outcome, lostDone, lostOutcome
+    try {
+      job = await takeClaim(state, mine, id)
+      if (!job) continue
+      done = await takeJson(donePath(state, id), {onKept:() => { lostDone = true }})
+      if (!done && !lostDone && job.recurrence)
+        outcome = await takeJson(donePath(state, outcomeId(job)), {onKept:() => { lostOutcome = true }})
+    } catch {
+      // Unreadable, not damaged: give the claim its dead owner's name back and try again on a later pass.
+      const original = join(directory(state, 'claimed'), name)
+      await rename(mine, original)
+      await peekJson(original)
+      continue
     }
+    if (done) await rm(mine, {force:true})
+    else if (lostDone) await finish(state, mine, job, 'unknown', {error:'The outcome of this task was damaged; it is not retried'})
+    else if (outcome) await continueSeries(state, mine, job, outcome)
+    else if (lostOutcome)
+      await completeOccurrence(state, mine, job, 'unknown', {error:'The outcome of this occurrence was damaged; it is not retried'})
+    else if (job.dispatchStartedAt) {
+      await completeOccurrence(state, mine, job, 'unknown', {error:'The scheduler stopped during dispatch; it may or may not have run and is not retried'})
+    } else await requeue(state, mine, job)
   }
 }
 
@@ -350,8 +373,8 @@ const checkBoard = async options => (await import('./board-operations.mjs')).boa
 async function dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate}) {
   const claimed = await claimPath(state, id, identity)
   if (!await claim(state, pendingPath(state, id), claimed)) return
-  let job = await readJob(claimed)
-  if (!job) return void await withQueueLock(state, () => rename(claimed, pendingPath(state, id)))
+  let job = await takeClaim(state, claimed, id).catch(() => release(state, claimed, id))
+  if (!job) return
   const time = now()
   if (!await ready(state, job, time)) return requeue(state, claimed, job)
   if (job.recurrence) {
@@ -433,7 +456,15 @@ async function runScheduledJobs({state, workspace, dispatch, now, identity, boar
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)
-    if (match && await ready(state, await readJob(join(directory(state, 'pending'), name)), now())) ids.push(match[1])
+    if (!match) continue
+    const path = join(directory(state, 'pending'), name)
+    // A damaged job is claimed like a due one, so that only its claimer moves it aside.
+    let damaged = false
+    const job = await readJson(path).catch(error => {
+      damaged = error.code === 'corrupt_state'
+      return damaged ? null : peekJson(path)
+    })
+    if (damaged || await ready(state, job, now())) ids.push(match[1])
   }
   await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate})))
 }
@@ -531,7 +562,7 @@ const isCodex = command => command.split(' ', 2).some(part => /(?:^|\/)codex(?:\
 export async function resolveCaller({state, pid = process.pid, table, identity = processIdentity}) {
   const records = []
   for (const folder of [join(state, 'operator-chat', 'launches'), callerDirectory(state)]) {
-    for (const name of await names(folder)) if (name.endsWith('.json')) records.push(await readJob(join(folder, name)))
+    for (const name of await names(folder)) if (name.endsWith('.json')) records.push(await peekJson(join(folder, name)))
   }
   if (!records.length) return null
   table ??= await processTable()

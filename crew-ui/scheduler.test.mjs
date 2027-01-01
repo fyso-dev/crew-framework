@@ -189,6 +189,55 @@ test('a claim left by a dead process is retried only when the dispatch had not s
   } finally { await p.close() }
 })
 
+const truncated = '{"v":1,"id":"'
+
+test('damaged job files are kept under pending, hold no queue slot and do not stop healthy jobs', async t => {
+  t.mock.method(console, 'error', () => {})
+  const p = await project()
+  try {
+    const waiting = await newJob(p), claimedJob = await newJob(p), healthy = await newJob(p), cancelled = await newJob(p)
+    const pending = join(p.state, 'scheduler', 'pending')
+    const claimed = join(p.state, 'scheduler', 'claimed')
+    await mkdir(claimed, {recursive:true, mode:0o700})
+    await writeFile(join(pending, waiting.id + '.json'), truncated)
+    await rm(join(pending, claimedJob.id + '.json'))
+    await writeFile(join(claimed, `${claimedJob.id}.999999.deadbeef.json`), truncated)
+    await writeFile(join(pending, cancelled.id + '.json'), truncated)
+    await assert.rejects(cancelJob(p.state, cancelled.id), /damaged.*scheduler\/pending\/.*\.json\.bad-/)
+    const calls = []
+    await runDue({state:p.state, dispatch:recorder(calls), now:later()})
+    assert.deepEqual(calls, [healthy.id])
+    assert.deepEqual(await readdir(claimed), [])
+    const files = await readdir(pending)
+    assert.equal(files.length, 3)
+    for (const job of [waiting, claimedJob, cancelled]) {
+      const file = files.find(name => name.startsWith(job.id + '.json.bad-'))
+      assert.equal(await readFile(join(pending, file), 'utf8'), truncated)
+    }
+    for (let i = 0; i < maxPendingJobs; i++) await newJob(p)
+  } finally { await p.close() }
+})
+
+test('a damaged outcome receipt is kept and its job ends as unknown instead of running again', async t => {
+  t.mock.method(console, 'error', () => {})
+  const p = await project()
+  try {
+    const job = await newJob(p)
+    const scheduler = join(p.state, 'scheduler')
+    await mkdir(join(scheduler, 'claimed'), {recursive:true, mode:0o700})
+    await mkdir(join(scheduler, 'done'), {recursive:true, mode:0o700})
+    await rename(join(scheduler, 'pending', job.id + '.json'), join(scheduler, 'claimed', `${job.id}.999999.deadbeef.json`))
+    await writeFile(join(scheduler, 'done', job.id + '.json'), truncated)
+    const calls = []
+    await runDue({state:p.state, dispatch:recorder(calls), now:later()})
+    assert.deepEqual(calls, [])
+    assert.deepEqual((await listJobs(p.state)).map(item => [item.id, item.status]), [[job.id, 'unknown']])
+    assert.deepEqual(await readdir(join(scheduler, 'claimed')), [])
+    const bad = (await readdir(join(scheduler, 'done'))).find(name => name.startsWith(job.id + '.json.bad-'))
+    assert.equal(await readFile(join(scheduler, 'done', bad), 'utf8'), truncated)
+  } finally { await p.close() }
+})
+
 test('the current conversation is inferred from process ancestry, never from the environment', async () => {
   const p = await project()
   try {

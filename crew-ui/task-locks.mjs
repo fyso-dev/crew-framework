@@ -25,6 +25,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { alive, area, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
+import { peekJson, takeJson } from './state-io.mjs'
 
 export const sharedKinds = ['session', 'create_worktree', 'relocate']
 const shapes = [['session', /^(ETP-[0-9]+)$/], ['create_worktree', /^worktree-(ETP-[0-9]+)$/], ['relocate', /^relocate-(ETP-[0-9]+)$/]]
@@ -43,7 +44,6 @@ const auditFile = state => join(area(state), 'task-lock-audit.jsonl')
 const mutexName = name => 'lock-' + name
 const cut = (value, size) => typeof value === 'string' ? value.slice(0, size) : null
 const parsePid = raw => { const match = /^\s*([0-9]{1,10})\s*$/.exec(raw ?? ''); const pid = match ? Number(match[1]) : 0; return Number.isSafeInteger(pid) && pid > 0 ? pid : 0 }
-const readJson = async path => { try { const value = JSON.parse(await readFile(path, 'utf8')); return value && typeof value === 'object' && !Array.isArray(value) ? value : null } catch { return null } }
 
 let ownerIdentity
 /** The process that takes locks (server or MCP), so a later scan can show that the acquirer is gone. */
@@ -109,7 +109,7 @@ async function launchRecordFor(state, ticket, pid) {
   let best = null
   for (const file of await readdir(dir).catch(() => [])) {
     if (!file.startsWith(ticket + '-') || !file.endsWith('.json')) continue
-    const record = await readJson(join(dir, file))
+    const record = await peekJson(join(dir, file))
     if (record?.ticket === ticket && record.pid === pid && uuidPattern.test(record.sessionId ?? '') && (!best || String(record.at) > String(best.at))) best = record
   }
   return best
@@ -124,8 +124,8 @@ export async function classifyLock(state, name, {isAlive = alive, identity = pro
   if (!found) return null
   const {kind, ticket} = lockKind(name)
   const pid = parsePid(found.raw)
-  const stored = await readJson(metaFile(state, name))
-  const meta = stored && pid && stored.pid === pid ? stored : null
+  const stored = await peekJson(metaFile(state, name))
+  const meta =stored && pid && stored.pid === pid ? stored : null
   const record = !meta?.started && kind === 'session' && ticket && pid ? await launchRecordFor(state, ticket, pid) : null
   const recorded = meta?.started ? {started:meta.started, source:'lock'} : record?.started ? {started:record.started, source:'launch_record'} : null
   const view = {name, kind, ticket, fileId:found.fileId, pid:pid || null, token:meta?.token ?? null, legacy:!meta, lockedAt:new Date(found.mtimeMs).toISOString(),
@@ -172,6 +172,8 @@ export async function classifyLock(state, name, {isAlive = alive, identity = pro
 }
 
 async function writeMeta(state, name, meta) { await writeJson(metaFile(state, name), meta) }
+/** For the lock's owner: a damaged sidecar is kept aside instead of going away with the lock. */
+async function removeMeta(state, name) { await takeJson(metaFile(state, name)); await rm(metaFile(state, name), {force:true}) }
 
 /** Atomically creates the lock with its content already written; false when it exists. Never follows a symlink. */
 async function createExclusive(path, content) {
@@ -191,7 +193,7 @@ const detail = info => ({name:info.name, kind:info.kind, ticket:info.ticket, pid
 /** Keeps the evidence of a proven stale lock until somebody acknowledges it. Idempotent for the same lock. Caller holds the mutex. */
 async function recordStale(state, info, by) {
   if (!info.ticket) return null
-  const existing = await readJson(staleFile(state, info.name))
+  const existing = await takeJson(staleFile(state, info.name))
   if (existing?.status === 'stale' && existing.pid === info.pid && existing.token === info.token) return existing
   const record = {...detail(info), status:'stale', detectedAt:new Date().toISOString(), detectedBy:by}
   await writeJson(staleFile(state, info.name), record)
@@ -201,7 +203,7 @@ async function recordStale(state, info, by) {
 
 async function acknowledge(state, info, resolution, by) {
   if (!info.ticket) return
-  const existing = await readJson(staleFile(state, info.name))
+  const existing = await takeJson(staleFile(state, info.name))
   const base = existing?.status === 'stale' && existing.pid === info.pid && existing.token === info.token ? existing : {...detail(info), status:'stale', detectedAt:new Date().toISOString(), detectedBy:by}
   await writeJson(staleFile(state, info.name), {...base, status:resolution, acknowledgedAt:new Date().toISOString(), acknowledgedBy:by})
   await audit(state, {action:resolution, by, ...detail(info)})
@@ -224,7 +226,7 @@ async function removeStale(state, seen, resolution, by, deps) {
       return false
     }
     await acknowledge(state, again, resolution, by)
-    await rm(aside, {force:true}); await rm(metaFile(state, seen.name), {force:true})
+    await rm(aside, {force:true}); await removeMeta(state, seen.name)
     return true
   })
 }
@@ -244,6 +246,7 @@ export async function acquireLock(state, ticket, pid = process.pid, name = ticke
       const now = new Date().toISOString()
       const held = await (deps.identity ?? processIdentity)(pid)
       try {
+        await takeJson(metaFile(state, name)) // a damaged sidecar left by an earlier holder is kept, not written over
         await writeMeta(state, name, {v:1, token, kind, ticket:forTicket, pid, started:held?.started ?? null, commandHash:digest(held?.command),
           sessionId:meta.sessionId ?? null, agent:meta.agent ?? null, model:meta.model ?? null, cwd:meta.cwd ?? null,
           owner:await owner(deps.identity), acquiredAt:now, updatedAt:now})
@@ -264,7 +267,7 @@ function handle(state, name, first, token, deps) {
   const mine = async () => {
     const found = await readLockFile(path)
     if (!found || parsePid(found.raw) !== current) return false
-    const stored = await readJson(metaFile(state, name))
+    const stored = await peekJson(metaFile(state, name))
     return !stored || stored.token === token
   }
   return {
@@ -277,7 +280,7 @@ function handle(state, name, first, token, deps) {
         const temporary = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
         await writeFile(temporary, String(next), {mode:0o600})
         await rename(temporary, path)
-        const stored = await readJson(metaFile(state, name))
+        const stored = await takeJson(metaFile(state, name))
         await writeMeta(state, name, {...stored, v:1, token, pid:next, started:held?.started ?? null, commandHash:digest(held?.command), updatedAt:new Date().toISOString()})
         current = next
         return true
@@ -285,8 +288,10 @@ function handle(state, name, first, token, deps) {
     },
     /** Removes the lock only while it is still this holder's. A lock cleared or taken over meanwhile is left alone. */
     async release() {
-      const drop = async () => { if (await mine()) { await rm(path, {force:true}); await rm(metaFile(state, name), {force:true}) } }
-      try { await withMutex(state, mutexName(name), drop) } catch { await drop().catch(() => {}) }
+      const drop = async sidecar => { if (await mine()) { await rm(path, {force:true}); await sidecar() } }
+      // Without the mutex nothing is moved aside: only a readable sidecar goes with the lock.
+      const readable = async () => { if (await peekJson(metaFile(state, name))) await rm(metaFile(state, name), {force:true}) }
+      try { await withMutex(state, mutexName(name), () => drop(() => removeMeta(state, name))) } catch { await drop(readable).catch(() => {}) }
     },
   }
 }
@@ -310,7 +315,7 @@ export async function taskLocks(state, {ticket, deps} = {}) {
   for (const name of names) {
     const info = await classifyLock(state, name, deps)
     if (!info) continue
-    result.push(publicView(info, info.state === 'stale' ? await readJson(staleFile(state, name)) : null))
+    result.push(publicView(info, info.state === 'stale' ? await peekJson(staleFile(state, name)) : null))
   }
   return result
 }
@@ -319,7 +324,11 @@ export async function taskLocks(state, {ticket, deps} = {}) {
 export async function staleRecords(state) {
   const dir = join(area(state), 'stale-tasks')
   const records = []
-  for (const file of await readdir(dir).catch(() => [])) { const record = await readJson(join(dir, file)); if (record?.status === 'stale') records.push(record) }
+  for (const file of await readdir(dir).catch(() => [])) {
+    if (!file.endsWith('.json')) continue
+    const record = await peekJson(join(dir, file))
+    if (record?.status === 'stale') records.push(record)
+  }
   return records
 }
 
