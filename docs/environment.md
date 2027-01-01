@@ -52,6 +52,13 @@ All three are needed to use an [external Dagu](dagu.md#external-dagu). Without t
 | `CREW_BOARD_CLEAN_LOG` | `.crew/tools/board-clean.log` under that root | Log file of `board-clean`. |
 | `CREW_REVIEW_VERDICT` | off | `1` makes a review delegation print a [machine-readable verdict](../core/delegation.md). |
 
+### Crew Factory webhook
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CREW_WEBHOOK_SECRET` | none | Secret for the optional [GitHub webhook receiver](webhooks.md); 32–512 bytes. Never a GitHub API token. |
+| `CREW_WEBHOOK_*` | none | Alternative secret name explicitly selected by the trusted local receiver configuration. The receiver removes these names from its environment before dispatching work. |
+
 ### Crew Factory provider retries
 
 | Variable | Default | Effect |

@@ -14,10 +14,10 @@ export async function runInbox(options, path, once) {
   return pollInbox(signal => runInboxPass(options, config, signal), once)
 }
 
-export async function runInboxPass(options, config, signal, pinnedBase) {
+export async function runInboxPass(options, config, signal, pinnedBase, selection) {
   if (signal.aborted) return
   const inspectedBase = config?.task?.scope ? pinnedBase?.sha ?? commit(options.root, 'HEAD') : undefined
-  const entries = readInbox(options.root, config, inspectedBase)
+  const entries = readInbox(options.root, config, inspectedBase, selection)
   await nextTurn()
   if (signal.aborted) return
   if (entries.length) {

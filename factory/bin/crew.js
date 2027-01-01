@@ -38,6 +38,7 @@ Uso: crew [-C <ruta>] <comando>
   patch <id>         Imprimir el parche del cambio revisado de un pedido, para git apply
                      Falla si el worktree ya no coincide con lo que aprobó la revisión
   mcp <proyecto.json>  Servir pedidos y su estado por MCP (stdio), sin permiso para aprobar
+  webhook <webhook.json>  Recibir eventos GitHub firmados en loopback; sin ejecutar por defecto
   inbox <proyecto.json> [--once]  Importar issues a la cola local
                      Lee el JSON una vez al iniciar. Reiniciá para aplicar cambios.
                      Sin --once, espera 60 s después de cada pasada
@@ -119,7 +120,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['flow', [3]], ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['webhook', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
@@ -130,6 +131,7 @@ async function main(args) {
         : args.length > 5 || (args.length === 5 && args[4] !== '--allow-auto'))) ||
       (command === 'monitor' && args.length === 2 && input !== '--defrag') ||
       (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
+      (command === 'webhook' && (!input || input.startsWith('-'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
     throw Error('Uso inválido. Consultá crew --help.')
   }
@@ -137,10 +139,22 @@ async function main(args) {
   // It only reads the file, so it works outside a repository.
   if (command === 'flow') return console.log(checkFlow(instruction))
 
+  // Remove the webhook secret before spawning even Git; only the receiver retains it.
+  let webhook
+  if (command === 'webhook') {
+    rejectGitOverrides()
+    const { readWebhookSettings } = await import('../src/webhook-cli.js')
+    webhook = readWebhookSettings(input)
+  }
+
   const gitPath = (...flags) => execFileSync('git', ['rev-parse', ...flags], { encoding: 'utf8' }).trim()
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')
   if (command === 'usage') return showUsage(directory, args.slice(1))
   const root = gitPath('--show-toplevel')
+  if (command === 'webhook') {
+    const {serveWebhook} = await import('../src/webhook-cli.js')
+    return serveWebhook({root,directory,...webhook})
+  }
   if (command === 'monitor') {
     process.env.GIT_NO_LAZY_FETCH = '1'
     const reconcile = async () => {

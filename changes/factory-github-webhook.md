@@ -1,0 +1,1 @@
+- Add an opt-in local GitHub webhook receiver for signed ping and issue-opened events, with private durable deduplication and an explicit supervised mapping to the existing Factory inbox for exactly the selected issue. See [GitHub webhook](docs/webhooks.md).
