@@ -463,6 +463,69 @@ invocación usa un directorio privado nuevo para `HOME`, temporales,
 `sqlite_home` y `log_dir`. Los dos últimos se pasan por `-c` solo para ese
 proceso. No modifica la configuración del usuario ni copia credenciales.
 
+## Ensayo del plan de Claude sin inferencia
+
+¿Llega la misma [lección](learning/lesson.json) solo al plan del brazo
+`on`? Desde la raíz de un checkout completo con el motor
+`feceb2463c18e4dcf027e5c4273226e10511d65d` disponible, ejecutá lo siguiente.
+No hace falta instalar Claude ni iniciar sesión.
+
+```sh
+serie=$(mktemp -d)
+npm --prefix factory run --silent lab -- --claude-learning 1 --out "$serie/referencia"
+node factory/evals/lab.mjs --report "$serie/referencia" --export "$serie/informe"
+npm --prefix factory run --silent lab -- --claude-learning 2 --fixture holdout-miss --out "$serie/defecto"
+node factory/evals/lab.mjs --report "$serie/defecto" --export "$serie/rechazo"
+```
+
+Abrí los dos `report.html`. La referencia debe pasar 7/7 controles y 4/4
+variantes en ambos lados. Los dos últimos comandos devuelven 1 por diseño.
+La entrega defectuosa pasa los siete controles originales y falla una variante
+reservada. Para comprobar también un rechazo original, usá `--fixture false-positive`
+en un directorio nuevo. Cada invocación reserva un par y rechaza reutilizar
+su directorio. Ante un corte conservá los recibos y consultá `--report`.
+
+Factory ejecuta el requerimiento de reservas desde la misma semilla por lado.
+Los pares 1 y 3 usan el orden `off-on`, los pares 2 y 4 usan `on-off`.
+Cada ejecución crea un repositorio, un worktree y sesiones de prueba propios.
+El adaptador arma los argumentos y la entrada de Claude Code. Sustituye el
+identificador aleatorio de la tarea por un nombre fijo solo en el mensaje.
+Conserva el identificador real en Factory. El único agregado es el texto
+fijado por SHA-256 al final del mensaje del planner `on`. El plan resultante
+llega al implementador por el flujo normal. El revisor recibe el candidato
+y su base. Las respuestas esperadas quedan en el evaluador externo.
+
+El protocolo `claude-planner-rehearsal/1` fija Sonnet con esfuerzo medio para
+plan e implementación y Opus con esfuerzo alto para revisión. Cada lado tiene
+un intento, hasta tres turnos y 180 segundos de Factory, sin escalado.
+El comando prepara esos mensajes y sustituye al proveedor por respuestas
+programadas. Los recibos permiten comparar las huellas de argumentos y entrada
+por etapa sin publicar mensajes. En este control los planes devueltos y las
+ediciones son iguales. Por eso deben coincidir las huellas del implementador
+y el revisor. Con IA podrían cambiar como consecuencia del plan.
+
+### Qué falta para medir aprendizaje
+
+Estos controles offline admiten ensayos independientes en cualquier orden.
+No cuentan como pares reales. La aprobación delegada de Ari, la reserva y el
+[registro de Groq](learning/registration.json) conservan su alcance original.
+El comando rechaza `--live` antes de consultar la CLI o sus credenciales.
+No uses `--approved-memory` para sustituirlo porque reparte el mismo contexto
+entre ambos lados. Dos entregas aprobadas con ese comparador no aíslan el
+efecto de una lección.
+
+Antes de habilitar inferencia en un estudio separado, registrá el alcance
+autorizado de la lección, la revisión confiable del adaptador y el orden
+consecutivo de los pares, incluidas reservas incompletas. Verificá en un
+entorno aislado la versión y huella de Claude Code, la ausencia de memoria
+ambiental y configuración que cambie modelos o habilite herramientas, y una
+sesión de Claude.ai de primera parte. Verificá también que toda la pareja
+esté cubierta por la suscripción, con cuatro turnos de Sonnet y dos de Opus,
+sin uso extra, créditos pagos ni otro consumo concurrente. El estado de
+sesión y la estimación en USD de la CLI no acreditan esa cobertura.
+Al medir, exigí que coincidan las versiones efectivas de cada modelo por
+rol y conservá las intervenciones no observadas como desconocidas.
+
 ## Pareja local con Claude Code y vista de Crew
 
 La ejecución real usa la suscripción local de Claude.ai detectada por

@@ -13,6 +13,7 @@ const unknown = { interventions: null, avoidable: null, rescues: null, humanSeco
 const count = n => Number.isSafeInteger(n) && n >= 0
 const sum = values => values.length && values.every(Number.isFinite) ? values.reduce((a, b) => a + b, 0) : null
 const arms = ['baseline', 'candidate']
+const study = config => ['learning', 'claude-learning'].includes(config.exercise)
 
 export function seal(path, record) {
   save(path, { ...record, sha256: fingerprint(record) })
@@ -28,7 +29,7 @@ function read(path) {
 
 export function createPair(dir, config, revisions, repeats = 1) {
   const slots = []
-  const pair = config.exercise === 'learning' ? config.memory.pair : null
+  const pair = study(config) ? config.memory.pair : null
   for (let repeat = 1; repeat <= repeats; repeat++) {
     const order = config.exercise === 'recovery' ? ['candidate'] : repeat % 2 ? arms : ['candidate', 'baseline']
     for (const arm of order) {
@@ -37,7 +38,7 @@ export function createPair(dir, config, revisions, repeats = 1) {
         ...(pair && { condition: assignment(pair, arm) }) })
     }
   }
-  if (config.exercise === 'learning') verifyStudy(config, slots)
+  if (study(config)) verifyStudy(config, slots)
   const plan = { version: 1, experiment: randomUUID(), createdAt: new Date().toISOString(), config, slots }
   seal(join(dir, 'manifest.json'), plan)
   return plan
@@ -45,7 +46,7 @@ export function createPair(dir, config, revisions, repeats = 1) {
 
 export async function executePair(dir, measure, received) {
   const plan = read(join(dir, 'manifest.json'))
-  if (plan.config.exercise === 'learning') verifyStudy(plan.config, plan.slots)
+  if (study(plan.config)) verifyStudy(plan.config, plan.slots)
   const manifest = fingerprint(plan)
   for (const slot of plan.slots) {
     const prefix = join(dir, slot.runId)
@@ -237,6 +238,11 @@ export function compare(dir, observations = []) {
     return { ...run, ...observed(run, observations) }
   })
   const report = { experiment, config, runs, comparison: null }
+  if (config.exercise === 'claude-learning' || config.memory?.mode === 'claude-learning') {
+    if (config.exercise !== 'claude-learning') throw new UsageError('Ensayo de Claude incompatible')
+    report.learning = learningResult(report)
+    return report
+  }
   const recovery = config.exercise === 'recovery'
   const learning = config.exercise === 'learning' || config.memory?.mode === 'learning' || slots.some(s => 'condition' in s)
   if (learning && (!['chat-fixture', 'groq'].includes(config.provider) || recovery)) {
@@ -288,6 +294,7 @@ export function summary(report) {
   const lines = [config.case + ' · ' + config.provider + '/' + selection +
     ' · memoria ' + config.memory.mode + ' · semilla ' + config.seed]
   const field = value => value ?? 'sin dato'
+  if (config.exercise === 'claude-learning') lines.push('Claude Code · ensayo sin inferencia · solo cambia la entrada del plan')
   if (report.api) {
     const smoke = report.api.find(row => row.arm === 'smoke')
     const outcome = report.api.find(row => row.outcome !== 'ok')

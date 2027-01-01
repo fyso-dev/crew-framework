@@ -6,7 +6,7 @@ import { html } from './html.mjs'
 import { explanation, inputFailure } from './diagnosis.mjs'
 import { controlHash, errors, model, recordedLimits, recoveryTokens, reservationTokens, revisions, stages } from './chat/policy.mjs'
 import { learningPair, registration, studyMemory } from './chat/study.mjs'
-import { learningResult } from './learning.mjs'
+import { claudeMemory, claudeSettings, learningResult } from './learning.mjs'
 import { claudeModel, claudeVersion } from './provider.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
@@ -61,6 +61,7 @@ function receipt(run, provider) {
     humanSeconds: number(run.humanSeconds), ...usage(run),
     attempts: run.attempts.map(row => ({
       role: pick(row.role, ['plan', 'worker', 'review']), attempt: number(row.attempt), session: digest(row.session),
+      ...('request' in row && { request: digest(row.request), lesson: digest(row.lesson) }),
       startedAt: date(row.startedAt), finishedAt: date(row.finishedAt), error: pick(row.error, reasons), ...usage(row),
       provider: row.provider ? {
         turn: pick(row.provider.turn, ['unconfirmed', 'started', 'completed', 'failed']),
@@ -158,9 +159,10 @@ export function exportEvidence(report, directory) {
   const chat = provider === 'chat-fixture' || provider === 'groq'
   const limits = recordedLimits(config)
   const recovery = config.exercise === 'recovery'
-  const learning = config.exercise === 'learning'
+  const rehearsal = config.exercise === 'claude-learning'
+  const learning = rehearsal || config.exercise === 'learning'
   const study = learning ? registration() : null
-  if (learning && (!chat || !report.learning || report.comparison || !Array.isArray(report.api) ||
+  if (learning && ((!rehearsal && (!chat || !Array.isArray(report.api))) || !report.learning || report.comparison ||
       fingerprint(learningResult(report)) !== fingerprint(report.learning))) throw new UsageError('Par de aprendizaje incompatible')
   const reservation = recovery ? recoveryTokens : reservationTokens
   const arms = recovery ? [revisions.candidate] : learning ? [revisions.candidate, revisions.candidate] : Object.values(revisions)
@@ -183,7 +185,7 @@ export function exportEvidence(report, directory) {
     throw new UsageError('El informe de Groq no corresponde a este workflow')
   }
   if (LAB_HEAD || LAB_BASE) {
-    if (!/^\d+$/.test(GITHUB_RUN_ID) || !/^\d+$/.test(GITHUB_RUN_ATTEMPT) || provider !== 'fixture' ||
+    if (rehearsal || !/^\d+$/.test(GITHUB_RUN_ID) || !/^\d+$/.test(GITHUB_RUN_ATTEMPT) || provider !== 'fixture' ||
         config.scenario !== 'reference' || runs.length !== 2 || runs[0].commit !== LAB_BASE || runs[1].commit !== LAB_HEAD) {
       throw new UsageError('El par no corresponde al evento de GitHub Actions')
     }
@@ -221,12 +223,12 @@ export function exportEvidence(report, directory) {
       reservationTokens: config.reservationTokens === reservation ? reservation : null,
       resourceLimits: flag(config.image.resources), freeDeclared: provider === 'groq' ? true : null,
       billingReceipt: null, actionsCostUsd: null }),
-    ...(learning && { capacityDeclaredAt: date(config.capacityDeclaredAt) }),
-    memory: learning ? studyMemory(config.memory.pair) :
+    ...(rehearsal ? { exercise: 'claude-learning' } : learning && { capacityDeclaredAt: date(config.capacityDeclaredAt) }),
+    memory: rehearsal ? claudeMemory(config.memory.pair) : learning ? studyMemory(config.memory.pair) :
       { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },
     maxAttempts: number(config.maxAttempts), maxCalls: number(config.maxCalls), timeoutSeconds: number(config.timeoutSeconds),
   }, runs, compared: learning ? report.learning.complete : Boolean(report.comparison), ...(chat && { api: report.api.map(operation) }),
-  ...(learning && { learning: { ...learningResult(report), settings: study.settings, order: study.order,
+  ...(learning && { learning: { ...learningResult(report), settings: rehearsal ? claudeSettings : study.settings, order: study.order,
     requirement: study.requirement, reviewAfter: study.reviewAfter, scope: study.scope } }),
   ...(recovery && { recovery: { complete: report.recovery.complete === true, control: controlHash,
     stages: ['plan', 'controlled-input', 'independent-rejection', 'correction', 'review'] } }) }
@@ -241,11 +243,13 @@ export function exportEvidence(report, directory) {
 
 function learningMarkdown({ config, runs, learning, actions, api }, item, tests) {
   const show = value => value ?? 'sin dato'
+  const rehearsal = config.exercise === 'claude-learning'
   const score = data => Object.values(data).includes(null) ? 'sin dato' :
     Object.values(data).filter(Boolean).length + '/' + Object.keys(data).length
   return [
     '# Factory · Memoria del plan · par ' + config.memory.pair + ' · ' + config.memory.order, '',
-    item.request, '', config.provider === 'groq' ? 'Groq · piloto solicitado' : 'Simulación sin inferencia · respuestas programadas',
+    item.request, '', rehearsal ? 'Claude Code · ensayo sin inferencia · respuestas programadas' :
+      config.provider === 'groq' ? 'Groq · piloto solicitado' : 'Simulación sin inferencia · respuestas programadas',
     '', 'Mismo motor, semilla limpia y controles externos. Solo varía la lección del plan. Una pareja no demuestra aprendizaje ni ahorro.',
     '', '| Memoria | Resultado | Original | Variantes | Correcciones | Duplicados | Operador en Factory | Intervenciones | Evitables |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
@@ -257,11 +261,16 @@ function learningMarkdown({ config, runs, learning, actions, api }, item, tests)
       .map(show).join(' | ') + ' |'),
     '', '- Señal ' + learning.signal + ' · se requieren cuatro pares reales alternados y verificación independiente.',
     '- Meta de 30 % menos intervenciones evitables por entrega aceptada, sin pérdida de calidad ni duplicados.',
-    '- Actions ' + show(actions?.run) + ' · intento ' + show(actions?.attempt) + ' · laboratorio ' + show(config.harnessCommit),
-    '- Motor ' + runs[0].commit + ' · semilla ' + config.seed + ' · modelo fijado ' + config.model,
-    '- Registro previo ' + config.memory.registration + ' · lección ' + config.memory.digest,
+    '- Motor ' + runs[0].commit + ' · semilla ' + config.seed,
+    (rehearsal ? '- Protocolo offline ' : '- Registro previo ') + config.memory.registration + ' · lección ' + config.memory.digest,
     '- Variantes ' + config.memory.holdouts + ' · solo se publican identificadores y resultados.',
-    '- Hasta siete operaciones y ' + config.reservationTokens + ' tokens. Prueba inicial ' + show(api[0]?.total) + ' tokens.',
+    ...(rehearsal ? [
+      '- Configuración prevista de Claude Code · Sonnet medio en plan e implementación, Opus alto en revisión. Sin escalado.',
+      '- Tres turnos y 180 s por lado. Falta validar autorización, aislamiento y uso incluido antes de la prueba real.',
+    ] : [
+      '- Actions ' + show(actions?.run) + ' · intento ' + show(actions?.attempt) + ' · laboratorio ' + show(config.harnessCommit),
+      '- Modelo fijado ' + config.model + ' · hasta siete operaciones y ' + config.reservationTokens + ' tokens. Prueba inicial ' + show(api[0]?.total) + ' tokens.',
+    ]),
     '- Inferencia y Actions sin comprobantes de importe. El uso simulado no representa consumo del modelo.',
     ...runs.map(r => '- ' + r.condition + ' · ' + r.runId + ' · ' + show(r.through)), '',
   ].join('\n')

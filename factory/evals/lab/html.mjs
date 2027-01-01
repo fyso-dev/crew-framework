@@ -284,7 +284,7 @@ function learningNotes({ learning, config }) {
     <p>Se contrasta una práctica de diseño de pruebas. Solo el plan del brazo con memoria recibe la lección. El revisor y el evaluador no reciben la asignación.</p>
     <p class="detail">Una pareja sirve para comprobar el método y observar un caso. No demuestra aprendizaje ni ahorro.</p>
   </article>
-  <article class="panel"><h3>Umbral registrado antes del ensayo</h3>
+  <article class="panel"><h3>${config.exercise === 'claude-learning' ? 'Criterio de referencia para un estudio futuro' : 'Umbral registrado antes del ensayo'}</h3>
     <p>Cuatro pares reales, alternando el orden. La entrega con lección debe pasar siempre. Se pide una ventaja en las variantes por cada orden, con los siete controles originales aprobados en ambos lados.</p>
     <p class="detail">Cero duplicados, correcciones y eventos de operador. Para evaluar la meta del 30 % menos de intervenciones evitables por entrega aceptada se necesitan observaciones completas y una tasa inicial positiva.</p>
     <p class="detail">${learning.allChannelsObserved ? 'Hay observación de todos los canales para este par.' :
@@ -296,9 +296,11 @@ export function html(report, results, item) {
   if (report.recovery) return recoveryHtml(report, results, item)
   const { runs, config, actions, compared, learning } = report
   const groq = config.provider === 'groq'
+  const rehearsal = config.exercise === 'claude-learning'
   const chat = groq || config.provider === 'chat-fixture'
   const simulated = config.provider === 'fixture' || config.provider === 'chat-fixture'
-  const label = groq ? 'Groq · piloto solicitado' : config.provider === 'claude' ? 'Claude Code · ejecución local' :
+  const label = rehearsal ? 'Claude Code · ensayo sin inferencia' :
+    groq ? 'Groq · piloto solicitado' : config.provider === 'claude' ? 'Claude Code · ejecución local' :
     learning ? 'Simulación sin inferencia' :
     chat ? 'Groq simulado · sin inferencia' : simulated ? 'Proveedor simulado' : 'Piloto con Codex'
   const accepted = runs.filter(run => run.accepted).length
@@ -309,7 +311,8 @@ export function html(report, results, item) {
   const observed = runs.every(run => run.avoidable !== null)
   const same = runs[0].engine === runs[1].engine
   const first = runs.find(run => run.accepted === null)
-  const scope = groq ? 'Se solicitó GPT-OSS 120B en Groq. Factory decide las etapas y ejecuta los controles sobre el servicio sintético.' :
+  const scope = rehearsal ? 'Factory ejecutó el caso en dos repositorios limpios. Se prepararon los mensajes de Claude Code y se usaron respuestas programadas. No se consultó ninguna cuenta.' :
+    groq ? 'Se solicitó GPT-OSS 120B en Groq. Factory decide las etapas y ejecuta los controles sobre el servicio sintético.' :
     config.provider === 'claude' ? 'Claude Code ejecutó las etapas localmente con la suscripción activa. Plan y worker usan Sonnet; la revisión usa Opus.' :
     chat ? 'Factory ejecutó el flujo con respuestas programadas para GPT-OSS 120B. Esta prueba no mide la calidad del modelo.' : simulated
     ? 'La prueba usa Factory y Git con un proveedor simulado. La implementación y los veredictos están programados.'
@@ -322,6 +325,7 @@ export function html(report, results, item) {
       'El control externo comparó las respuestas de cada entrega con los resultados esperados.'
   const next = report.api?.at(-1)?.dispatch === 'pre-dispatch' ? 'Revisá el tamaño del mensaje antes de iniciar otro par. Conservá los archivos completos y los límites de cuota.' :
     !compared ? 'Revisá el recibo pendiente antes de iniciar otra tarea. Conservá la reserva para evitar un segundo despacho.' :
+    rehearsal ? 'Antes de habilitar IA real, verificá la autorización del estudio, el aislamiento de la CLI y la capacidad incluida para seis turnos sin cargos adicionales.' :
     learning && simulated ? 'El primer par real requiere un main revisado y verde, plan Free vigente, al menos 39.504 tokens diarios disponibles, 7 solicitudes y 8.000 tokens por minuto sin uso concurrente.' :
     learning ? 'Conciliá los recibos del proveedor. Conservá este resultado y verificá cuota e historial antes de otra repetición registrada.' :
     !ok ? 'Revisá el primer criterio fallido y la revisión asociada. Conservá este caso como regresión.' :
@@ -397,13 +401,17 @@ export function html(report, results, item) {
           simulated ? 'Simulado · ' + code(config.scenario) + ' · sin modelo' : 'Codex · modelo solicitado ' + code(config.model))}
       ${config.provider === 'claude' ? entry('Costo informado', 'Estimación de uso de suscripción reportada por Claude CLI; no representa facturación.') : ''}
       ${chat ? entry('Commit del laboratorio', code(config.harnessCommit)) + entry('Imagen SHA-256', code(config.image)) : ''}
-      ${entry('Memoria', config.memory.mode === 'off' ? 'Desactivada' : 'Lección aprobada · ' + code(config.memory.digest))}
+      ${entry('Memoria', config.memory.mode === 'off' ? 'Desactivada' :
+        (rehearsal ? 'Lección de prueba · ' : 'Lección aprobada · ') + code(config.memory.digest))}
       ${learning ? [
-        entry('Uso autorizado', 'Solo en el plan del laboratorio · Ari, supervisor del laboratorio. Sin adopción en memoria productiva.'),
+        entry('Uso autorizado', rehearsal ? 'Solo ensayo local sin inferencia. La aprobación original de Ari se limita al estudio de origen.' :
+          'Solo en el plan del laboratorio · Ari, supervisor del laboratorio. Sin adopción en memoria productiva.'),
         entry('Origen de la hipótesis', '<a href="https://github.com/fyso-dev/crew-framework/pull/204/artifacts/2">Recuperación controlada #204</a> · fuera de la muestra.'),
-        entry('Registro previo', code(config.memory.registration)), entry('Variantes SHA-256', code(config.memory.holdouts)),
+        entry(rehearsal ? 'Protocolo offline' : 'Registro previo', code(config.memory.registration)), entry('Variantes SHA-256', code(config.memory.holdouts)),
         entry('Requerimiento', code(learning.requirement)), entry('Contrato del par', code(config.task)),
-        ...report.api.filter(r => r.stage === 'plan').map(r =>
+        ...(rehearsal ? [entry('Configuración prevista', 'Sonnet medio para plan e implementación · Opus alto para revisión · sin escalado'),
+          ...runs.map(run => entry('Plan · ' + side(run), code(run.attempts[0]?.request)))] : []),
+        ...(report.api ?? []).filter(r => r.stage === 'plan').map(r =>
           entry('Plan · ' + side(runs.find(run => run.arm === r.arm)), code(r.request) + ' · ' + value(r.inputBytes, ' bytes'))),
       ].join('') : ''}
       ${entry('Límite por lado', config.maxAttempts + (config.maxAttempts === 1 ? ' intento' : ' intentos') + ' · hasta ' + config.maxCalls + ' llamadas · ' + config.timeoutSeconds + ' s de Factory')}

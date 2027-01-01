@@ -8,11 +8,15 @@ import { children, killTree, loadCases, positive, readJson, UsageError } from '.
 import { exportEvidence } from './lab/export.mjs'
 import { executable, fingerprint, harness, here, revision, rubric, sha } from './lab/isolation.mjs'
 import { claudeModels, claudeProvider, liveProvider, model } from './lab/provider.mjs'
+import { heldOutCases, lessonText, registration } from './lab/chat/study.mjs'
+import { claudeMemory, claudeSettings } from './lab/learning.mjs'
 import { compare, createPair, executePair, summary } from './lab/report.mjs'
-import { contract, interrupt, measure } from './lab/run.mjs'
+import { contract, interrupt, measure, rehearse } from './lab/run.mjs'
 
 const help = 'Laboratorio de Crew Factory\n' + [
   'node factory/evals/lab.mjs --baseline <SHA> --candidate <SHA> --out <directorio nuevo>',
+  'node factory/evals/lab.mjs --claude-learning <1|2|3|4> --out <directorio nuevo> [--fixture reference|holdout-miss|false-positive]',
+  '  --claude-learning      Ensayo sin inferencia del plan con y sin lección. Incompatible con --live y --ui',
   'node factory/evals/lab.mjs --report <directorio> [--observations <archivo>] [--export <directorio nuevo>]',
   '  --repo <directorio>    Checkout de Crew con los dos commits locales confiables',
   '  --case <id>            Requerimiento versionado (reservas)',
@@ -56,13 +60,22 @@ function options(args) {
     values = parseArgs({ args, options: {
       help: { ...flag, short: 'h' }, baseline: text, candidate: text, out: text, case: text, repo: text,
       repeat: text, attempts: text, live: flag, provider: text, ui: flag, fixture: text, timeout: text, json: flag, report: text, observations: text,
-      export: text,
+      export: text, 'claude-learning': text,
       'approved-memory': text, 'memory-sha256': text,
     } }).values
   } catch {
     throw new UsageError(help)
   }
   if (values.help) return values
+  if (values['claude-learning'] !== undefined) {
+    if (values.live) throw new UsageError('Ensayo sin inferencia. Falta verificar autorización, aislamiento y capacidad incluida para seis turnos de Claude sin cargos adicionales.')
+    if (!/^[1-4]$/.test(values['claude-learning']) || !values.out ||
+        Object.keys(values).some(k => !['claude-learning', 'out', 'fixture', 'json'].includes(k)) ||
+        !['reference', 'holdout-miss', 'false-positive'].includes(values.fixture ?? 'reference')) throw new UsageError(help)
+    const { commit } = registration().engine
+    return { ...values, pair: Number(values['claude-learning']), baseline: commit, candidate: commit,
+      repeat: 1, attempts: claudeSettings.attemptsPerArm, timeout: claudeSettings.secondsPerArm }
+  }
   if (values.report && Object.keys(values).every(key => ['report', 'observations', 'json', 'export'].includes(key))) return values
   if (!values.baseline || !values.candidate || !values.out || values.observations !== undefined || values.export !== undefined ||
       values.report !== undefined || !['reference', 'false-positive', 'invalid-input', 'repair'].includes(values.fixture ?? 'reference')) {
@@ -91,7 +104,12 @@ function preflight(provider) {
 async function experiment(options) {
   const [item] = loadCases(join(here, 'cases'), [options.case ?? 'reservas'])
   const repo = resolve(options.repo ?? join(here, '../../..'))
-  const { lesson, ...snapshot } = memory(options)
+  const { lesson, ...snapshot } = options.pair ? claudeMemory(options.pair) : memory(options)
+  if (options.pair) {
+    lessonText()
+    heldOutCases()
+    if (fingerprint(item.task) !== registration().requirement) throw new UsageError('Requerimiento incompatible')
+  }
   const revisions = { baseline: revision(repo, options.baseline), candidate: revision(repo, options.candidate) }
   const target = resolve(options.out)
   if (!lstatSync(dirname(target), { throwIfNoEntry: false })) throw new UsageError('El directorio padre debe existir')
@@ -122,10 +140,13 @@ async function experiment(options) {
     git: execFileSync(git, ['--version'], { encoding: 'utf8' }).trim(),
     platform: process.platform, arch: process.arch,
     memory: snapshot, maxAttempts, maxCalls: 1 + 2 * maxAttempts, timeoutSeconds: options.timeout,
+    ...(options.pair && { exercise: 'claude-learning', settings: claudeSettings }),
     ...(live ? { ...provider, interface: 'text-only', version: live.version, binary: live.binary }
       : { provider: 'fixture', model: null, scenario: options.fixture ?? 'reference' }),
   }
   const plan = createPair(dir, config, revisions, options.repeat)
+  if (options.pair) return executePair(dir, slot =>
+    rehearse(item, revisions[slot.arm], { id: slot.runId, ...task }, config, slot.condition))
   const monitor = ui ? await ui.openLab(dir, item, plan, browser) : null
   try {
     const report = await executePair(dir, slot =>

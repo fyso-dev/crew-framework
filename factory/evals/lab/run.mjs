@@ -10,6 +10,7 @@ import { usageAttempts } from '../../src/usage.js'
 import { execute, readJson } from '../lib/harness.mjs'
 import { cleanup, fingerprint, harness, prepare, readFiles, save, sha } from './isolation.mjs'
 import { install, model } from './provider.mjs'
+import { holdoutGate, probeHoldouts } from './holdouts.mjs'
 import { finding } from './chat/control.mjs'
 
 export function contract(item, maxAttempts, context) {
@@ -64,10 +65,12 @@ function observe(box, task, result, trial, recovery, learning) {
     const start = readJson(prefix + '.dispatch')
     const done = readJson(prefix + '.done')
     const provider = readJson(prefix + '.provider')
+    const context = learning && readJson(prefix + '.context')
     const row = rows[i]
     const usage = readJson(prefix + '.usage') ?? row
     return {
       role: start?.role ?? row?.kind, attempt: row?.attempt ?? null,
+      ...(context && { request: context.request, lesson: context.lesson }),
       startedAt: start?.startedAt ?? null, finishedAt: done?.finishedAt ?? null,
       session: done?.session ?? provider?.session ?? null, error: readJson(prefix + '.error')?.reason ?? null,
       provider: provider ? { turn: provider.turn, returnedAt: provider.returnedAt, exitCode: provider.exitCode,
@@ -126,7 +129,7 @@ async function run(box, item, task, config, live, trial, monitor) {
     cwd: box.repo, env: box.env, timeout: config.timeoutSeconds * 1000,
   }).finally(() => stop?.())
   trial.factoryMs = Math.round(performance.now() - started)
-  const learning = config.exercise === 'learning'
+  const learning = config.exercise === 'learning' || config.exercise === 'claude-learning'
   const evidence = observe(box, task, result, trial, live?.recovery, learning)
   if (typeof evidence === 'string') return evidence
   monitor?.grading()
@@ -135,7 +138,7 @@ async function run(box, item, task, config, live, trial, monitor) {
   let inputFailure
   const files = readFiles(workspace.cwd, task.files)
   const checks = grade(files, detail => { inputFailure = detail })
-  if (learning) trial.holdoutProof = await config.probe(files['service.mjs'], captured.candidate.digest)
+  if (learning) trial.holdoutProof = await config.probe(files['service.mjs'], captured.candidate.digest, trial.reviews[0].verdict)
   requireSameCandidate(captured, captureCandidate(workspace))
   if (!checks || !Object.keys(checks).length ||
       !isDeepStrictEqual(Object.keys(checks).sort(), Object.keys(item.acceptance).sort()) ||
@@ -173,4 +176,19 @@ export async function measure(item, revision, task, config, live, monitor) {
     current = undefined
   }
   return { ...trial, finishedAt: new Date().toISOString(), elapsedMs: Math.round(performance.now() - start) }
+}
+
+// The local host, like the isolated chat host, only releases hidden requests
+// after observe() has verified the approval of the exact checked tree.
+export async function rehearse(item, revision, task, config, condition) {
+  const gate = holdoutGate()
+  const trial = await measure(item, revision, task, {
+    ...config, control: { runId: task.id, condition },
+    probe(source, digest, verdict) {
+      gate.reviewed(verdict)
+      return probeHoldouts(source, gate.requests(digest))
+    },
+  })
+  if (trial.reason === 'review-exhausted') gate.reviewed(trial.reviews[0].verdict)
+  return gate.finish(trial)
 }
