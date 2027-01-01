@@ -60,6 +60,37 @@ Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, ses
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
+## Keeping the base in sync
+
+A base that moves during a flow means a merge after the review, and a new commit has to be reviewed again. `flowPolicy.baseSync` names the stage that writes, and Crew checks the drift when it ends:
+
+```json
+{
+  "flowPolicy": {
+    "baseSync": { "stage": "dev" }
+  }
+}
+```
+
+It is off by default, pinned with the run like the rest of the policy, and ignored by a flow without that stage. A launch is refused when the stage is the last one of the flow, or is `interactive`, the plan stage or one with an `engine`.
+
+The stage is asked to merge the base into the task branch when it starts and again before it finishes, and to print one line per changed repository for OK, before any evidence line:
+
+```text
+CREW_BASE: {"path":"/absolute/worktree","base":"main"}
+```
+
+One to five lines, each naming a different Git top level. Missing or invalid lines block the stage, and it can be retried. Crew fetches `origin/<base>` in each checkout and compares it with `HEAD` using local Git, so the branch does not need to be pushed:
+
+- The base has nothing new, or nothing that touches the files the branch changed: the flow goes on.
+- The base changed some of those files: the same stage runs again, told the repository, the base and up to 10 files. This uses no rejection return, and allows nothing: not merging a pull request, not publishing.
+- After two such refreshes since the last start or relaunch, or when the stage acted under an approval grant, the drift is only recorded.
+- Git or the network cannot answer: recorded as `unread`, and the flow goes on. This saves review rounds; it is not a safety gate.
+
+The `succeeded`, `rejected` and `base-refresh` events of the timeline carry `base`, with `headSha`, `baseSha`, `mergeBase`, `behind` (commits of the base missing from the branch), `overlap` (files changed on both sides) and `patchId` for each repository. Later stages are measured the same way when they end, and never held back by it. Entries name the repository, never its local path; `id`, a digest of the origin URL without credentials, tells apart repositories that share a name. [Usage insights](insights.md#base-drift) counts the re-runs caused by a moved base alone.
+
+The checkout is one the agent names, and its Git configuration can run programs as the user running Crew. Crew disables hooks, `fsmonitor` and terminal prompts for these commands, but that is not a security boundary.
+
 ## Commands a stage may run
 
 A stage agent runs headless: it can edit files in its directory, and a command that needs approval is refused because nobody is there to give it. `flowPolicy.agentCommands` in `.crew/workflow.json` lists command prefixes that stage agents may run without approval:
