@@ -3,7 +3,7 @@ import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
-import fs, {appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises'
+import fs, {appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import {syncBuiltinESMExports} from 'node:module'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -19,6 +19,7 @@ import {advanceCiWaits, advanceFlows, checkStart, closeMergedFlow, discardFlow, 
 import {createHandler} from './mcp-crew.mjs'
 import {callerDirectory, writeJson, writeLaunchRecord} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
+import {rotateLogs} from './retention.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
 
@@ -68,6 +69,66 @@ async function project(t, steps = [dev], after = [], native = false) {
   })
   return {state,options,view,retry,tick,dispatched,dagu}
 }
+
+const marked = async state => (await readdir(join(state,'flows','active')).catch(() => [])).sort()
+
+test('the tick reads only open flows, however many have finished', async t => {
+  const p = await project(t)
+  const finished = Array.from({length:200},(_,index) => 'old-' + index)
+  await mkdir(join(p.state,'flows'),{recursive:true})
+  for (const name of finished) await writeFile(join(p.state,'flows',name + '.json'),
+    JSON.stringify({task:name, status:'completed', steps:[], completionJobs:[]}))
+  await startFlow(p.options)
+  // A project from before the index has no marks: the first pass finds the open flow.
+  await rm(join(p.state,'flows','active'),{recursive:true})
+  await advanceFlows(p.state)
+  await advanceCiWaits(p.state)
+  assert.deepEqual(await marked(p.state),[task])
+  // Any read of a finished flow would now fail the pass. Dispatch and stage transitions still resolve
+  // ownership across every flow, so the files are restored before them.
+  for (const name of finished) await writeFile(join(p.state,'flows',name + '.json'),'{')
+  await advanceFlows(p.state)
+  await advanceCiWaits(p.state)
+  for (const name of finished) await rm(join(p.state,'flows',name + '.json'))
+  await p.tick()
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'completed')
+})
+
+test('a flow stays indexed until its completion jobs settle, and again when it restarts', async t => {
+  const p = await project(t,[dev],['token-saver'])
+  await startFlow(p.options)
+  await p.tick()
+  assert.deepEqual(await marked(p.state),[task])
+  await p.tick()
+  await p.tick()
+  assert.deepEqual((await p.view()).completionJobs.map(job => job.status),['dispatched'])
+  await advanceFlows(p.state)
+  assert.deepEqual(await marked(p.state),[])
+  await setTaskStatus(p.state,task,'dev')
+  // The task's finished run makes way for a new one.
+  await rm(join(p.state,'flows',task + '.json'))
+  await startFlow(p.options)
+  assert.deepEqual(await marked(p.state),[task])
+})
+
+test('a mark is written in place, so no temporary file is ever taken for a task', async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  const mark = join(p.state,'flows','active',task), before = await stat(mark)
+  await p.tick()
+  assert.equal((await stat(mark)).ino,before.ino)
+  assert.deepEqual(await marked(p.state),[task])
+})
+
+test('a stage is still accepted when the live log rotated after its launch', async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  await rotateLogs(p.state,{logBytes:1})
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'completed')
+})
 
 async function raceRecovery(p) {
   await Promise.all([p.tick(),p.tick(),p.tick()])
@@ -471,6 +532,14 @@ test('a green named CI check resumes the same stage and native conversation only
   const pending = await p.view()
   assert.equal(pending.status,'waiting-ci')
   assert.ok(pending.ciWait.nextCheckMs > p.initial.ciWait.nextCheckMs)
+  // A tick while it waits reads no other flow: an unreadable finished one would be reported.
+  const unrelated = join(p.state,'flows','finished-1.json')
+  await writeFile(unrelated,'{')
+  const errors = t.mock.method(console,'error',() => {})
+  await p.poll()
+  assert.equal(errors.mock.callCount(),0)
+  errors.mock.restore()
+  await rm(unrelated)
   await p.remote()
   await Promise.all(Array.from({length:3},() => p.poll(() => pending.ciWait.nextCheckMs)))
   const resume = await p.view()

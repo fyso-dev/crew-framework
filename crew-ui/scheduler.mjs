@@ -25,6 +25,7 @@ import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { logError } from './flow-errors.mjs'
+import { applyRetention } from './retention.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
 
 export const maxPendingJobs = 50
@@ -478,8 +479,15 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
   }
 }
 
-export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate, dagu}) {
+export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate, dagu,
+  retention = applyRetention, retentionMs = 3600_000}) {
   const running = new Set()
+  // Housekeeping runs apart from the tick: its failure never stops dispatch.
+  const retain = () => {
+    const pass = Promise.resolve().then(() => retention(state,{now}))
+      .catch(error => console.error(`Crew retention: ${error.message}`)).finally(() => running.delete(pass))
+    running.add(pass)
+  }
   let reported = false
   const tick = () => {
     const pass = runDue({state, workspace, dispatch, now, boardGate, ensureDagu:dagu?.ensure}).catch(error => {
@@ -489,12 +497,16 @@ export function startScheduler({state, workspace, dispatch, intervalMs = 5000, n
     running.add(pass)
     return pass
   }
+  retain()
   tick()
   // Passes may overlap (an operator turn takes minutes); atomic claims keep them from sharing a job.
   const timer = setInterval(tick, intervalMs)
   timer.unref()
+  const housekeeping = setInterval(retain, retentionMs)
+  housekeeping.unref()
   return {tick, stop:async () => {
     clearInterval(timer)
+    clearInterval(housekeeping)
     await Promise.all(running)
     await dagu?.stop()
   }}

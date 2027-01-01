@@ -1,8 +1,7 @@
 import { bindRuns } from './links.mjs'
 import { operation } from './advice.mjs'
-import { open } from 'node:fs/promises'
-import { constants } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { liveLines } from '../tools/live-log.mjs'
 import { claudeEvents } from './claude.mjs'
 import { codexConversations } from './transcripts.mjs'
 import { indexTranscripts, sessionAttempts, sessionFacts } from './insights.mjs'
@@ -12,18 +11,8 @@ const ticket = process.argv[3]
 if (!/^ETP-\d+$/.test(ticket ?? '')) throw new Error('Expected an Etendo ticket')
 
 async function recentStarts() {
-  let file
   try {
-    file = await open(join(workspace, '.crew', 'live.log'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const stat = await file.stat()
-    if (!stat.isFile()) throw new Error('Expected a regular Crew log')
-    const limit = 512 * 1024
-    const start = Math.max(0, stat.size - limit)
-    const buffer = Buffer.alloc(stat.size - start)
-    const {bytesRead} = await file.read(buffer, 0, buffer.length, start)
-    const lines = buffer.subarray(0,bytesRead).toString().split('\n')
-    if (start) lines.shift()
-    lines.pop()
+    const lines = await liveLines(join(workspace, '.crew'), 512 * 1024)
     return lines.flatMap(line => {
       const parts = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(START.*)$/.exec(line)
       if (!parts || parts[2] !== ticket) return []
@@ -33,7 +22,7 @@ async function recentStarts() {
   } catch (error) {
     if (error.code === 'ENOENT') return []
     throw error
-  } finally { await file?.close() }
+  }
 }
 
 const launches = await bindRuns(await recentStarts(),join(workspace,'.crew'))

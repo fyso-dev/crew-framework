@@ -3,9 +3,11 @@
 The first project is Crew Framework. Its initial session is SELF-001. From the repository root, follow all sessions or just the public text of this team.
 
 ```sh
-tail -n 30 -f .crew/live.log
+tail -n 30 -F .crew/live.log
 tail -n 30 -f .crew/sessions/SELF-001.log
 ```
+
+`live.log` rotates when it grows past its [limit](scheduled-tasks.md#retention): `tail -F` follows the new file, and the previous segment stays in `.crew/history/live.log.1`.
 
 Run `./watch` for a live view of public messages from the last 100 log lines and subsequent events. It follows `.crew/live.log`, shows UTC time, agent, model, and message text, and filters for actual `say` and `listen` messages. It works by absolute path from any directory. Session files are private to the checkout that ran the work.
 

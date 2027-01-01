@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
+import { liveLogPosition } from '../tools/live-log.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
   boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, humanActionTool, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
@@ -114,13 +115,6 @@ async function fileSize(handle) {
   const info = await handle.stat()
   if (!info.isFile()) throw Error('Expected a regular launch log')
   return info.size
-}
-
-async function liveLogSize(state) {
-  const handle = await open(join(state,'live.log'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    .catch(error => { if (error.code === 'ENOENT') return null; throw error })
-  if (!handle) return 0
-  try { return await fileSize(handle) } finally { await handle.close() }
 }
 
 // Rules are gitignore patterns, so a pattern character of the project's path is escaped. Parentheses cannot be: the CLI
@@ -308,7 +302,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), outputFlags, 0o600)
     let offsets, child, spawnedAt
     try {
-      if (flowJobId) offsets = {outputOffset:await fileSize(log), liveLogOffset:await liveLogSize(state)}
+      if (flowJobId) offsets = {outputOffset:await fileSize(log), ...await liveLogPosition(state)}
       // Taken before the spawn: every run this launch logs starts at or after it, and earlier runs started before.
       spawnedAt = new Date().toISOString()
       child = spawn(run.program, run.args, {cwd, env:childEnv, detached:true, stdio:['pipe', log.fd, log.fd]})

@@ -67,6 +67,26 @@ In DEV, enable the scheduler separately for each project. Inspect **Flujos** for
 
 A job is claimed by an atomic rename, so several servers on one project do not dispatch it twice. Delivery is at most once. A busy session is never interrupted. Each series occurrence has its own outcome. A failed occurrence or uncertain dispatch does not prevent later occurrences. Busy retries apply until the next occurrence or the end of the series.
 
+## Retention
+
+The scheduler limits what it keeps when it starts and then every hour. Change the limits in `.crew/config.json`; every value is a positive integer and each one is optional.
+
+```json
+{"retention": {"doneJobs": 500, "doneDays": 30, "logBytes": 16777216}}
+```
+
+| Key | Default | Limit |
+|---|---|---|
+| `doneJobs` | 500 | outcomes kept in `.crew/scheduler/done/`, oldest removed first |
+| `doneDays` | 30 | age of the oldest outcome |
+| `logBytes` | 16777216 | size at which `live.log` and the task lock audit rotate |
+
+Pruning never removes an outcome that an unfinished flow refers to, one whose job or series is still claimed, one finished less than an hour ago, or a file it cannot recognise. If a flow record cannot be read, nothing is pruned. Older history views of a finished flow show the short evidence once its jobs are gone.
+
+`live.log` keeps one previous segment in `.crew/history/live.log.1`, and `operator-chat/task-lock-audit.jsonl` one in `task-lock-audit.jsonl.1`. A file can exceed `logBytes` by what is written between two passes. `live.log` also waits to rotate while a stage that is neither blocked nor stopped still needs the previous segment, and while that segment holds the start of a run that is still alive (no end recorded and a fresh heartbeat), so the run keeps counting against the capacity limits. A blocked or stopped stage does not hold it: after two rotations, a retry that depends on its log can no longer prove how the stage ended, so launch it again or discard the flow. `history/tasks.jsonl` is the evidence ledger and is never pruned.
+
+The 5-second pass reads only the flows marked in `.crew/flows/active/`. A full scan rebuilds those marks when a server starts and every 10 minutes.
+
 ## Permissions and trust
 
 A scheduled session gets the same flags as any launch (`acceptEdits`). A scheduled operator turn runs like any operator turn, which is **without approval prompts or sandbox**, and unattended.

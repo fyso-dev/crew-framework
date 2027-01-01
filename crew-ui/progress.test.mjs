@@ -74,6 +74,7 @@ test('actual adapter binds Claude and Codex IDs and blocks a concurrent publishe
     'token-background.mjs','advice.mjs']) {
     await cp(new URL(file,import.meta.url),join(dir,file))
   }
+  await cp(new URL('../tools/live-log.mjs',import.meta.url),join(root,'bin/tools/live-log.mjs'))
   const cli = join(root,'crew')
   await symlink(join(dir,'entry.mjs'),cli)
   await writeFile(join(framework,'crew.mjs'),`#!/usr/bin/env node

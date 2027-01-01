@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { daguServiceProblem, daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
@@ -15,7 +15,7 @@ import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verify
 import { redact } from './redact.mjs'
 import { errorCause, logError, transientError } from './flow-errors.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
-import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
+import { readWorkflow, setTaskStatus, taskStatusOf, taskView } from './task-status.mjs'
 import { readTaskLinks } from '../tools/task-links.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
@@ -26,6 +26,7 @@ import { answerFile, besidePlan, conversationFile, hasApprovedPlan, humanRecord,
   writeTaskFile } from './human-wait.mjs'
 import { issueConfig, issueOrigin } from './issue-origin.mjs'
 import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePlan, readPlan, recoverIssueText, restorePlan } from './plan-approval.mjs'
+import { launchInArchive, readLiveSince, readLiveText } from '../tools/live-log.mjs'
 import { defaultPlan, interactiveProblem, isExtension, planFor, planStageProblem, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, planStageInstruction,
   pointedStagePlan, restoreStagePlan, saveStagePlan, splitStagePlan, stagePlanIntact, unsavedStagePlan } from './stage-plan.mjs'
@@ -319,6 +320,67 @@ const tasks = async state => ((await readdir(folder(state)).catch(missing)) ?? [
 
 const runs = async state => Promise.all((await tasks(state)).map(task => read(file(state, task))))
 
+// The scheduler reads only the runs marked in flows/active, so its tick does not grow with the flows that finished.
+const activeFolder = state => join(folder(state), 'active')
+const activeMark = (state, task) => join(activeFolder(state), task)
+// Anything else can still change by itself or by a person, so it stays indexed.
+const openRun = run => run.status !== 'completed' || Boolean(run.completionJobs?.some(waiting)) ||
+  run.dagu?.service === unassigned
+
+// Written in place, with no temporary file beside it: every name in this folder is read as a task.
+async function markOpen(state, task) {
+  await mkdir(activeFolder(state),{recursive:true,mode:0o700})
+  await writeFile(activeMark(state,task),'{}',{mode:0o600})
+}
+
+// The only writer of flows/<task>.json. The mark comes first: a crash between the two leaves a mark to drop, never a lost run.
+async function writeRun(state, run) {
+  if (openRun(run)) await markOpen(state,run.task)
+  await writeJson(file(state,run.task),run)
+}
+
+// Marks can be missing in a project from before the index, after a lost write, or while an older Crew still writes runs.
+const reindexEvery = 10 * 60_000
+const reindexed = new Map()
+async function reindex(state) {
+  for (const task of await tasks(state)) {
+    // A run that cannot be read stays indexed, so the tick keeps reporting it.
+    const open = await read(file(state,task)).then(run => Boolean(run) && openRun(run), () => true)
+    if (open) await markOpen(state,task)
+  }
+}
+
+async function activeTasks(state) {
+  if (!(Date.now() < reindexed.get(state))) {
+    await reindex(state)
+    reindexed.set(state,Date.now() + reindexEvery)
+  }
+  return ((await readdir(activeFolder(state)).catch(missing)) ?? []).filter(name)
+}
+
+async function dropMark(state, task) {
+  await withTaskClaim(state, task, async () => {
+    const run = await read(file(state,task))
+    if (!run || !openRun(run)) await rm(activeMark(state,task),{force:true})
+  }).catch(error => { if (error.code !== 'busy') throw error })
+}
+
+/** Every run that is still open, from a full scan. Throws when one cannot be read: retention then deletes nothing. */
+export async function openFlowRuns(state) {
+  return (await runs(state)).filter(run => run && openRun(run))
+}
+
+/** Whether rotating live.log again would delete the records of a stage that is still being judged. */
+export async function liveLogHeld(state) {
+  for (const run of await openFlowRuns(state)) {
+    if (['blocked','stopped','completed'].includes(run.status)) continue
+    const launch = await flowLaunch(state,run.session,run.sessionId,run.jobId)
+    // A queued continuation still proves itself from the launch before it, which is the record found here.
+    if (launch && await launchInArchive(state,launch)) return true
+  }
+  return false
+}
+
 // Older runs have no timeline. Only trust timestamps from their exact job.
 async function legacyMetadata(state, run) {
   if (run.createdAt !== undefined || !name(run.jobId)) return
@@ -423,7 +485,7 @@ async function stop(state, run, reason, retryAllowed = false, cause) {
   if (cause) run.timeline.at(-1).cause = cause
   run.status = 'blocked'
   run.reason = reason
-  await writeJson(file(state, run.task), run)
+  await writeRun(state,run)
   return view(run)
 }
 
@@ -607,7 +669,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         if (grant) run.grant = {...grant,jobId,sessionId,step}
         stageBoard(run, status, retry)
         record(run, 'queued')
-        await writeJson(file(state, task), run)
+        await writeRun(state,run)
       }})
     // The task claim prevents verification and launch until publication and
     // the conditional local transition have both succeeded.
@@ -821,7 +883,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       // Only now that nothing can refuse the new run. The write below takes the old one's place.
       if (replaced) await archiveCompleted(state,replaced)
       if (run.planPattern) await writeJson(pinnedMark(state,task),{})
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
       return run
     })
     return outside ? view(run) : reconcileDagu(state, run)
@@ -847,7 +909,7 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
     record(run,'retry-authorized',redact(reason.trim()),source)
     run.timeline.at(-1).supervisor = supervisor
     run.retryAuthorization = {attemptId,reason:redact(reason.trim()),supervisor,at:run.updatedAt}
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return view(run,current)
   })
 }
@@ -916,7 +978,7 @@ export async function decideFactory({state,task,attemptId,id,digest,decision,com
     // History first: the stage never acts on a decision nobody can trace.
     record(run,'factory-' + decision,note,'local-ui')
     if (person) run.timeline.at(-1).person = person
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
     return {task,decision}
   })
@@ -1022,7 +1084,7 @@ async function verifyClaimedJob(state, job, snapshot) {
       if (run.board.status === 'syncing' &&
           (await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
         throw Error('Task status changed before launch')
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
     })
     if ((await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
       throw Error('Task status changed before launch')
@@ -1092,7 +1154,7 @@ async function check(state, run, identity = processIdentity) {
   if (run.status !== 'running') {
     run.status = 'running'
     record(run, 'running')
-    await writeJson(file(state,task), run)
+    await writeRun(state,run)
   }
   if (!exit || exit.status === 'running') {
     const live = await identity(launch.pid)
@@ -1138,7 +1200,7 @@ async function stageReceipt(state,run,job) {
       (Object.hasOwn(launch,'flowJobId') && launch.flowJobId !== job.id) ||
       (resume && (launch.flowJobId !== jobId || !offset(launch.outputOffset) || !offset(launch.liveLogOffset))))
     return {error:'Unconfirmed launch identity'}
-  const live = resume ? await localText(state,'live.log',Infinity,launch.liveLogOffset) : await readFile(join(state,'live.log'),'utf8')
+  const live = resume ? await readLiveSince(state,launch) : await readLiveText(state)
   if (live === null) return {error:'Unconfirmed launch identity'}
   const events = live.split(/\r?\n/)
     .map(line => line.split('  '))
@@ -1463,7 +1525,7 @@ async function acceptOutput(state,run,receipt) {
       if (error.code === 'approval_head') return stop(state,run,staleHead,true)
       return stop(state,run,'Invalid approval request')
     }
-    return writeJson(file(state,task),run)
+    return writeRun(state,run)
   }
   // Once a step asks for permission, a new attempt without its own grant
   // cannot claim success, even after a format retry or a changed checkout.
@@ -1554,7 +1616,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
   run.ciWait = {...wait,attemptId:run.jobId}
   Object.assign(run,{status:'waiting-ci',reason:'',retryAllowed:false})
   record(run,'waiting-ci')
-  await writeJson(file(state,task),run)
+  await writeRun(state,run)
 }
 
 // The stage stays open in Dagu with no job and no deadline until the person answers.
@@ -1587,7 +1649,7 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
   Object.assign(run,{status:'waiting-human',reason:'',retryAllowed:false})
   record(run,'waiting-human')
   run.timeline.at(-1).round = round
-  await writeJson(file(state,task),run)
+  await writeRun(state,run)
 }
 
 const refuse = (message,status = 409) => { throw Object.assign(Error(message),{status}) }
@@ -1669,7 +1731,7 @@ export async function answerDesign({state,task,attemptId,text,person,claudeRoot 
     if (run.planApproval?.attemptId === attemptId) {
       delete run.planApproval
       delete run.publishError
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
     }
     await writeTaskFile(state,run,answerFile(round),text)
     await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString(),...signedBy(person)})
@@ -1813,7 +1875,7 @@ async function publishPlan(state,run,origin) {
     if (first && issue.before === undefined) issue.before = (await tracker.read(key)).body
     // Saved before the call: after a crash the next publication knows this one may have reached the tracker.
     issue.publishAttempted = true
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     const published = await tracker.publish(key,
       {issue:plan.issue, body:plan.body, created, expected, attempted, before:issue.before})
     const text = '# ' + published.title + '\n\nIssue ' + published.key + ': ' + published.url +
@@ -1824,7 +1886,7 @@ async function publishPlan(state,run,origin) {
     if (published.url) issue.url = published.url
     delete run.publishError
     record(run,'plan-published')
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return true
   } catch (error) {
     // The origin proves that this first attempt sent nothing, so there is no earlier write to protect.
@@ -1837,7 +1899,7 @@ async function publishPlan(state,run,origin) {
     run.updatedAt = new Date().toISOString()
     // The current issue has to be shown and approved again.
     if (error.code === 'changed') await rm(shownPath(state,task),{force:true})
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return false
   }
 }
@@ -1889,7 +1951,7 @@ export async function approveDesign({state,task,attemptId,sha256,issueDigest,ori
     delete run.publishError
     record(run,'plan-approved',undefined,'local-ui')
     Object.assign(run.timeline.at(-1),{sha256},signedBy(person))
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return advanceApproved(state,run,origin)
   })
 }
@@ -1953,7 +2015,7 @@ export async function restoreDesign({state,task,attemptId,person}) {
     record(run,'plan-restored',undefined,'local-ui')
     Object.assign(run.timeline.at(-1),signedBy(person))
     if (stopped) return enqueue(state,run,run.handoff,true,null,null,status)
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return view(run)
   })
 }
@@ -2102,7 +2164,7 @@ async function settleStop(state,run,limits) {
   if (problem) {
     if (run.reason !== problem) {
       Object.assign(run,{reason:problem,updatedAt:new Date().toISOString()})
-      await writeJson(file(state,run.task),run)
+      await writeRun(state,run)
     }
     return view(run)
   }
@@ -2114,7 +2176,7 @@ async function settleStop(state,run,limits) {
   }
   Object.assign(run,{status:'stopped',reason:'',retryAllowed:false})
   record(run,'stopped',undefined,run.stop?.source)
-  await writeJson(file(state,run.task),run)
+  await writeRun(state,run)
   return view(run)
 }
 
@@ -2137,7 +2199,7 @@ export async function stopFlow({state,task,runId,source,person,reason = '',atten
       Object.assign(run,{status:'stopping',reason:''})
       record(run,'stop-requested',redact(reason.trim()) || undefined,source)
       Object.assign(run.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
     }
     return settleStop(state,run,limits)
   }))
@@ -2226,7 +2288,7 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
     next.timeline = [...run.timeline]
     record(next,'relaunched',text,source)
     Object.assign(next.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
-    await writeJson(file(state,task),next)
+    await writeRun(state,next)
     return reconcileDagu(state,next)
   }))
 }
@@ -2277,7 +2339,7 @@ async function finishStage(state,run,last,ownerRejected = false) {
       jobId:run.jobId,expectedStatus:stage.status}
     // Persist the verified receipt and its intent together. Reconciliation
     // can resume without re-reading the worker output or repeating approval.
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return reconcileDagu(state,run,{freshEvidence:last === 'CREW_RESULT: OK'})
   }
   if (next > steps.length) return completeRun(state,run)
@@ -2293,7 +2355,7 @@ async function completeRun(state,run) {
   run.completionJobs = run.after.map(agent => ({agent,session:agent}))
   for (const item of run.completionJobs) noteCompletion(run,item,'pending')
   Object.assign(run,{status:'completed',reason:''})
-  await writeJson(file(state,run.task),run)
+  await writeRun(state,run)
   // The run is already completed on disk. A mark that stays is ignored for completed runs.
   await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
   return view(run)
@@ -2320,7 +2382,7 @@ async function endMerged(state,run) {
   record(run,'completed',mergedOutsideReason)
   Object.assign(run,{status:'completed',reason:mergedOutsideReason,retryAllowed:false,completionJobs:[]})
   delete run.needsApproval; delete run.ciResume; delete run.humanResume
-  await writeJson(file(state,run.task),run)
+  await writeRun(state,run)
   await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
   return view(run)
 }
@@ -2345,7 +2407,7 @@ export async function closeMergedFlow({state,task,attemptId,relaunched}) {
       // An agent works, or may still: it is not touched, and the flow ends with its stage.
       if (run.mergedOutside) return false
       run.mergedOutside = true
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
       return 'marked'
     }
     return (await endMerged(state,run)).status === 'completed' ? 'closed' : 'kept'
@@ -2355,7 +2417,7 @@ export async function closeMergedFlow({state,task,attemptId,relaunched}) {
 async function deferDagu(state,run,reason) {
   if (run.reason !== reason) {
     Object.assign(run,{reason,updatedAt:new Date().toISOString()})
-    await writeJson(file(state,run.task),run)
+    await writeRun(state,run)
   }
   return view(run)
 }
@@ -2505,7 +2567,7 @@ async function reconcile(state, run, item) {
         at:new Date(now+1).toISOString(), origin:{session:run.task}, prompt,
         reserveCompletion:async id => {
           item.jobId = id
-          await writeJson(file(state,run.task), run)
+          await writeRun(state,run)
         }})
     } catch (error) {
       if (error.code === 'queue-full') return noteCompletion(run,item,'pending','Queue full')
@@ -2537,7 +2599,8 @@ async function ciWaitingRun(state,task) {
     await stop(state,run,invalidCiWait)
     return
   }
-  if ((await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status) {
+  // Looked at on every tick while it waits, so it must not read the other flows.
+  if (await taskStatusOf(state,task) !== run.steps[run.step-1].status) {
     await stop(state,run,'Task status changed')
     return
   }
@@ -2567,7 +2630,7 @@ async function advanceCiWait(state,task,now,ensureDagu) {
     // restart can reclaim an expired lease, even at the wait deadline.
     const token = randomUUID()
     wait.poll = {token,expiresMs:Math.min(wait.deadlineMs,current + 20_000)}
-    await writeJson(path,run)
+    await writeRun(state,run)
     return run
   })
   if (!claimed) return
@@ -2601,7 +2664,7 @@ async function advanceCiWait(state,task,now,ensureDagu) {
         run.ciWait.result = result
         record(run,'ci-result',result.status)
       }
-      await writeJson(path, run)
+      await writeRun(state,run)
       return run
     })
     if (!recorded?.ciWait.result) return
@@ -2655,7 +2718,7 @@ const ciPasses = new Map()
 export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
   if (ciPasses.has(state)) return ciPasses.get(state)
   const pass = (async () => {
-    const list = await tasks(state)
+    const list = await activeTasks(state)
     const pending = list.values()
     await Promise.all(Array.from({length:Math.min(4,list.length)},async () => {
       for (const task of pending) await advanceCiWait(state,task,now,ensureDagu).catch(error => {
@@ -2681,14 +2744,18 @@ export async function advanceFlows(state, ensureDagu, {identity = processIdentit
     ['approval','waiting-ci','waiting-human'].includes(run.status))
   const foreign = run => unfinished(run) && daguServiceProblem(state,run.dagu)
   const resumed = run => unfinished(run) && !foreign(run) && run.reason?.startsWith('This run belongs to ')
-  for (const task of await tasks(state)) {
+  for (const task of await activeTasks(state)) {
     let snapshot = await read(file(state,task))
-    if (snapshot?.dagu?.service === unassigned) {
+    if (!snapshot || !openRun(snapshot)) {
+      await dropMark(state,task)
+      continue
+    }
+    if (snapshot.dagu?.service === unassigned) {
       await withTaskClaim(state, task, async () => {
         const run = await read(file(state,task))
         if (run?.dagu?.service !== unassigned) return
         run.dagu.service = daguKind(state)
-        await writeJson(file(state,task),run)
+        await writeRun(state,run)
       }).catch(error => { if (error.code !== 'busy') throw error })
       snapshot = await read(file(state,task))
       // Still claimed elsewhere: the next pass assigns it, before anything judges which service it belongs to.
@@ -2762,7 +2829,7 @@ export async function advanceFlows(state, ensureDagu, {identity = processIdentit
         const count = run.timeline.length
         try {
           await reconcile(state,run,item)
-          if (run.timeline.length !== count) await writeJson(file(state,task), run)
+          if (run.timeline.length !== count) await writeRun(state,run)
         } catch (error) {
           // Never downgrade a completed flow or reuse uncommitted IDs.
           logError('completion job reconciliation deferred for ' + task,error)
