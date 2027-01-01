@@ -1,10 +1,10 @@
-// Test support, never shipped (*.test.mjs is excluded from the package). Production has no way to approve or run an action
-// outside a human terminal, so tests build approved, running and finished states as inert fixture data: files written straight
-// into a scratch project that this helper itself created. It refuses any other directory, so it cannot touch a live queue.
+// Test support outside the package files. Production has no way to approve or run an action outside a human terminal, so tests
+// build approved, running and finished states as inert data in a scratch project that this helper itself created. It refuses
+// any other directory, so it cannot touch a live queue.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readEntry } from './human-action-store.mjs'
+import { readEntry } from '../../crew-ui/human-action-store.mjs'
 
 const sentinel = '.human-action-fixture'
 

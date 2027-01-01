@@ -87,7 +87,7 @@ function checkPolicy(files,policy,see,find) {
   if (actions.length) see('safety',policyFile)
   if (stop) see('safety',stop[0])
   if (!actions.length && !stop) find('stops-unknown')
-  // launch.mjs attaches protectedRules only for non-empty agentCommands.
+  // launch.mjs attaches protectedRules for non-empty agentCommands or taskCommands.
   // Even then a command is not sandboxed and the step hash excludes policy.
   if (!policy) find('policy-unknown')
   else find(policy.agentCommands?.length ? 'policy-commands' : 'policy-empty')

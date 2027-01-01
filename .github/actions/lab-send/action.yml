@@ -1,0 +1,20 @@
+name: Enviar etapa de laboratorio
+description: Publica una sola trama de la ejecución actual, sin credenciales ni mensajes de modelo en claro.
+inputs:
+  slot:
+    description: Número de intercambio
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: frame
+      shell: bash
+      env:
+        SLOT: ${{ inputs.slot }}
+      run: node factory/evals/lab/chat/relay.mjs send "$SLOT"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.frame.outputs.path }}
+        archive: false
+        retention-days: 1
+        if-no-files-found: error

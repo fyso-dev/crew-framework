@@ -1,0 +1,91 @@
+import { budgetFor, digest, errors, hash, limits, model, parseAnswer, requestFor, reservationTokens, stages } from './policy.mjs'
+
+export const reason = e => errors.includes(e?.message) ? e.message : 'provider-unconfirmed'
+
+// Pure Chat Completions boundary. No tools, streaming or pass-through prompts.
+export function parseCompletion(stage, reply) {
+  if (reply?.status === 429) throw Error('quota')
+  if ([401, 403].includes(reply?.status)) throw Error('authentication')
+  if (reply?.status === 404) throw Error('model-unavailable')
+  if (reply?.status !== 200 || !reply.body || reply.body.error) throw Error('provider-unconfirmed')
+  const { choices, id, model: received } = reply.body
+  if (received !== model) throw Error('model-unavailable')
+  if (typeof id !== 'string' || !id || id.length > 256 || choices?.length !== 1 ||
+      choices[0]?.finish_reason !== 'stop' || choices[0]?.index !== 0) throw Error('provider-unconfirmed')
+  const message = choices[0].message
+  if (message?.role !== 'assistant' || message.refusal || message.function_call || message.tool_calls ||
+      typeof message.content !== 'string') throw Error('provider-unconfirmed')
+  if (Buffer.byteLength(message.content) > limits.responseBytes) throw Error('size-limit')
+  return { answer: parseAnswer(stage, message.content), response: hash(id) }
+}
+
+export function broker(complete, record, observe) {
+  let closed = false
+  let count = 0
+  let reserved = 0
+  let next = 'smoke/smoke'
+  let context = {}
+  const responses = new Set()
+  // Only the stage and a proof of the preceding answer can cross this boundary.
+  async function invoke(arm, message) {
+    if (closed) throw Error('unexpected-request')
+    closed = true
+    const [side, stage] = next.split('/')
+    const proof = stage === 'worker' ? hash(context.plan) : stage === 'review' ? digest(context.edits) : null
+    if (count >= limits.calls || arm !== side || message !== stage + (proof ? ' ' + proof : '')) {
+      throw Error('unexpected-request')
+    }
+    let body
+    try {
+      body = requestFor(stage, context)
+    } catch (error) {
+      // Only a failure while constructing this request proves non-dispatch.
+      // An oversized response from the transport may already have cost tokens.
+      if (error.message === 'size-limit') {
+        const claim = { index: ++count, arm, stage, startedAt: new Date().toISOString() }
+        record(claim, 'claim')
+        record({ ...claim, dispatch: 'pre-dispatch', outcome: 'size-limit',
+          inputBytes: error.inputBytes, limitBytes: limits.inputBytes[stage] }, 'result')
+      }
+      throw error
+    }
+    const started = performance.now()
+    const inputBytes = Buffer.byteLength(body.messages[0].content)
+    const budgetTokens = budgetFor(stage, inputBytes)
+    reserved += budgetTokens
+    if (reserved > reservationTokens || reserved > limits.pairTokens) throw Error('token-limit')
+    const row = { index: ++count, arm, stage, startedAt: new Date().toISOString(), request: digest(body),
+      inputBytes, budgetTokens }
+    record(row, 'claim')
+    try {
+      const reply = await complete(body, row)
+      if (reply?.status === 200 && observe) observe(reply, stage, row)
+      const result = parseCompletion(stage, reply)
+      if (responses.has(result.response)) throw Error('provider-unconfirmed')
+      responses.add(result.response)
+      row.response = result.response
+      if (stage === 'plan') context.plan = result.answer
+      if (stage === 'worker') context.edits = result.answer
+      next = stage === 'smoke' ? 'baseline/plan' : arm + '/' + (stages[stages.indexOf(stage) + 1] ?? 'done')
+      row.outcome = 'ok'
+      closed = false
+      return { ...result, receipt: row }
+    } catch (error) {
+      row.outcome = reason(error)
+      throw Error(row.outcome)
+    } finally {
+      row.elapsedMs = Math.round(performance.now() - started)
+      record(row, 'result')
+    }
+  }
+  function finish(arm, phase) {
+    if (closed || (next !== arm + '/done' && !(next === arm + '/review' && phase === 'check-exhausted'))) {
+      closed = true
+      throw Error('provider-unconfirmed')
+    }
+    context = {}
+    if (arm === 'baseline') next = 'candidate/plan'
+    else closed = true
+  }
+  return { invoke, finish }
+}

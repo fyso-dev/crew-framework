@@ -12,9 +12,11 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
-import {advanceCiWaits, advanceFlows, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
+import {acquireLock} from './task-locks.mjs'
+import {advanceCiWaits, advanceFlows, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {writeLaunchRecord} from './operator.mjs'
+import {callerDirectory, writeJson, writeLaunchRecord} from './operator.mjs'
+import {processIdentity} from './processes.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
 
@@ -350,7 +352,7 @@ const devOK = devRecord+'\nCREW_RESULT: OK'
 const waitRequest = {repo:'example/repo',pr:42,sha:'a'.repeat(40),check:'Tests',minutes:1}
 const waitOutput = 'CI is running.\nCREW_WAIT_CI: '+JSON.stringify(waitRequest)+'\nCREW_RESULT: WAIT_CI\n'
 
-async function waitingForCi(t,{strict = false} = {}) {
+async function waitingForCi(t,{strict = false,launchedFor} = {}) {
   const p = await project(t,[{...dev,model:'haiku'},review])
   const workspace = p.options.workspace
   const path = process.env.PATH
@@ -380,6 +382,10 @@ console.log(readFileSync(__dirname+'/pull.json','utf8'))
   assert.equal((await taskView(p.state,[task])).taskStatuses[task],dev.status)
   await assert.rejects(p.retry(initial.attemptId),/not blocked/)
   const poll = (now = Date.now) => advanceCiWaits(p.state,{now})
+  if (launchedFor) {
+    const path = join(p.state,'flows',task + '.json')
+    await writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),pullRequest:launchedFor,factoryRepository:'example/repo'}))
+  }
   return {...p,initial,remote,poll}
 }
 
@@ -845,6 +851,93 @@ test('a lost native push-back response cannot release the same return twice', as
   assert.equal(pushes().length,1)
 })
 
+const blockedByDagu = async (p,cause) => {
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason],['blocked','Dagu workflow state conflicts with Crew.'])
+  assert.deepEqual([run.timeline.at(-1).event,run.timeline.at(-1).cause],['blocked',cause])
+}
+
+// Reads Dagu hides the run for: one, or every re-read but the last.
+for (const reads of [1,4]) {
+  test('a run hidden for '+reads+' reads after a completion reaches the next step with one mutation',async t => {
+    const p = await project(t,[dev,review])
+    await startFlow(p.options)
+    await p.tick()
+    p.dagu.missingReadsAfterMutation = reads
+    await advanceFlows(p.state)
+    assert.equal(p.dagu.missingReads,0)
+    assert.equal((await p.view()).status,'queued')
+    assert.equal((await p.view()).step,2)
+    await p.tick()
+    assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+    assert.deepEqual(p.dagu.mutations,[{verb:'complete',nodeId:'stage_1',receipt:p.dispatched[0].id,iteration:0}])
+  })
+}
+
+test('a run hidden for one read after a push-back returns to the earlier step with one mutation',async t => {
+  const p = await project(t,[dev,{...review,onRejected:'dev'}])
+  await startFlow(p.options)
+  await p.tick()
+  await p.tick('REJECTED')
+  p.dagu.missingReadsAfterMutation = 1
+  await advanceFlows(p.state)
+  assert.equal(p.dagu.missingReads,0)
+  assert.equal((await p.view()).status,'queued')
+  assert.equal((await p.view()).step,1)
+  await p.tick()
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer'])
+  assert.deepEqual(p.dagu.mutations.filter(({verb}) => verb === 'push-back'),
+    [{verb:'push-back',nodeId:'stage_2',receipt:p.dispatched[1].id,iteration:0}])
+})
+
+test('a run hidden for one read while the checkpoint is verified is still launched',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  p.dagu.missingReads = 1
+  await p.tick()
+  assert.equal(p.dagu.missingReads,0)
+  assert.equal(p.dispatched.length,1)
+  assert.equal((await p.view()).status,'queued')
+})
+
+test('a run Dagu keeps missing before a launch blocks the flow and launches nothing',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  p.dagu.missingReads = Infinity
+  await p.tick()
+  await advanceFlows(p.state)
+  assert.deepEqual(p.dispatched,[])
+  assert.deepEqual(p.dagu.mutations,[])
+  await blockedByDagu(p,'Dagu no longer has the run')
+})
+
+test('a run Dagu keeps missing after a stage blocks the flow and completes nothing',async t => {
+  const p = await project(t,[dev,review])
+  await startFlow(p.options)
+  await p.tick()
+  p.dagu.missingReads = Infinity
+  await advanceFlows(p.state)
+  await p.tick()
+  assert.equal(p.dispatched.length,1)
+  assert.deepEqual(p.dagu.mutations,[])
+  assert.equal(p.dagu.starts.length,1)
+  assert.deepEqual((await listJobs(p.state)).filter(job => job.status === 'pending'),[])
+  await blockedByDagu(p,'Dagu no longer has the run')
+})
+
+test('a conflict keeps its cause and nothing Dagu answered',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  // The fixture's own hook restores the real fetch: another one here would put the simulator back after it.
+  const simulated = globalThis.fetch
+  globalThis.fetch = async () => Response.json({message:'private response body'},{status:403})
+  await advanceFlows(p.state)
+  globalThis.fetch = simulated
+  await blockedByDagu(p,'Dagu refused the workflow request')
+  assert.doesNotMatch(await readFile(join(p.state,'flows',task+'.json'),'utf8'),/private response body|127\.0\.0\.1|Basic /)
+})
+
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
 
 async function isolatedNativeDagu(cleanup, workspace) {
@@ -928,4 +1021,162 @@ test('native Dagu: discarding a blocked flow ends its waiting run and frees the 
   const ended = await status()
   assert.ok(!['waiting','queued','running','not_started'].includes(ended),ended)
   assert.equal((await startFlow(p.options)).status,'queued')
+})
+
+test('a retry from an operator turn records whether a person was in it',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  const read = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  for (const [extra,attended] of [[{scheduled:true},undefined],[{},true]]) {
+    await p.tick('BLOCKED')
+    await advanceFlows(p.state)
+    const chatSession = randomUUID()
+    await writeJson(join(callerDirectory(p.state),process.pid + '.json'),{kind:'operator',pid:process.pid,
+      started:(await processIdentity(process.pid)).started,sessionId:chatSession,ticket:'',...extra})
+    const reply = await createHandler({workspace:p.options.workspace,state:p.state,chatSession})({id:1,method:'tools/call',
+      params:{name:'crew_retry_flow',arguments:{task,attemptId:(await read()).jobId,confirmed:true}}})
+    assert.ok(!reply.result.isError,reply.result.content[0].text)
+    const event = (await read()).timeline.findLast(event => event.event === 'retry')
+    assert.deepEqual([event.source,event.attended],['operator',attended])
+  }
+})
+
+const answered = (...reports) => reports.join('\n') + '\n'
+
+test('the same verdict twice, the last one closing the output, is that verdict with the last report',async t => {
+  for (const [name,output] of [
+    ['two reports',answered('First report','CREW_RESULT: REJECTED','','Second report','CREW_RESULT: REJECTED')],
+    ['nothing said the second time',answered('Second report','CREW_RESULT: REJECTED','','CREW_RESULT: REJECTED')],
+  ]) {
+    const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+    await startFlow(p.options)
+    await p.tick(); await advanceFlows(p.state)
+    await p.tick(() => output); await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status === 'blocked',run.step],[false,1],name)
+    await p.tick()
+    assert.match(p.dispatched.at(-1).prompt,/Second report/,name)
+    assert.doesNotMatch(p.dispatched.at(-1).prompt,/First report/,name)
+  }
+})
+
+test('different verdicts, one that does not close the output, or none stay blocked',async t => {
+  for (const [name,output] of [
+    ['different',answered('Report','CREW_RESULT: OK','Again','CREW_RESULT: REJECTED')],
+    ['not at the end',answered('Report','CREW_RESULT: REJECTED','Again','CREW_RESULT: REJECTED','One more thing')],
+    ['an indented quote',answered('Report','  CREW_RESULT: REJECTED','CREW_RESULT: REJECTED')],
+    ['none',answered('Report')],
+  ]) {
+    const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+    await startFlow(p.options)
+    await p.tick(); await advanceFlows(p.state)
+    await p.tick(() => output); await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status,run.reason,run.step],['blocked','Missing or ambiguous result',2],name)
+  }
+})
+
+const outside = 'El PR se mergeó fuera del flujo'
+const noneLaunched = async (p,jobs = 1) => {
+  await advanceFlows(p.state)
+  assert.equal((await listJobs(p.state)).length,jobs)
+}
+const passedSteps = run => run.timeline.filter(e => ['succeeded','approval-authorized'].includes(e.event)).length
+
+test('the CI wait of the pull request the flow was launched for ends the flow once it is merged',async t => {
+  const p = await waitingForCi(t,{launchedFor:42})
+  await p.remote({state:'MERGED'})
+  // As the real Dagu does, a completed checkpoint only queues the run: it has to be taken off the queue too.
+  p.dagu.queueCompletions = true
+  await p.poll()
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason,run.mergedOutside,run.completionJobs,passedSteps(run)],['completed',outside,true,[],0])
+  await noneLaunched(p)
+  assert.equal(p.dagu.removed.length,1,'the Dagu run is ended, not left waiting')
+})
+
+for (const [name,options,state] of [['closed without merging',{launchedFor:42},'CLOSED'],['another pull request',{},'MERGED']])
+  test('a CI wait still stops as before when the pull request is ' + name,async t => {
+    const p = await waitingForCi(t,options)
+    await p.remote({state})
+    await p.poll()
+    const run = await p.view()
+    assert.deepEqual([run.status,run.reason],['blocked','CI wait stopped because the pull request closed'])
+  })
+
+test('merged while a saved CI result waits for its turn: nothing is launched',async t => {
+  const p = await waitingForCi(t,{launchedFor:42})
+  await p.remote()
+  await advanceCiWaits(p.state,{ensureDagu:async () => { throw Error('unavailable') }})
+  assert.equal((await p.view()).status,'waiting-ci')
+  await p.remote({state:'MERGED'})
+  await p.poll()
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason],['completed',outside])
+  await noneLaunched(p)
+})
+
+test('a strict flow is not completed by a merge: the evidence is not made up, and nothing is launched',async t => {
+  const p = await waitingForCi(t,{launchedFor:42,strict:true})
+  await p.remote({state:'MERGED'})
+  await p.poll()
+  const run = await p.view()
+  assert.equal(run.status,'blocked')
+  assert.match(run.reason,/^El PR se mergeó fuera del flujo\. El proyecto pide pruebas de la etapa dev/)
+  assert.equal(run.canRetry,false)
+  await noneLaunched(p)
+  assert.equal(await closeMergedFlow({state:p.state,task,attemptId:run.attemptId}),false)
+})
+
+test('a flow that waits for its turn is closed on request, one that waits for a person is not',async t => {
+  const p = await waitingForCi(t)
+  const {attemptId} = await p.view()
+  const path = join(p.state,'flows',task + '.json')
+  const saved = JSON.parse(await readFile(path,'utf8'))
+  for (const status of ['approval','waiting-human','stopped','completed']) {
+    await writeFile(path,JSON.stringify({...saved,status}))
+    assert.equal(await closeMergedFlow({state:p.state,task,attemptId}),false,status)
+  }
+  await writeFile(path,JSON.stringify(saved))
+  assert.equal(await closeMergedFlow({state:p.state,task,attemptId}),'closed')
+  assert.deepEqual([(await p.view()).status,(await p.view()).reason],['completed',outside])
+  await noneLaunched(p)
+})
+
+for (const verdict of ['OK','REJECTED']) test('with an agent working, the flow ends when its stage does: ' + verdict,async t => {
+  const p = await project(t,[dev,{...review,onRejected:'dev'},{...dev}].slice(0,2))
+  await startFlow(p.options)
+  await p.tick(); await advanceFlows(p.state)
+  const {attemptId} = await p.view()
+  const lock = await acquireLock(p.state,task,process.pid,'session-' + task)
+  assert.equal(await closeMergedFlow({state:p.state,task,attemptId}),'marked')
+  assert.equal(await closeMergedFlow({state:p.state,task,attemptId}),false)
+  assert.notEqual((await p.view()).status,'completed')
+  await lock.release()
+  await p.tick(verdict); await advanceFlows(p.state)
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason,run.step],['completed',outside,2])
+  assert.equal(run.timeline.some(e => e.event === 'returned'),false)
+  await noneLaunched(p,2)
+})
+
+test('merged after the resume job was queued: the flow ends instead of stopping',async t => {
+  const p = await waitingForCi(t,{launchedFor:42})
+  await p.remote()
+  await p.poll()
+  assert.equal((await p.view()).status,'queued')
+  await p.remote({state:'MERGED'})
+  await p.tick(); await advanceFlows(p.state)
+  assert.deepEqual([(await p.view()).status,(await p.view()).reason],['completed',outside])
+})
+
+test('queued before launch: the job is cancelled and never runs',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  const {attemptId,status} = await p.view()
+  assert.equal(status,'queued')
+  assert.equal(await closeMergedFlow({state:p.state,task,attemptId}),'closed')
+  await p.tick(); await advanceFlows(p.state)
+  assert.deepEqual([(await p.view()).status,p.dispatched.length],['completed',0])
+  assert.deepEqual((await listJobs(p.state)).map(job => job.status),['cancelled'])
 })

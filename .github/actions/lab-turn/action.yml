@@ -1,0 +1,56 @@
+name: Intercambio del laboratorio
+description: Espera la trama de esta etapa. Sólo repite lecturas de Actions.
+inputs:
+  slot:
+    description: Número de intercambio
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: ${{ env.LAB_SIDE == 'factory' }}
+      uses: ./.github/actions/lab-send
+      with:
+        slot: ${{ inputs.slot }}
+    - shell: bash
+      env:
+        SLOT: ${{ inputs.slot }}
+      run: node factory/evals/lab/chat/relay.mjs route "$SLOT"
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '0'
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '1'
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '2'
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '3'
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '4'
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '5'
+    - if: ${{ env.LAB_PENDING == 'yes' }}
+      uses: ./.github/actions/lab-get
+      with:
+        slot: ${{ inputs.slot }}
+        poll: '6'
+    - if: ${{ env.LAB_SIDE == 'provider' }}
+      uses: ./.github/actions/lab-send
+      with:
+        slot: ${{ inputs.slot }}

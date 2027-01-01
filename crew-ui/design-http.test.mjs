@@ -699,6 +699,8 @@ const elsewhere = new Set([
   'A verified supervisor started manually from the project UI is required',
   // Told only to the autopilot, which waits its turn.
   'Another flow is working',
+  // Told only to the operator turn that asked for a stop through the server with the external Dagu.
+  'A person has to ask for this in their own turn',
 ])
 const raisers = ['flows','new-task','plan-approval','issue-origin','issue-jira','issue-github','launch-adapters',
   'worktree-action','flow-policy','flow-templates','task-status','dagu','dagu-local','dagu-external','dagu-requests','human-wait',
@@ -736,7 +738,8 @@ test('a run of the other Dagu service and an outdated reviewed flow are worded',
 test('no MCP tool answers, approves, restores, discards or dismisses', async () => {
   const {stewardToolList, crewToolList} = await import('./operator.mjs')
   for (const tool of [...stewardToolList(false), ...crewToolList(false,false,'thread',true), ...crewToolList(true,false,'thread',true)])
-    assert.doesNotMatch(tool,/approve_plan|answer|restore|discard|dismiss|abandon/)
+    // The one exception discards a flow that a person stopped, and never a design (flow-stop.test.mjs).
+    if (tool !== 'mcp__crew__crew_discard_stopped_flow') assert.doesNotMatch(tool,/approve_plan|answer|restore|discard|dismiss|abandon/)
 })
 
 test('the plan of a plan stage is read under the page\'s rules, and there is nothing to decide',async t => {

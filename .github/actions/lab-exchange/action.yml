@@ -1,0 +1,38 @@
+name: Sesión del laboratorio
+description: Una prueba inicial y tres etapas solicitadas por Factory en cada revisión.
+runs:
+  using: composite
+  steps:
+    - name: Prueba inicial
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '1'
+    - name: Plan base
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '2'
+    - name: Implementación base
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '3'
+    - name: Revisión base
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '4'
+    - name: Plan candidato
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '5'
+    - name: Implementación candidata
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '6'
+    - name: Revisión candidata
+      uses: ./.github/actions/lab-turn
+      with:
+        slot: '7'
+    - shell: bash
+      run: node factory/evals/lab/chat/relay.mjs finish
+    - if: ${{ always() }}
+      shell: bash
+      run: node factory/evals/lab/chat/relay.mjs stop

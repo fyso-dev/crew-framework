@@ -55,6 +55,24 @@ The run pins the list with the rest of its policy when it starts. Retries, retur
 
 With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
 
+## Commands about a session's own task
+
+A session often has to read its own task in a tracker. `taskCommands`, a top-level key of `.crew/workflow.json`, lists read-only commands for that, with `{task}` where the task key goes:
+
+```json
+{
+  "taskCommands": ["tracker show {task}"]
+}
+```
+
+`tracker` stands for the project's own tool. Crew has no default entry. At every launch and resume it replaces `{task}` with the key of the session's task and adds each result as a rule `Bash(<command>:*)`, for every role and launch adapter, in flow stages and outside them. A session named `app-42` or `app-42-qa` gets `tracker show app-42`, and no rule for another task. The key must end in `-` and a number; a session with any other name gets nothing. The isolated board reviewer and Factory workers get nothing either.
+
+Entries follow the rules of [`agentCommands`](#commands-a-stage-may-run): at most 20, plain words, nothing that leaves the program open. Each also needs `{task}` after its first word, and an entry such as `node {task}`, where the key would choose what runs, is refused. An invalid entry stops launches, like any other error in the file.
+
+Crew cannot tell whether a command only reads: that is for the project to ensure. Further arguments are allowed, so choose a command whose arguments cannot change anything or reach a task that matters. Authentication is the command's own and does not change.
+
+While the setting is present, the file editing tools of launched sessions cannot change `.crew/workflow.json`, `.crew/flows.json`, `.crew/flows/` and the other files that decide what a session may run.
+
 ## Running a stage with Crew Factory
 
 A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:
@@ -201,7 +219,7 @@ CREW_WAIT_CI: {"repo":"team/tool","pr":42,"sha":"1234567890abcdef1234567890abcde
 CREW_RESULT: WAIT_CI
 ```
 
-Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
+Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. One exception: when the merged PR is the one the flow was launched for, the flow ends as completed with `El PR se mergeó fuera del flujo` and launches nothing (under [strict policy](#strict-project-policy) it stays blocked, saying that the stage's evidence is missing). Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
 
 Crew reads the pull request and the check runs of that exact commit, so a run started by `workflow_dispatch` counts. When several runs share the name, one still going keeps the wait pending; otherwise the latest one decides, leaving skipped and neutral runs out when another ran.
 
@@ -281,13 +299,25 @@ Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native p
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 
+## Stopping and relaunching a flow
+
+A person can stop any unfinished flow: **Detener** in the task or on the run in **Flujos**, after one confirmation, or by telling the [operator](../crew-ui/INDEX.md). It works while the flow is starting, queued, running, waiting for CI, for an answer or for an approval, advancing or blocked.
+
+Crew records who asked and why, sets the flow to `stopping`, cancels its pending job, approval and CI wait and the autopilot's unblock job for the task, ends its Dagu run and ends the agent. It signals only the process group of the recorded launch, and only after checking that the group leader is that launch (pid, start time and conversation id): `SIGTERM`, then `SIGKILL`. If the leader has exited and processes it started are still in its group, each one is signalled only when its own command line holds the conversation id; the others are named on the page, with their pid, for a person to end. A process it cannot prove belongs to the run is never signalled. While anything may remain, such as such a process, an unblock job that has not ended, a held session lock or a Dagu that does not answer, the flow stays visibly `stopping` with the reason, and the scheduling server tries again on each pass, also after a restart. Then it is `stopped`, shown as **Detenida**. Relaunching and discarding wait while an unblock job of the task is unfinished. Uncommitted work in the worktree stays as it is.
+
+A stopped flow is either relaunched or discarded. It keeps its task key, and nothing else moves it: not the scheduler, the pull request feed or the [autopilot](autopilot.md).
+
+**Relanzar con indicaciones** takes a required text, at most 1500 bytes, and the stage to start from: any stage the flow had reached whose status the project workflow lets the task go back to, the first by default. The relaunch is a new Dagu run of the same record and history. Every stage from there on receives the text whole, as the owner's instruction, apart from the previous handoff, quoted and with Crew's markers neutralized. It widens no permission, evidence rule, scope, limit or approval. A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized: Crew does not move an item back. A later stage receives what it was handed before. Started at or before a [plan stage](#a-plan-stage), the plan is made again; started after it, the earlier plan and the instruction both reach the stage. Started at or before a design stage, the plan has to be approved again. Return limits count again from the relaunch; a project's own retry rule in the workflow still counts the task's moves.
+
+The page routes, `/flow-stop` and `/flow-relaunch`, make the same checks as an approval. The operator has `crew_stop_flow`, `crew_relaunch_flow` and `crew_discard_stopped_flow`. They work only in a turn with a person in it, never in a scheduled, delegated or automatic turn, a flow stage, a steward or a supervisor, and the reason of a stop or a discard and the instruction of a relaunch must be what that person wrote, word for word: the whole message, or whole consecutive sentences or lines of it. A conversation kept per ticket from earlier Etendo versions cannot use them.
+
 ## Discarding a blocked flow
 
-A blocked flow, whether or not it can be retried, can be ended with **Descartar flujo** on the Crew page, after a confirmation. No MCP tool does it. The request carries the current attempt ID, and Crew refuses it while an agent process of the task may still be alive or the stage is being dispatched. It cancels a job still pending, ends the Dagu run and moves its record to `.crew/flows/discarded/`, with the hosted person when there is one. The task key is then free, and the flow no longer counts against the [limit of outside agents](mcp-client.md#limit).
+A blocked or stopped flow, whether or not it can be retried, can be ended with **Descartar flujo** on the Crew page, after a confirmation. The operator can discard only a [stopped flow](#stopping-and-relaunching-a-flow), and not one stopped in its design stage. The request carries the current attempt ID, and Crew refuses it while an agent process of the task may still be alive or the stage is being dispatched. It cancels a job still pending, ends the Dagu run and moves its record to `.crew/flows/discarded/`, with the hosted person when there is one. The task key is then free, and the flow no longer counts against the [limit of outside agents](mcp-client.md#limit).
 
 The files the agents made in the workspace stay, as do the task status, the history and a linked board item. A project whose workflow cannot enter the first stage from the current status moves the task before starting again.
 
-Crew does not take an unreachable Dagu as proof that the run is gone: the discard is refused until Dagu answers. A run Dagu no longer has, or has already finished, is discarded. Flows that are running, waiting or completed cannot be discarded. A flow stopped in its design stage is discarded [from the design](#approving-a-design), with that section's rules.
+Crew does not take an unreachable Dagu as proof that the run is gone: the discard is refused until Dagu answers. A run Dagu no longer has, or has already finished, is discarded. Flows that are running, waiting or completed cannot be discarded: stop them first. A flow blocked in its design stage is discarded [from the design](#approving-a-design), with that section's rules.
 
 The route has the same same-origin check as a manual retry, so it keeps out agents that use Crew's normal channels and is not authentication against a process with shell access on the same machine.
 

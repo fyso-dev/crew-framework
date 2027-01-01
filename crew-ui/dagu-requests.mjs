@@ -11,7 +11,7 @@ import { declaringServer } from './dagu-external.mjs'
 
 const id = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const folder = state => join(state,'scheduler','dagu-requests')
-const lifetimes = {grant:15000, authorize:30000, retry:60000, recover:180000}
+const lifetimes = {grant:15000, authorize:30000, retry:60000, recover:180000, stop:60000, relaunch:60000, discard:60000}
 const longest = Math.max(...Object.values(lifetimes))
 const maxWaiting = 32
 const maxRunning = 4
@@ -76,9 +76,23 @@ async function operatorCaller(state, workspace, pid) {
   return caller
 }
 
+// A person's stop, relaunch and discard of a stopped flow, asked for by their operator turn.
+const operatorFlow = (name, fields) => async ({state, workspace, pid, args}) => {
+  const caller = await operatorCaller(state,workspace,pid)
+  const job = caller.jobThread && await (await import('./operator-jobs.mjs')).verifiedOperatorJob(
+    {workspace,state,sessionId:caller.sessionId,pid:caller.pid,scope:caller.scope})
+  if (caller.scheduled || job?.scheduled || job?.delegated) throw Error('A person has to ask for this in their own turn')
+  const flows = await import('./flows.mjs')
+  return flows[name]({state,...Object.fromEntries(['task','runId','attended',...fields].map(key => [key,args[key]])),
+    source:'operator',...(name === 'discardFlow' ? {stoppedOnly:true} : {})})
+}
+
 // Each operation runs the same function a server-side caller would, with the caller that Crew's records
 // give for the pid the request names. That prevents mistakes; it is not a boundary against the same user.
 const operations = {
+  stop:operatorFlow('stopFlow',['reason']),
+  relaunch:operatorFlow('relaunchFlow',['from','instruction']),
+  discard:operatorFlow('discardFlow',[]),
   async grant({state, pid, args}) {
     const {resolveCaller} = await import('./scheduler.mjs')
     const {currentGrant} = await import('./flow-policy.mjs')
@@ -93,19 +107,19 @@ const operations = {
     const {authorizeFlowRetry} = await import('./flows.mjs')
     return authorizeFlowRetry({state,task,attemptId,reason,source:'supervisor',supervisor:caller.session})
   },
-  async retry({state, workspace, pid, args:{task, attemptId}}) {
+  async retry({state, workspace, pid, args:{task, attemptId, attended}}) {
     await operatorCaller(state,workspace,pid)
     const {retryFlow} = await import('./flows.mjs')
-    return retryFlow({state,task,attemptId,source:'operator'})
+    return retryFlow({state,task,attemptId,source:'operator',attended:attended === true})
   },
-  async recover({state, workspace, pid, args:{task, attemptId, confirmed, commit}}) {
+  async recover({state, workspace, pid, args:{task, attemptId, confirmed, commit, attended}}) {
     const {resolveCaller} = await import('./scheduler.mjs')
     const {recoveryCallerProblem} = await import('./flow-policy.mjs')
     const caller = await resolveCaller({state,pid})
     const problem = await recoveryCallerProblem({state,workspace,caller,task,confirmed,commit})
     if (problem) throw Error(problem)
     const {recoverFlow} = await import('./flows.mjs')
-    return recoverFlow({state,task,attemptId,confirmed,commit,source:'operator'})
+    return recoverFlow({state,task,attemptId,confirmed,commit,source:'operator',attended:attended === true})
   },
 }
 

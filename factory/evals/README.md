@@ -4,6 +4,10 @@ Miden si Crew sigue entregando trabajo correcto cuando cambia un modelo o un
 prompt. Cada caso le da a `crew run` una tarea chica sobre una copia aislada del
 repositorio y después corre un control oculto que Crew no vio.
 
+Para comparar dos commits de Crew con una semilla independiente, usá el
+[laboratorio](lab/README.md). Comparte el lector de casos y el control de
+procesos de estos evals. Su modo predeterminado funciona sin proveedor real.
+
 ## Comandos
 
 ```sh

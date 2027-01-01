@@ -28,6 +28,7 @@ export const dashboardSource = read('./index.html')
     './scripts/flow-templates.js',
     './scripts/flow-stages.js',
     './scripts/flow-runs.js',
+    './scripts/flow-stop.js',
     './scripts/ticket-controls.js',
     './scripts/first-steps.js',
     './scripts/sidebar-and-inspection.js',

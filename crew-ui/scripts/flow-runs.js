@@ -1,6 +1,7 @@
 // ticket-notice:start
 function ticketInput(key,flow) {
   return {flow, locks:taskLocks.filter(lock => lock.ticket === key), queue:reviewQueue.find(item => item.ticket === key),
+    autopilot:typeof autopilotTicket === 'function' ? autopilotTicket(key) : undefined,
     taskStatus:taskStatus(key), taskLabel:taskStatusLabels[taskStatus(key)],
     steps:progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)};
 }
@@ -122,7 +123,7 @@ function flowAudit(item) {
   details.append(element('summary','Historial · ' + events.length));
   if (!events.length) details.append(element('p','Sin eventos registrados.'));
   const list = element('ol',undefined,'flow-audit');
-  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','factory-approve':'Plan de Crew Factory aprobado','factory-reject':'Plan de Crew Factory rechazado','factory-pause':'Crew Factory en pausa','factory-resume':'Crew Factory reanudado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
+  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','factory-approve':'Plan de Crew Factory aprobado','factory-reject':'Plan de Crew Factory rechazado','factory-pause':'Crew Factory en pausa','factory-resume':'Crew Factory reanudado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado','stop-requested':'Se pidió detener',stopped:'Detenido',relaunched:'Relanzado con indicaciones',rejected:'Rechazado',blocked:'Bloqueado',
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI','waiting-human':'Espera tu respuesta','human-answer':'Respuesta enviada',
     'plan-approved':'Plan aprobado','plan-published':'Plan publicado en el issue','plan-restored':'Plan restaurado',discarded:'Diseño descartado',
     'exit-recovered':'Salida original revalidada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
@@ -300,8 +301,16 @@ function renderProjectFlows() {
   const current = JSON.stringify([flows,flowAfter,flowVersions,[...retryingFlows],[...flowFeedback],taskStatusLabels,hasLoaded,flows?.map(item => [relatedExecutions(item),known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)]),item.completionJobs?.map(job => known.has(job.session))]),approvalDrafts.size ? 0 : Math.floor(Date.now() / 300000)]);
   if (current === runSignature) return;
   const openRuns = expanded(runs);
+  // Someone may be writing the instructions of a relaunch: a refresh keeps them where they are.
+  const typing = document.activeElement?.closest?.('.flow-halt');
+  const focused = typing && document.activeElement;
   runs.replaceChildren();
-  (flows ?? []).forEach((item,serial) => runs.append(flowRunRow(item,serial,known)));
+  (flows ?? []).forEach((item,serial) => {
+    const card = flowRunRow(item,serial,known), halt = flowStopPanel(item,'flows');
+    if (halt) card.querySelector('.run-alert')?.append(halt);
+    runs.append(card);
+  });
+  if (focused?.isConnected) focused.focus({preventScroll:true});
   document.querySelector('#flow-runs-count').textContent = flows?.length ? '· ' + flows.length : '';
   if (!runs.childElementCount) runs.append(element('p',!hasLoaded ? 'Cargando…' : flows
     ? 'Todavía no se inició ningún flujo.' : 'No se pudieron leer las ejecuciones.','muted'));

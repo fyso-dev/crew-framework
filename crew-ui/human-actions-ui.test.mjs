@@ -703,3 +703,24 @@ test('the operator thread does not show the closing line an accepted action asks
   assert.deepEqual([...jobs.values()].map(job => job.answer),
     ['Quedó hecho.','','Escribí CREW_ACTION: DONE en la guía.','Texto.\nCREW_ACTION: DONE'])
 })
+
+test('trying again says it is working from the click on, before the server answers', async () => {
+  for (const [applied,label,working] of [['needs-person','Ya lo hice, continuar','Retomando…'],[undefined,'Volver a intentar','Reintentando…']]) {
+    const failed = manual(1,{status:'failed',applied,result:result('No se pudo')})
+    const page = fixture([[409,{error:'El agente del intento anterior todavía está trabajando.'}],[200,queue([failed])]])
+    show(page,[failed])
+    const button = control(page,label)
+    const done = click(button)
+    assert.equal(button.disabled,true)
+    assert.equal(button.attributes['aria-busy'],'true')
+    assert.equal(button.textContent,working)
+    assert.equal(button.children[0].className,'busy-mark')
+    assert.equal(notice(page),working)
+    await click(button)
+    await done
+    assert.equal(page.calls.filter(call => call.path === 'human-actions/retry').length,1)
+    // The reason takes its place beside the button, which is back.
+    assert.notEqual(control(page,label).disabled,true)
+    assert.match(notice(page),/todavía está trabajando/)
+  }
+})

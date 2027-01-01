@@ -575,6 +575,33 @@ resultado del control es solo informativo. Podés guardar los resultados con `--
 con una corrida previa usando `--baseline <archivo>`. [evals/README.md](evals/README.md) describe los casos y las
 opciones.
 
+### Laboratorio de aprendizaje
+
+Desde el checkout de Factory, corré `npm run lab -- --baseline "$BASE" --candidate "$HEAD_SHA" --out "$DESTINO"`.
+Usá dos SHA completos de Crew Framework y un directorio privado nuevo. El
+[laboratorio](evals/lab/README.md) compara los dos motores de Factory sobre el mismo
+servicio de reservas. Por defecto simula al proveedor y ejecuta los checks y la
+aceptación externa. `--live` consume inferencia en Codex, hasta seis llamadas
+por par con el presupuesto predeterminado. Usá `npm run lab -- --report "$DESTINO"`
+para consultar los recibos sin relanzar el trabajo. Agregá `--export "$INFORME"`
+para generar un informe HTML autónomo, un resumen Markdown y JSON saneados.
+En PRs relevantes, Actions ofrece el HTML como descarga directa y la evidencia en
+un ZIP, identificados por ejecución, intento y SHA del head. El laboratorio
+solo está disponible en el código fuente.
+
+Con `--fixture invalid-input`, la suite visible y la revisión aprueban un
+defecto programado. El evaluador independiente rechaza ambas soluciones y
+el informe identifica el primer paso que falló. La [guía de diagnóstico](evals/lab/README.md#diagnosticar-entradas-inválidas)
+explica cómo reproducirlo sin inferencia.
+
+Para ensayar Chat Completions sin red de proveedor ni credenciales, usá
+`node evals/chat.mjs --offline "$DESTINO"` en Linux con Docker local.
+La [guía](evals/lab/README.md#chat-completions-offline) explica los dos motores
+históricos, las respuestas programadas y cómo comprobar que un defecto se rechaza.
+El [piloto manual con Groq](evals/lab/README.md#piloto-manual-con-groq)
+requiere una revisión confiable en `main`, plan Free y cuota verificados.
+En los PR sólo corre el ensayo sin credenciales.
+
 ### Registro de cambios
 
 `npm run change:record -- <id> [--name <nombre>]` exporta el plan de un workflow

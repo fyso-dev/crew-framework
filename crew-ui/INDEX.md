@@ -18,7 +18,7 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 `stage-plan.mjs` holds the plan of a [plan stage](../docs/flows.md#a-plan-stage): how it is read from the answer, Crew's copy and what later stages receive. `scripts/stage-plan.js` shows it in the task.
 
-`autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
+`autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules; `autopilot-merge.mjs` merges it when the owner allowed that, `autopilot-parts.mjs` finds a pull request that does only part of an issue, and `autopilot-enqueue.mjs` is the one-shot `crew autopilot enqueue`. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
 
 `factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
 
@@ -64,6 +64,7 @@ The selector and the tests read `crewSkins`, so a new skin is checked for contra
 
 - **Relanzar paso N** or **Revalidar salida** asks for confirmation. Neither is offered when the flow does not allow a retry, or while it is awaiting approval or CI. A blocked notice then adds the recorded explanation, if there is one. At the return limit it asks for a supervisor's authorization.
 - **Descartar flujo**, on a blocked flow, ends it after a confirmation: the task's files stay and its name becomes free. It is also on the run in **Flujos**. See [discarding a blocked flow](../docs/flows.md#discarding-a-blocked-flow).
+- **Detener**, on an unfinished flow, stops it after one confirmation. A stopped flow offers **Relanzar con indicaciones** and **Descartar flujo**, under the task's notice and on the run in **Flujos**. `flow-stop.mjs` holds the agent stop and the instruction, `scripts/flow-stop.js` the controls. See [stopping and relaunching](../docs/flows.md#stopping-and-relaunching-a-flow).
 - A pending approval shows its action, target, commit, summary and risk, an optional comment, **Autorizar** and **Rechazar**.
 - **Ver conversación** opens the flow's own latest readable stage run, which wins over a newer run outside the flow; without one, it opens the ticket's latest readable run. **Ver flujo** opens the run in **Flujos**. Each appears only when there is one.
 
