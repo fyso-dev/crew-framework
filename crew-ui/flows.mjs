@@ -198,7 +198,7 @@ function shape(flow, steps, limit = ownInstruction) {
           s.onRejected === undefined)) ||
         // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
         // A local stage runs a command, with no model at all.
-        (s.engine !== undefined && (!['factory','local'].includes(s.engine) || s.interactive || s.plan || s.model !== undefined || s.effort !== undefined || s.agent === 'supervisor')) ||
+        (s.engine !== undefined && (!['factory','local'].includes(s.engine) || s.interactive || s.model !== undefined || s.effort !== undefined || s.agent === 'supervisor')) ||
         (s.effort !== undefined && !efforts.includes(s.effort)) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.plan !== undefined && typeof s.plan !== 'boolean') ||

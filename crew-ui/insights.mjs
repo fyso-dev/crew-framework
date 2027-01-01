@@ -632,6 +632,18 @@ export function metricOver(metric, rows, {stage, cause, cap} = {}) {
   throw Error(`Unknown insights metric: ${metric}`)
 }
 
+// The zeros of local stages must not stand for the unknown usage of the model stages beside them.
+const measures = (rows, key) => rows.every(row => row.provider === 'local') ||
+  rows.some(row => row.provider !== 'local' && row[key] !== null && row[key] !== undefined)
+
+// Total tokens the stage took on each ticket, over the tickets whose usage is known.
+function tokensPerTicket(rows) {
+  const byTicket = new Map()
+  for (const row of rows) byTicket.set(row.ticket, [...byTicket.get(row.ticket) ?? [], row])
+  const totals = [...byTicket.values()].filter(mine => measures(mine, 'tokens')).map(mine => sumTokens(mine).total)
+  return {n: totals.length, mean: round(mean(totals), 2), median: round(median(totals), 2)}
+}
+
 function stageMetrics(rows, rules) {
   const cap = rules.detectors['peak-input-over-cap']?.capTokens ?? 200000
   const stages = {}
@@ -654,6 +666,7 @@ function stageMetrics(rows, rules) {
         totalMin: round(sum(waits), 2), share: round(wait.value)},
       runMeanMin: round(mean(mine.filter(row => row.runMin !== null).map(row => row.runMin)), 2),
       queueMeanMin: round(mean(mine.filter(row => row.queueMin !== null).map(row => row.queueMin)), 2),
+      localAttempts: mine.filter(row => row.provider === 'local').length, tokensPerTicket: tokensPerTicket(mine),
       tokens, cacheWriteShare: round(metricOver('cacheWriteShare', mine).value),
       peakInput: {n: peaks.length, p50: percentile(peaks, 0.5), p90: percentile(peaks, 0.9), max: peaks.length ? Math.max(...peaks) : null,
         overCap: peaks.filter(value => value > cap).length, cap},
@@ -662,10 +675,6 @@ function stageMetrics(rows, rules) {
   }
   return stages
 }
-
-// The zeros of local stages must not stand for the unknown usage of the model stages beside them.
-const measures = (rows, key) => rows.every(row => row.provider === 'local') ||
-  rows.some(row => row.provider !== 'local' && row[key] !== null && row[key] !== undefined)
 
 function ticketMetrics(rows, delivered) {
   const tickets = {}
@@ -911,9 +920,9 @@ export function renderMarkdown(insights) {
     `Rules ${insights.rulesVersion} · input ${insights.inputHash.slice(0, 16)} · window ${insights.window.since ?? 'start'} to ${insights.window.until ?? 'end'}`, '',
     `Tickets ${insights.counts.tickets} (delivered ${insights.counts.deliveredTickets}) · attempts ${insights.counts.attempts} · blocked flows ${insights.counts.blockedFlows}`, '',
     `Telemetry: transcript ${pct(insights.coverage.transcriptRate)}, model ${pct(insights.coverage.modelRate)}, effort ${pct(insights.coverage.effortRate)}`, '',
-    '## Stages', '', '| Stage | Attempts | First-pass yield | Owner wait mean (min) | Wait share | Tokens | Cache-write share | Peak p50 | Peak p90 | Peak max | Over cap |', '|---|---|---|---|---|---|---|---|---|---|---|']
+    '## Stages', '', '| Stage | Attempts | First-pass yield | Owner wait mean (min) | Wait share | Tokens | Cache-write share | Peak p50 | Peak p90 | Peak max | Over cap | Local | Tokens per ticket |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|']
   for (const [stage, s] of Object.entries(insights.stages)) {
-    lines.push(`| ${stage} | ${s.attempts} | ${pct(s.firstPass.fpy)} (${s.firstPass.passed}/${s.firstPass.tickets}) | ${num(s.ownerWait.meanMin)} | ${pct(s.ownerWait.share)} | ${s.tokens.total} | ${pct(s.cacheWriteShare)} | ${num(s.peakInput.p50)} | ${num(s.peakInput.p90)} | ${num(s.peakInput.max)} | ${s.peakInput.overCap}/${s.peakInput.n} over ${s.peakInput.cap} |`)
+    lines.push(`| ${stage} | ${s.attempts} | ${pct(s.firstPass.fpy)} (${s.firstPass.passed}/${s.firstPass.tickets}) | ${num(s.ownerWait.meanMin)} | ${pct(s.ownerWait.share)} | ${s.tokens.total} | ${pct(s.cacheWriteShare)} | ${num(s.peakInput.p50)} | ${num(s.peakInput.p90)} | ${num(s.peakInput.max)} | ${s.peakInput.overCap}/${s.peakInput.n} over ${s.peakInput.cap} | ${s.localAttempts}/${s.attempts} | ${num(s.tokensPerTicket.median)} (${s.tokensPerTicket.n}/${s.tickets}) |`)
   }
   const drift = insights.baseDrift
   if (drift) lines.push('', '## Base drift', '', `Re-runs after the writing stage ${drift.reruns}: only the base ${drift.baseOnly}, base and work ${drift.mixed}, without data ${drift.withoutData} · refreshes before review ${drift.refreshes}`)
