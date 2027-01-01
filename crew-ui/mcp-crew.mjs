@@ -24,7 +24,8 @@ import {
 import { maxInstruction } from './flow-stop.mjs'
 import { efforts } from './model-routing.mjs'
 import { operatorTask } from './operator-task.mjs'
-import { currentGrant, recoveryCallerProblem, taskOwners } from './flow-policy.mjs'
+import { currentGrant, offersResultTool, recoveryCallerProblem, taskOwners } from './flow-policy.mjs'
+import { submitResult, submitResultDefinition } from './stage-result.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
@@ -426,7 +427,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (method === 'tools/list') {
       if (boardReview) return reply({tools:await reviewCaller(false) ? [boardReviewSnapshotDefinition,boardSubmitReviewDefinition,humanActionDefinition] : []})
       const roles = await developmentRoles(workspace)
-      if (mode === 'flow') return reply({tools:[...readonlyTools, humanActionDefinition]})
+      if (mode === 'flow') return reply({tools:[...readonlyTools, humanActionDefinition,
+        ...(await offersResultTool(state,ticket) ? [submitResultDefinition] : [])]})
       const boardTools = boardAllowed && await boardToolEnabled(workspace,state) ? [boardSnapshotDefinition] : []
       if (readonly) {
         const tools = [...readonlyTools, humanActionDefinition, ...scheduleTools(roles), ...boardTools]
@@ -581,6 +583,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         if (name === boardSnapshotDefinition.name) {
           if (!boardAllowed) return fail('This session cannot inspect the board report')
           return text(await mcpBoardSnapshot({workspace,state,args}))
+        }
+        if (name === submitResultDefinition.name) {
+          if (mode !== 'flow') return fail('Only a flow stage submits a result')
+          return text(await submitResult({state,ticket,currentCaller,args:params?.arguments}))
         }
         if (mode === 'flow') return fail('Flow stages cannot schedule or manage work')
         if (name === 'crew_schedule_current' || name === 'crew_schedule_new') {

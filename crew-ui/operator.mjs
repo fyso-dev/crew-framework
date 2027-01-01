@@ -35,6 +35,8 @@ const flowTools = ['mcp__crew__crew_start_flow','mcp__crew__crew_save_flow','mcp
 const etendoRecoveryTool = 'mcp__crew__crew_recover_flow'
 /** The only human-action capability an agent has: queue one proposal. There is no approve, run or reject tool. */
 export const humanActionTool = 'mcp__crew__human_action_propose'
+/** Only for the agent of a flow stage: how it submits its result. */
+export const submitResultTool = 'mcp__crew__crew_submit_result'
 const baseTools = ['mcp__crew__crew_status', ...flowTools, 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status', humanActionTool]
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree',factoryStartTool, 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */

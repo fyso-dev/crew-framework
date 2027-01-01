@@ -9,13 +9,13 @@ import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, continuationKinds, continuationOf, guardsSession, policyFor, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, continuationKinds, continuationOf, guardsSession, policyFor, resultToolStage, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { liveLogPosition } from '../tools/live-log.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
-  boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, humanActionTool, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, humanActionTool, submitResultTool,identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   archiveFlowLaunchRecord, crewSupplies, rolePath, stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
@@ -92,8 +92,8 @@ export async function launch(options) {
   // Only a reserved flow stage sets agentCommands, engine and planFile: what a caller passes is replaced.
   // Its task link comes from the reservation too, never from what the caller declares.
   const link = flow ? null : checkTaskLink(state, ticket, {task:options.task, stage:options.stage})
-  const start = (priorLaunch, agentCommands = [], engine, planFile, linked = link) =>
-    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile,link:linked})
+  const start = (priorLaunch, agentCommands = [], engine, planFile, linked = link, resultTool = false) =>
+    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile,link:linked,resultTool})
   if (!flow && !await guardsSession(state,ticket,policy,link?.key)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, link?.key ?? ticket, async () => {
@@ -106,7 +106,7 @@ export async function launch(options) {
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
       return start(priorLaunch, await stageCommands(state,flowJob), await stageEngine(state,flowJob),
-        await stagePlanFile(state,flowJob), await stageLink(state,flowJob))
+        await stagePlanFile(state,flowJob), await stageLink(state,flowJob), await resultToolStage(state,flowJob))
     } else {
       await assertStandalone(state,ticket,agent,trustedSupervisor,link?.key)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
@@ -154,7 +154,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, effort, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, effort, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, resultTool, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -256,6 +256,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     }
     let sessionTools = flow ? ['mcp__crew__crew_status', humanActionTool] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
       ['mcp__crew__crew_status', humanActionTool, 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    if (resultTool) sessionTools.push(submitResultTool)
     if (!supervisor && !flow && !steward && (gated || await boardToolEnabled(workspace,state))) sessionTools.push(boardSnapshotTool)
     if (supervisor && !flow && !steward) sessionTools.push('mcp__crew__crew_set_flow_after')
     const canAuthorizeRetry = trustedSupervisor && !steward
@@ -281,6 +282,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
       roleLines,
       'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session. A manual proposal is work an agent applies after the owner accepts: title is the decision in one plain sentence in the owner\'s language without jargon, why two short sentences, instructions complete, self-contained and addressed to that agent.',
+      resultTool && 'Before your final answer, submit the stage result with crew_submit_result: blockCode for BLOCKED, evidence when the prompt asks for CREW_EVIDENCE. If it returns an error, correct it and call it again. Then end with the matching lines. A CI wait is not submitted.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
       scheduledBoardReview && boardInstruction,

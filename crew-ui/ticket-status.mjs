@@ -139,6 +139,7 @@ export const flowReasons = {
   'Unconfirmed launch identity':'No se pudo confirmar la identidad de la ejecución.',
   'No verified successful stage exit':'No se pudo confirmar que el paso terminó correctamente.',
   'Missing or ambiguous result':'Falta un resultado claro del agente.',
+  'The final answer contradicts the submitted result':'La respuesta final contradice el resultado que envió el agente.',
   'Task status changed':'Cambió el estado de la tarea.',
   'CREW_RESULT: BLOCKED':'El agente se detuvo. Lee su último mensaje.',
   'CREW_RESULT: REJECTED':'El agente rechazó el paso.',
