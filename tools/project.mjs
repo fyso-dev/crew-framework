@@ -20,7 +20,7 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.meta.url))
-const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/',
+const privateIgnoreRules = ['/history/', '/memory/', '/debug/', '/live.log', '/sessions/', '/proposals/',
   '/operator-chat/', '/recovery/', '/optimization/', '/scheduler/', '/flows/', '/flows-archive/', '/approvals/', '/human-actions/', '/new-tasks/',
   '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp',
   '/board-state-archive.md', '/.board-state-archive.md.*.tmp',

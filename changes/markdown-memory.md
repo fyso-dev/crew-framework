@@ -1,0 +1,1 @@
+- Add optional [Markdown memory](docs/markdown-memory.md) with three retention tiers, explicit promotion and archival, and private QMD search.

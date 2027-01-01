@@ -78,7 +78,7 @@ An agent or a script can read these. Keep the assigned values.
 | `CREW_MODEL` | Model of the participant. `unknown` when unset. |
 | `CREW_STATE_ROOT` | Root of the project state. |
 | `CREW_CLI` | Absolute path of the JavaScript entry point of `crew`. |
-| `CREW_TASK`, `CREW_STAGE` | Task and optional stage of a linked session. Explicit command options take precedence. |
+| `CREW_TASK`, `CREW_STAGE` | Task and optional stage of a linked session. Explicit command options take precedence. Markdown memory search uses `CREW_TASK` to include short notes unless overridden with `--task`. |
 | `CREW_REPOSITORY` | Repository key passed to the ticket worktree command when Crew launches it for a specific repository. |
 | `CREW_TASK_ID`, `CREW_TASK_FILES`, `CREW_TASK_INPUTS`, `CREW_ATTEMPT` | Inputs of the check of a planned queue task. |
 | `CREW_VISUAL_QA_MODEL` | Model the project selected for independent visual review. It adds a note to the prompt of an evolution turn. |
