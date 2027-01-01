@@ -48,6 +48,23 @@ Model and effort are resolved separately, the first one found wins:
 
 Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then. A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
 
+### Escalation on retry
+
+An object role can declare `escalate`, a list of 1 to 5 rungs. Each rung is an object with at least one of `provider`, `model` and `effort`:
+
+```json
+{
+  "roles": {
+    "dev": {"agent": "developer", "model": "sonnet", "effort": "medium",
+            "escalate": [{"effort": "high"}, {"model": "opus", "effort": "high"}]}
+  }
+}
+```
+
+A retry moves the stage one rung up when the agent itself failed the attempt: a missing or ambiguous result, an answer that contradicts the submitted result, missing or invalid structured evidence, or `BLOCKED` with no code or with `quality-gate`. A rung replaces the fields it names and keeps the others. After the last rung the stage stays on that route. An agent that reports `BLOCKED` without a code for an outside cause climbs too.
+
+Every other retry uses the same route, including token limits, failed processes or dispatches, approvals, external access and the return limit. CI waits, answers, resumed reviews and rejection returns are not retries and never climb. The stage keeps the rung it reached for the rest of the run, and the other stages keep their own route. The ladder is pinned when the flow starts, and the timeline records each climb. `routing`, template steps and frontmatter do not accept `escalate`. Older Crew versions reject it as an invalid workflow, so upgrade every Crew that uses the project before adding it.
+
 ## Running a flow
 
 The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.

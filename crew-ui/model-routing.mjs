@@ -32,15 +32,28 @@ function checkRoute(value, field, extra = []) {
   return value
 }
 
+// The changes a role's retries apply to its route, one rung each.
+const maxRungs = 5
+function checkLadder(rungs, field) {
+  if (!Array.isArray(rungs) || !rungs.length || rungs.length > maxRungs)
+    refuse(field + ': expected a list of 1 to ' + maxRungs + ' rungs', field + ' debe ser una lista de 1 a ' + maxRungs + ' peldaños.')
+  rungs.forEach((rung, index) => {
+    const name = field + '[' + index + ']'
+    if (!Object.keys(checkRoute(rung, name)).length)
+      refuse(name + ': expected provider, model or effort', name + ' necesita provider, model o effort.')
+  })
+}
+
 /** `roles` and `routing` of workflow.json. A role is its name, or an object that also routes its stage. */
 export function parseRouting(roles, routing) {
   if (!record(roles)) refuse('roles', 'roles debe ser un objeto.')
   const names = {}, routes = {}
   for (const [status, value] of Object.entries(roles)) {
     const field = 'roles.' + status
-    const entry = record(value) ? checkRoute(value, field, ['agent']) : {agent:value}
+    const entry = record(value) ? checkRoute(value, field, ['agent','escalate']) : {agent:value}
     const {agent, ...route} = entry
     if (typeof agent !== 'string' || !identityPattern.test(agent)) refuse('roles', field + ' necesita un agente.')
+    if (route.escalate !== undefined) checkLadder(route.escalate, field + '.escalate')
     names[status] = agent
     if (Object.keys(route).length) routes[status] = route
   }
@@ -69,7 +82,17 @@ export async function agentRoute(workspace, agent) {
 export function resolveRoute({step = {}, role = {}, launchModel, frontmatter = {}, routing = {}}) {
   const model = step.model ?? role.model ?? launchModel ?? frontmatter.model ?? routing.model ?? builtin.model
   const effort = step.effort ?? role.effort ?? frontmatter.effort ?? routing.effort
-  return {provider:role.provider ?? routing.provider ?? builtin.provider, model, ...(effort ? {effort} : {})}
+  return {provider:role.provider ?? routing.provider ?? builtin.provider, model, ...(effort ? {effort} : {}),
+    ...(role.escalate ? {escalate:role.escalate} : {})}
 }
+
+/** The route one rung up, which keeps the rungs left. Nothing once there are none. */
+export function climbRoute(route) {
+  if (!route?.escalate?.length) return
+  const {escalate:[rung, ...left], ...current} = route
+  return {...current, ...rung, ...(left.length ? {escalate:left} : {})}
+}
+
+export const routeLabel = ({model, effort}) => [model, effort].filter(Boolean).join(' · ')
 
 export const effortArgs = effort => effort === undefined ? [] : ['--effort', effort]

@@ -11,7 +11,7 @@ import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
-import { agentRoute, builtin, efforts, resolveRoute } from './model-routing.mjs'
+import { agentRoute, builtin, climbRoute, efforts, resolveRoute, routeLabel } from './model-routing.mjs'
 import { continuationKinds, continuationOf, continuations, daguComplete, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { cacheWarm, previousRound, roundPrompt, roundStage } from './review-round.mjs'
 import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readSubmission } from './stage-result.mjs'
@@ -962,6 +962,26 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
   })
 }
 
+// Only an attempt the agent itself failed earns a stronger route: a limit, a process, a service or a person
+// that stopped it would stop a stronger model too.
+function agentFailed(run) {
+  if ([badResult,contradictedResult,badEvidence].includes(run.reason)) return true
+  if (run.reason !== 'CREW_RESULT: BLOCKED') return false
+  // Not the last event: a supervisor's authorization may follow the one that blocked.
+  const blocked = run.timeline.findLast(event => event.event === 'blocked' && event.jobId === run.jobId)
+  return ['unspecified','quality-gate'].includes(blocked?.blockCode)
+}
+
+// Called just before the next attempt is queued, never earlier: the receipts of the blocked one are checked
+// against the route it ran with. enqueue saves the run with its new job.
+function escalate(run, source) {
+  const current = agentFailed(run) && run.routes?.[run.step-1]
+  const next = current && climbRoute(current)
+  if (!next) return
+  record(run,'escalated',routeLabel(current) + ' → ' + routeLabel(next),source)
+  run.routes = run.routes.with(run.step-1,next)
+}
+
 export async function retryFlow({state, task, attemptId, source, alone = false, attended = false}) {
   if (!name(task) || !name(attemptId)) throw Error('Explicit task and attempt required')
   if (delegated(state)) {
@@ -1009,6 +1029,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     }
     // Older versions copied invalid evidence into the handoff before parsing.
     const handoff = run.reason === badEvidence ? run.evidence?.summary : run.handoff
+    escalate(run,actor)
     if (!alone) return enqueue(state, run, handoff, true)
     return withTaskClaim(state, ':reserve', async () => {
       if (await othersAtWork(state,task)) throw anotherWorking()

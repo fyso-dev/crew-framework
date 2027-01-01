@@ -16,7 +16,7 @@ import {agentBlockCodes, blockCodeFor, blockCodes, checkEvidence, contradicts, s
 const dev = {status:'dev', agent:'developer'}
 const task = 'sample-42'
 
-async function project(t, {steps = [dev], strict = false} = {}) {
+async function project(t, {steps = [dev], strict = false, roles} = {}) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-result-')))
   t.after(() => rm(workspace,{recursive:true, force:true}))
   const state = join(workspace,'.crew')
@@ -24,7 +24,8 @@ async function project(t, {steps = [dev], strict = false} = {}) {
   await mockDagu(t,state)
   for (const role of ['developer','reviewer'])
     await writeFile(join(state,'agents',role + '.md'),'# Fixture')
-  if (strict) await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy:{strict:true}}))
+  if (strict || roles) await writeFile(join(state,'workflow.json'),
+    JSON.stringify({...(strict ? {flowPolicy:{strict:true}} : {}), ...(roles ? {roles} : {})}))
   const options = {workspace,state,flow:'delivery',task,prompt:'Fixture task'}
   await saveFlow({...options,mode:'create',steps,after:[]})
   await startFlow(options)
@@ -195,6 +196,30 @@ test('a submitted OK does not pass a required approval',async t => {
   await advanceFlows(p.state)
   const event = await p.blocked()
   assert.deepEqual([event.reason,event.blockCode],['Fresh approval required','owner-authorization'])
+})
+
+const ladder = {dev:{agent:'developer',escalate:[{model:'opus'}]}}
+
+test('only a block the agent could have avoided climbs the ladder on retry',async t => {
+  for (const blockCode of agentBlockCodes) {
+    const p = await project(t,{roles:ladder})
+    await p.tick('Report')
+    await p.submit({result:'BLOCKED',blockCode})
+    await advanceFlows(p.state)
+    await retryFlow({state:p.state,task,attemptId:(await p.view()).attemptId,source:'ui'})
+    assert.equal((await p.view()).routes[0].model,blockCode === 'quality-gate' ? 'opus' : 'sonnet',blockCode)
+  }
+})
+
+test('a retry of a stage that an approval stopped keeps its route',async t => {
+  const p = await project(t,{roles:ladder})
+  await p.tick('Report')
+  await p.submit({result:'OK'})
+  const path = join(p.state,'flows',task + '.json')
+  await writeJson(path,{...JSON.parse(await readFile(path,'utf8')),needsApproval:true})
+  await advanceFlows(p.state)
+  await retryFlow({state:p.state,task,attemptId:(await p.view()).attemptId,source:'ui'})
+  assert.equal((await p.view()).routes[0].model,'sonnet')
 })
 
 test('a flow stage is offered the tool only when its stage takes results, and only its session may call it',async t => {
