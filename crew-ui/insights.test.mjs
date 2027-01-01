@@ -100,6 +100,80 @@ test('a resumed session is split by attempt time window and the parts add up', t
   assert.equal(insights.tickets['ETP-1'].costUsd, 2.5)
 })
 
+/** One flow per ticket, its review attempts as [id, session, hour, events after running, cache write of its first request]. */
+function reviewProject(t, tickets) {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'crew-rounds-'))
+  t.after(() => rmSync(root, {recursive: true, force: true}))
+  const crew = join(root, '.crew'), claude = join(root, '.claude', 'projects', '-p')
+  mkdirSync(join(crew, 'flows'), {recursive: true})
+  mkdirSync(claude, {recursive: true})
+  const transcripts = new Map()
+  const at = time => `2026-12-20T${time}.000Z`
+  for (const [ticket, attempts] of Object.entries(tickets)) {
+    const timeline = attempts.flatMap(([attemptId, sessionId, hour, ends, write]) => {
+      if (write !== null) transcripts.set(sessionId, [...transcripts.get(sessionId) ?? [], JSON.stringify({type: 'assistant', timestamp: at(`${hour}:00:30`),
+        message: {id: attemptId, model: 'claude-sonnet-5-6', usage: {input_tokens: 1, cache_read_input_tokens: write * 10, cache_creation_input_tokens: write, output_tokens: 1}}})])
+      // Crew sees it running a minute after it is queued, later than its first request.
+      return [['queued', '00:00'], ['running', '01:00'], ...ends.map((name, i) => [name, `1${i}:00`])].map(([name, time]) =>
+        ({at: at(`${hour}:${time}`), event: name, attemptId, sessionId, status: 'review', step: 1, ...(name === 'ci-result' ? {reason: 'passed'} : {})}))
+    })
+    writeFileSync(join(crew, 'flows', `${ticket}.json`), JSON.stringify({session: ticket, status: 'running', timeline}))
+  }
+  for (const [session, rows] of transcripts) writeFileSync(join(claude, `${session}.jsonl`), rows.join('\n') + '\n')
+  return {root, crew}
+}
+const uuid = n => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
+const record = (ticket, session, time, framework) => JSON.stringify({time: `2026-12-20T${time}.000Z`, session: ticket, label: 'claude-' + session.slice(0, 8), framework})
+
+test('a resumed attempt is charged what it wrote before Crew polled it as running', t => {
+  const {root, crew} = reviewProject(t, {'ETP-1': [['r1', uuid(1), '10', ['rejected'], 100], ['r2', uuid(1), '11', ['succeeded'], 40]]})
+  assert.deepEqual(computeInsights(crew, {home: root}).attempts.map(row => row.tokens.cacheWrite), [100, 40])
+})
+
+test('each attempt of a shared session gets the build that launched it, and none is guessed', t => {
+  const {root, crew} = reviewProject(t, {'ETP-1': [['r1', uuid(1), '10', ['rejected'], 1], ['r2', uuid(1), '11', ['succeeded'], 1]]})
+  const builds = () => computeInsights(crew, {home: root}).attempts.map(row => row.build)
+  const without = computeInsights(crew, {home: root})
+  assert.deepEqual(builds(), [undefined, undefined])
+  mkdirSync(join(crew, 'sessions'))
+  const file = join(crew, 'sessions', 'run-cwd.jsonl')
+  writeFileSync(file, ['{ torn', 'null', record('ETP-1', uuid(1), '10:00:10', '0.5.2+abc1234'), record('ETP-9', uuid(1), '11:00:05', '0.5.2+9999999'),
+    record('ETP-1', uuid(1), '11:00:10', '0.5.2+def5678-dirty')].join('\n') + '\n')
+  assert.deepEqual(builds(), ['0.5.2+abc1234', '0.5.2+def5678-dirty'])
+  const insights = computeInsights(crew, {home: root})
+  assert.notEqual(insights.inputHash, without.inputHash)
+  assert.equal(ticketFactSheet(insights, 'ETP-1').attempts[1].build, '0.5.2+def5678-dirty')
+  for (const framework of [undefined, 'unknown', '/Users/someone/crew']) {
+    writeFileSync(file, record('ETP-1', uuid(1), '10:00:10', framework) + '\n')
+    assert.deepEqual(builds(), [undefined, undefined])
+  }
+})
+
+test('review rounds are grouped by build and continuation, and unfinished or unread ones are not averaged', t => {
+  const {root, crew} = reviewProject(t, {
+    // Continued: a CI wait and the attempt that resumes after it are one round.
+    'ETP-1': [['a1', uuid(1), '10', ['rejected'], 900], ['a2', uuid(1), '11', ['waiting-ci', 'ci-result'], 30], ['a3', uuid(1), '12', ['succeeded'], 20]],
+    // Two rounds: the first one rejects again.
+    'ETP-2': [['b1', uuid(2), '10', ['rejected'], 900], ['b2', uuid(2), '11', ['rejected'], 10], ['b3', uuid(2), '12', ['succeeded'], 90]],
+    'ETP-3': [['c1', uuid(3), '10', ['rejected'], 900], ['c2', uuid(4), '11', ['succeeded'], 700]],
+    // No transcript, then no result yet.
+    'ETP-4': [['d1', uuid(5), '10', ['rejected'], 900], ['d2', uuid(6), '11', ['succeeded'], null]],
+    'ETP-5': [['e1', uuid(7), '10', ['rejected'], 900], ['e2', uuid(7), '11', [], 5]],
+  })
+  mkdirSync(join(crew, 'sessions'))
+  writeFileSync(join(crew, 'sessions', 'run-cwd.jsonl'), [['ETP-1', 1, '11'], ['ETP-2', 2, '11'], ['ETP-2', 2, '12'], ['ETP-5', 7, '11']]
+    .map(([ticket, n, hour]) => record(ticket, uuid(n), `${hour}:00:10`, '0.5.2+abc1234')).join('\n') + '\n')
+  const insights = computeInsights(crew, {home: root})
+  assert.deepEqual(insights.reviewRounds, [
+    {stage: 'review', build: '0.5.2+abc1234', continued: true, rounds: 4, tickets: 3, measured: 3, cacheWrite: {mean: 50, median: 50}, cacheReadMean: 500},
+    {stage: 'review', build: 'unknown', continued: false, rounds: 2, tickets: 2, measured: 1, cacheWrite: {mean: 700, median: 700}, cacheReadMean: 7000},
+  ])
+  assert.match(renderMarkdown(insights), /## Review rounds[^#]*\| review \| 0\.5\.2\+abc1234 \| continued \| 4 \| 3 \| 3 \| 50 \| 50 \| 500 \|/)
+  // The window picks rounds by their first attempt, and still measures what they ran after it.
+  const early = computeInsights(crew, {home: root, until: '2026-12-20T11:30:00.000Z'})
+  assert.deepEqual([early.reviewRounds[0].rounds, early.reviewRounds[0].measured, early.reviewRounds[0].cacheWrite.mean], [3, 2, 30])
+})
+
 test('reads Claude and Codex transcripts: dedupes responses, normalizes cached input, reports model and effort', t => {
   const paths = fixture(t)
   const rows = Object.fromEntries(build(paths).attempts.map(row => [row.attemptId, row]))

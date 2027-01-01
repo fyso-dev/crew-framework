@@ -44,8 +44,20 @@ From the transcript: `provider`, `model` / `models`, `effort` / `efforts`, `toke
 
 - Claude: one entry per `message.id` (the largest value per field, as Token Saver counts it); `input` excludes cache; `reasoning` is the thinking subset of `output`. Cost comes from the `cost-state` line and is dropped when the transcript marks a model cost as unknown. Subagent transcripts are included.
 - Codex: the cumulative `token_count` snapshot is differenced; `input` excludes cached and written tokens; `reasoning` is a subset of `output`. Codex reports no cost.
-- **Resumed sessions.** When several attempts share a `sessionId`, each message goes to the attempt with the latest start (`runningAt`, else `queuedAt`) not after the message; messages before the first start go to the first attempt. Codex deltas are taken between snapshots on the same boundaries. A session cost cannot be divided, so shared attempts have `costUsd: null` and `costShared: true`, and the ticket cost counts each session total once. That total is the whole session's: when a session only partly overlaps the window, its whole cost is still charged to the attempts inside it.
+- **Resumed sessions.** When several attempts share a `sessionId`, each message goes to the attempt with the latest start (`queuedAt`, else `runningAt`) not after the message, because a resumed agent makes requests before Crew polls it as running; messages before the first start go to the first attempt. Codex deltas are taken between snapshots on the same boundaries. A session cost cannot be divided, so shared attempts have `costUsd: null` and `costShared: true`, and the ticket cost counts each session total once. That total is the whole session's: when a session only partly overlaps the window, its whole cost is still charged to the attempts inside it.
 - Cost is never estimated. A missing transcript leaves every transcript field absent and lowers the coverage figures.
+
+`build` is the Crew version and commit that launched the attempt (`<version>+<sha>`, with `-dirty` or `-unverified` when so). It comes from the `crew run` record in `.crew/sessions/run-cwd.jsonl` for that ticket and Claude session, made between the moment the attempt was queued and the next attempt of the session. It is the Crew that ran the agent, which can differ from the dashboard's. Without a matching record the field is absent, as for Codex, local stages and launches made before Crew recorded it.
+
+## Review rounds
+
+A round starts with the first attempt of a stage queued after that stage rejected the same ticket, and takes the later attempts of the stage (a CI wait, a retry) until one succeeds, completes or rejects. A first review is not a round. The window selects rounds by their first attempt. `reviewRounds` groups them by stage, `build` of the first attempt (`unknown` when absent) and `continued`, true when the round resumed the rejected session:
+
+- `rounds` and `tickets`.
+- `measured`: rounds that gave a result and have tokens for every attempt. The others are counted, not averaged.
+- `cacheWrite.mean`, `cacheWrite.median` and `cacheReadMean`, over the measured rounds.
+
+To compare two builds, run `crew insights` and read the rows of each build with the same stage and `continued`. Read `measured` first, and compare similar tickets: ticket size changes the numbers as much as the build does.
 
 ## Metrics
 
@@ -109,7 +121,7 @@ The existing rules and statuses are unchanged.
 ## Determinism
 
 - The window is a parameter; nothing in the computation reads the clock. Output has sorted keys, stable ordering (start time, then id), rounded numbers, `rulesVersion`, `window` and `inputHash`.
-- `inputHash` is the SHA-256 of the sorted entries `flow:<path>:<sha256>` and `transcript:<provider>:<sessionId>:<sha256>`. Absolute paths and modification times are not part of the output, so a copy of the same inputs gives byte-identical files.
+- `inputHash` is the SHA-256 of the sorted entries `flow:<path>:<sha256>` and `transcript:<provider>:<sessionId>:<sha256>`, plus `build:<attemptId>:<build>` for each attempt with a build. Absolute paths and modification times are not part of the output, so a copy of the same inputs gives byte-identical files.
 - The result depends on inputs only. Transcripts above `limits.maxTranscriptBytes` are skipped and counted in `coverage.skippedLargeSessions`.
 - Tests: a golden file for a synthetic project (`tests/fixtures/insights-expected.json`; regenerate with `UPDATE_GOLDEN=1 node --test crew-ui/insights.test.mjs`), a determinism check, a classifier table, a resumed-session split, detector thresholds and a CLI smoke test.
 - Token Saver's per-ticket audit now adds provider, model, effort, `costUsd` and `attemptId` to each session, read with the same transcript code.
