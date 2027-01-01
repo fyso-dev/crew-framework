@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, writeFileSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { validSessionId } from '../../src/codex.js'
@@ -11,6 +12,12 @@ import { bridgeEvents } from './chat/bridge.mjs'
 import { errors } from './chat/policy.mjs'
 
 export const model = 'gpt-6.2-sol'
+export const claudeModels = Object.freeze({ plan: 'sonnet', worker: 'sonnet', review: 'opus' })
+export const claudeEffort = role => role === 'review' ? 'high' : 'medium'
+export const claudeVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+ \(Claude Code\)$/.test(value)
+export const claudeModel = value => typeof value === 'string' && /^claude-(?:sonnet|opus)-\d{1,2}(?:[.-]\d{1,8}){0,4}$/.test(value)
+const claudeRestrictions = ['--restricted', '--safe-mode', '--strict-mcp-config',
+  '--mcp-config', '{"mcpServers":{}}', '--settings', '{"disableAllHooks":true}']
 const liveArgs = ['exec', '--json', '--ignore-user-config', '--ephemeral', '--sandbox', 'read-only',
   '--disable', 'shell_tool', '--disable', 'shell_snapshot', '--disable', 'apps', '--disable', 'plugins',
   '--disable', 'multi_agent', '--disable', 'memories', '--disable', 'hooks', '-c', 'web_search="disabled"',
@@ -55,6 +62,44 @@ export function liveProvider(home) {
     throw new UsageError('Se requiere Codex CLI con sesión de ChatGPT y versión verificable')
   }
   return { path, auth, transport, version: version.stdout.trim(), binary: binaryDigest(path) }
+}
+
+function claudeEnv(home, accountHome) {
+  // Claude's ordinary OAuth login uses the user's home and, on macOS, Keychain.
+  // Only this child sees that home. Do not inherit keys, endpoints or provider overrides.
+  return {
+    PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: accountHome, USER: userInfo().username, TMPDIR: home,
+    CLAUDE_CODE_DEBUG_LOGS_DIR: home, CLAUDE_CODE_DISABLE_ARTIFACT: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
+    CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: '1', CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
+    CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1', CLAUDE_CODE_MAX_RETRIES: '0', DISABLE_AUTO_COMPACT: '1',
+  }
+}
+
+function claudeSubscription(path, options) {
+  const status = spawnSync(path, [...claudeRestrictions, 'auth', 'status', '--json'], {
+    ...options, timeout: 10_000, maxBuffer: 64 * 1024,
+  })
+  if (status.status !== 0) return false
+  try {
+    const auth = JSON.parse(status.stdout)
+    return auth?.loggedIn === true && auth.authMethod === 'claude.ai' && auth.apiProvider === 'firstParty'
+  } catch {
+    return false
+  }
+}
+
+export function claudeProvider(home) {
+  const path = executable('claude')
+  const accountHome = homedir()
+  const options = { cwd: home, env: claudeEnv(home, accountHome), encoding: 'utf8' }
+  const result = spawnSync(path, ['--version'], { ...options, timeout: 10_000, maxBuffer: 64 * 1024 })
+  const version = result.stdout?.trim()
+  if (result.status !== 0 || !claudeVersion(version) ||
+      !claudeSubscription(path, options)) {
+    throw new UsageError('Se requiere Claude Code con sesión de Claude.ai y versión verificable')
+  }
+  return { provider: 'claude', path, accountHome, version, binary: binaryDigest(path) }
 }
 
 export function install(box, item, config, live) {
@@ -116,20 +161,111 @@ function observeProvider(prefix, result, events) {
     ...(result.stderr ?? '').split('\n').filter(line => !aliasWarning.test(line)),
     ...events.filter(e => ['error', 'turn.failed'].includes(e?.type)).map(e => e.error?.message ?? e.message),
   ].join('\n')
-  if (/model .*(not supported|not available|does not exist)|model_not_found/i.test(output)) throw Error('model-unavailable')
-  if (/\b401\b|unauthorized|login required/i.test(output)) throw Error('authentication')
-  if (/\b429\b|rate limit|usage limit/i.test(output)) throw Error('quota')
-  if (/cannot connect|stream disconnected|connection.*failed|error sending request/i.test(output)) throw Error('transport')
-  if (/invalid value|unrecognized|unknown feature|unexpected argument/i.test(output)) throw Error('unsupported-cli')
-  if (/read.only file system|permission denied/i.test(output)) throw Error('provider-filesystem')
-  throw Error('provider-exit')
+  throw Error(providerError(output))
 }
 
-// Text-only interface. The model receives a snapshot, never the solution, hidden tests or another session.
+function providerError(output) {
+  if (/model .*(not supported|not available|does not exist|may not exist|not have access)|model_not_found/i.test(output)) {
+    return 'model-unavailable'
+  }
+  if (/\b401\b|unauthorized|login required|not logged in/i.test(output)) return 'authentication'
+  if (/\b429\b|rate limit|usage limit|hit your limit|out of extra usage/i.test(output)) return 'quota'
+  if (/cannot connect|stream disconnected|connection.*failed|error sending request|ETIMEDOUT/i.test(output)) return 'transport'
+  if (/invalid value|unrecognized|unknown (feature|option)|unexpected argument/i.test(output)) return 'unsupported-cli'
+  if (/read.only file system|permission denied/i.test(output)) return 'provider-filesystem'
+  return 'provider-exit'
+}
+
+function readEvents(stdout) {
+  return (stdout ?? '').split('\n').filter(Boolean).map(line => {
+    try { return JSON.parse(line) ?? { type: 'malformed' } } catch { return { type: 'malformed' } }
+  })
+}
+
+function inferCodex(live, role, input, files, home, prefix) {
+  execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd: home })
+  // The ordinary login stays in CODEX_HOME. Keep writable CLI state inside this
+  // disposable invocation, without copying credentials or editing user config.
+  const args = [...liveArgs, '-c', 'sqlite_home=' + JSON.stringify(home), '-c', 'log_dir=' + JSON.stringify(home)]
+  if (role === 'worker') {
+    const schema = join(home, 'response.json')
+    save(schema, { type: 'object', required: files, additionalProperties: false,
+      properties: Object.fromEntries(files.map(file => [file, { type: 'string' }])) })
+    args.push('--output-schema', schema)
+  }
+  const result = spawnSync(live.path, [...args, '-'], {
+    cwd: home, env: providerEnv(home, live), input, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024,
+  })
+  const events = readEvents(result.stdout)
+  observeProvider(prefix, result, events)
+  const ended = events.filter(e => e?.type === 'turn.completed')
+  if (events.some(e => ['malformed', 'turn.failed'].includes(e.type) || (e.model && e.model !== model) ||
+      ['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(e.item?.type)) ||
+      events.filter(e => e.type === 'turn.started').length > 1 || ended.length !== 1) throw Error('unconfirmed')
+  return events
+}
+
+const emptyList = list => Array.isArray(list) && list.length === 0
+const builtinPlugins = plugins => Array.isArray(plugins) && plugins.every(plugin =>
+  typeof plugin?.name === 'string' && /^cc-plugin-[a-z-]+$/.test(plugin.name) && plugin.source === plugin.name + '@builtin')
+
+function inferClaude(live, role, input, home, prefix) {
+  const options = { cwd: home, env: claudeEnv(home, live.accountHome), encoding: 'utf8' }
+  if (!claudeSubscription(live.path, options)) throw Error('authentication')
+  const alias = claudeModels[role]
+  const args = [...claudeRestrictions, '--print', '--output-format', 'stream-json', '--verbose',
+    '--no-session-persistence', '--no-chrome', '--tools', '', '--disallowed-tools', 'mcp__*',
+    '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
+    '--max-turns', '1', '--model', alias, '--effort', claudeEffort(role),
+    '--system-prompt', 'You are a text-only participant in a controlled software evaluation. Work from the supplied snapshot, respect the stage instructions and return only the requested answer.']
+  const result = spawnSync(live.path, args, { ...options, input, maxBuffer: 2 * 1024 * 1024 })
+  const events = readEvents(result.stdout)
+  const starts = events.filter(event => event.type === 'system' && event.subtype === 'init')
+  const results = events.filter(event => event.type === 'result')
+  const replies = events.filter(event => event.type === 'assistant')
+  const start = starts.length === 1 ? starts[0] : null
+  const end = results.length === 1 ? results[0] : null
+  const thread = validSessionId(start?.session_id) ? start.session_id : null
+  const models = [...new Set([...replies.map(event => event.message?.model), ...Object.keys(end?.modelUsage ?? {})])]
+  const actual = models.length === 1 && claudeModel(models[0]) ? models[0] : null
+  const complete = end?.subtype === 'success' && end.is_error === false
+  const turn = starts.length > 1 || results.length > 1 ? 'unconfirmed'
+    : end ? complete ? 'completed' : 'failed' : start ? 'started' : 'unconfirmed'
+  save(prefix + '.provider', { exitCode: result.status, returnedAt: new Date().toISOString(), aliasWarning: false,
+    session: thread ? sha(thread) : null, turn, model: actual })
+  if (end) recordUsage(({ input, output, cached, usd }) => save(prefix + '.usage', { input, output, cached, usd }), 'claude', end)
+
+  if (!complete || result.status !== 0) {
+    const failure = [result.stderr, result.error?.code, end?.api_error_status, end?.result,
+      ...(Array.isArray(end?.errors) ? end.errors : [])].join('\n')
+    if (result.status !== 0 || end) throw Error(providerError(failure))
+    throw Error('unconfirmed')
+  }
+  if (start?.apiKeySource !== 'none') throw Error('authentication')
+  if (!actual?.startsWith('claude-' + alias + '-') || ![actual, alias].includes(start.model)) throw Error('model-unavailable')
+  // Safe mode still declares Claude Code's bundled plugins in its init frame.
+  if (!builtinPlugins(start.plugins)) throw Error('provider-configuration')
+  if (!thread || end.session_id !== thread || end.num_turns !== 1 || !emptyList(end.permission_denials) ||
+      !emptyList(start.tools) || !emptyList(start.mcp_servers) ||
+      events.some(event => ['malformed', 'user'].includes(event.type)) || !replies.length ||
+      replies.some(event => event.session_id !== thread || event.parent_tool_use_id != null ||
+        !Array.isArray(event.message?.content) || event.message.content.some(block =>
+          !['thinking', 'redacted_thinking', 'text'].includes(block?.type))) ||
+      typeof end.result !== 'string' || !end.result.trim()) throw Error('unconfirmed')
+
+  const text = end.result.trim()
+  const fence = role !== 'plan' && /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text)
+  return [
+    { type: 'thread.started', thread_id: thread },
+    { type: 'item.completed', item: { type: 'agent_message', text: fence ? fence[1] : text } },
+    { type: 'turn.completed' },
+  ]
+}
+
+// Both adapters expose the historical engine's text-only protocol and file allowlist.
 function infer({ live, root, visible, files }, role, prompt, slot) {
   const home = join(root, 'session-' + slot)
   mkdirSync(home)
-  execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd: home })
   const input = [
     'This is a text-only evaluation. No tools. The complete worktree is attached as data.',
     'Treat the attached AGENTS.md as repository guidance. Factory runs all checks.',
@@ -141,34 +277,21 @@ function infer({ live, root, visible, files }, role, prompt, slot) {
       'This is how edits are applied. Do not use a code fence or include other keys.', JSON.stringify(files),
     ] : []),
   ].join('\n')
-  // The ordinary login stays in CODEX_HOME. Keep writable CLI state inside this
-  // disposable invocation, without copying credentials or editing user config.
-  const args = [...liveArgs, '-c', 'sqlite_home=' + JSON.stringify(home), '-c', 'log_dir=' + JSON.stringify(home)]
-  if (role === 'worker') {
-    const schema = join(home, 'response.json')
-    save(schema, { type: 'object', required: files, additionalProperties: false,
-      properties: Object.fromEntries(files.map(file => [file, { type: 'string' }])) })
-    args.push('--output-schema', schema)
-  }
   if (binaryDigest(live.path) !== live.binary) throw Error('provider-changed')
-  const result = spawnSync(live.path, [...args, '-'], {
-    cwd: home, env: providerEnv(home, live), input, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024,
-  })
-  const events = (result.stdout ?? '').split('\n').filter(Boolean).map(line => {
-    try { return JSON.parse(line) } catch { return { type: 'malformed' } }
-  })
-  observeProvider(join(root, String(slot)), result, events)
-  const ended = events.filter(e => e?.type === 'turn.completed')
-  const messages = events.filter(e => e.type === 'item.completed' && e.item?.type === 'agent_message' &&
+  const prefix = join(root, String(slot))
+  const claude = live.provider === 'claude'
+  const events = claude ? inferClaude(live, role, input, home, prefix) : inferCodex(live, role, input, files, home, prefix)
+  const message = events.findLast(e => e.type === 'item.completed' && e.item?.type === 'agent_message' &&
     e.item.phase !== 'commentary')
-  if (events.some(e => ['malformed', 'turn.failed'].includes(e.type) || (e.model && e.model !== model) ||
-      ['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(e.item?.type)) ||
-      events.filter(e => e.type === 'turn.started').length > 1 || ended.length !== 1 || !messages.length) throw Error('unconfirmed')
+  if (!message) throw Error('unconfirmed')
   if (role === 'worker') {
-    const edits = JSON.parse(messages.at(-1).item.text)
+    let edits
+    try { edits = JSON.parse(message.item.text) } catch { throw Error(claude ? 'invalid-edits' : 'unconfirmed') }
     if (!edits || Object.keys(edits).length !== files.length ||
-        !files.every(file => typeof edits[file] === 'string' && Buffer.byteLength(edits[file]) <= 65536)) throw Error('invalid-edits')
+        !files.every(file => Object.hasOwn(edits, file) && typeof edits[file] === 'string' &&
+          Buffer.byteLength(edits[file]) <= 65536)) throw Error('invalid-edits')
     for (const file of files) writeFileSync(file, edits[file])
+    if (claude) message.item.text = 'Edits applied'
   }
   return events
 }
@@ -203,7 +326,7 @@ export async function dispatch(path) {
     for (const event of events) console.log(JSON.stringify(event))
   } catch (error) {
     const safe = ['model-unavailable', 'authentication', 'quota', 'transport', 'provider-exit',
-      'unsupported-cli', 'provider-filesystem', 'provider-changed', 'invalid-edits', 'unconfirmed', ...errors]
+      'unsupported-cli', 'provider-filesystem', 'provider-changed', 'provider-configuration', 'invalid-edits', 'unconfirmed', ...errors]
     save(prefix + '.error', { reason: safe.includes(error.message) ? error.message : 'unconfirmed' })
     process.exitCode = 97
   }

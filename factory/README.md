@@ -583,10 +583,20 @@ Desde el checkout de Factory, corré `npm run lab -- --baseline "$BASE" --candid
 Usá dos SHA completos de Crew Framework y un directorio privado nuevo. El
 [laboratorio](evals/lab/README.md) compara los dos motores de Factory sobre el mismo
 servicio de reservas. Por defecto simula al proveedor y ejecuta los checks y la
-aceptación externa. `--live` consume inferencia en Codex, hasta seis llamadas
-por par con el presupuesto predeterminado. Usá `npm run lab -- --report "$DESTINO"`
-para consultar los recibos sin relanzar el trabajo. Agregá `--export "$INFORME"`
-para generar un informe HTML autónomo, un resumen Markdown y JSON saneados.
+aceptación externa. `--live` usa Codex con hasta seis llamadas por par y el
+presupuesto predeterminado. Para Claude, elegí `--live --provider claude` con
+una sesión local de Claude.ai; no hace falta una clave de API. Sumá `--ui` para
+abrir Crew en vivo: cada ejecución tiene su propio ticket, cronología y
+conversaciones de etapa. La interfaz no muestra el texto de las respuestas
+privadas. Crew usa Sonnet con esfuerzo medio para plan e implementación y Opus
+con esfuerzo alto para revisión. Sin `--live`, `--ui` muestra la simulación.
+La interfaz escucha solo en `127.0.0.1`, es de lectura y permanece disponible
+30 minutos después de terminar. `progress.jsonl` queda en el directorio privado
+del experimento y el informe persiste en `informe/report.html`. Usá
+`npm run lab -- --report "$DESTINO"` para consultar los recibos sin relanzar
+el trabajo. Agregá `--export "$INFORME"` para generar un informe HTML
+autónomo, un resumen Markdown y JSON saneados. Consultá el
+[detalle de Claude y la vista en vivo](evals/lab/README.md#pareja-local-con-claude-code-y-vista-de-crew).
 En PRs relevantes, Actions ofrece el HTML como descarga directa y la evidencia en
 un ZIP, identificados por ejecución, intento y SHA del head. El laboratorio
 solo está disponible en el código fuente.

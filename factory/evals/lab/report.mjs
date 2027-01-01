@@ -43,7 +43,7 @@ export function createPair(dir, config, revisions, repeats = 1) {
   return plan
 }
 
-export async function executePair(dir, measure) {
+export async function executePair(dir, measure, received) {
   const plan = read(join(dir, 'manifest.json'))
   if (plan.config.exercise === 'learning') verifyStudy(plan.config, plan.slots)
   const manifest = fingerprint(plan)
@@ -52,7 +52,8 @@ export async function executePair(dir, measure) {
     seal(prefix + '.claim.json', { runId: slot.runId, manifest })
     const result = await measure(slot, plan.config)
     seal(prefix + '.json', { ...result, manifest, ...slot })
-    compare(dir) // Detect reused sessions or worktrees before authorizing another slot.
+    const checked = compare(dir) // Detect reused sessions or worktrees before authorizing another slot.
+    received?.(checked.runs.find(run => run.runId === slot.runId))
     if (result.accepted === null || result.duplicates !== 0) break
   }
   const report = compare(dir)
@@ -282,7 +283,9 @@ export function compare(dir, observations = []) {
 
 export function summary(report) {
   const { config, comparison } = report
-  const lines = [config.case + ' · ' + config.provider + '/' + (config.scenario ?? config.model) +
+  const selection = config.models ? 'plan ' + config.models.plan + ', implementación ' + config.models.worker +
+    ', revisión ' + config.models.review : config.scenario ?? config.model
+  const lines = [config.case + ' · ' + config.provider + '/' + selection +
     ' · memoria ' + config.memory.mode + ' · semilla ' + config.seed]
   const field = value => value ?? 'sin dato'
   if (report.api) {
@@ -304,7 +307,8 @@ export function summary(report) {
       ...(config.provider === 'groq' ? ['espera por cuota (ms) ' + field(run.quotaWaitMs),
         'tiempo sin pausa por cuota (ms) ' + field(run.withoutQuotaWaitMs)] : []),
       'reintentos ' + field(run.retries), 'intervenciones ' + field(run.interventions),
-      'tokens ' + field(run.input) + '/' + field(run.output), 'USD ' + field(run.usd), run.runId].join(' · '))
+      'tokens ' + field(run.input) + '/' + field(run.output),
+      (config.provider === 'claude' ? 'USD estimados por la CLI ' : 'USD ') + field(run.usd), run.runId].join(' · '))
   }
   if (report.learning) {
     lines.push('Mismo motor · par ' + config.memory.pair + ' · orden ' + config.memory.order +

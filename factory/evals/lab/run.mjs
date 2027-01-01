@@ -71,7 +71,7 @@ function observe(box, task, result, trial, recovery, learning) {
       startedAt: start?.startedAt ?? null, finishedAt: done?.finishedAt ?? null,
       session: done?.session ?? provider?.session ?? null, error: readJson(prefix + '.error')?.reason ?? null,
       provider: provider ? { turn: provider.turn, returnedAt: provider.returnedAt, exitCode: provider.exitCode,
-        aliasWarning: provider.aliasWarning } : null,
+        aliasWarning: provider.aliasWarning, ...(provider.model && { model: provider.model }) } : null,
       input: usage?.input ?? null, cached: usage?.cached ?? null, output: usage?.output ?? null, usd: usage?.usd ?? null,
     }
   })
@@ -116,18 +116,20 @@ function observe(box, task, result, trial, recovery, learning) {
   return { captured, workspace }
 }
 
-async function run(box, item, task, config, live, trial) {
+async function run(box, item, task, config, live, trial, monitor) {
   const path = join(box.root, 'task.json')
   save(path, task)
   install(box, item, config, live)
+  const stop = monitor?.watch(box)
   const started = performance.now()
   const result = await execute(process.execPath, [box.cli, 'run', path], {
     cwd: box.repo, env: box.env, timeout: config.timeoutSeconds * 1000,
-  })
+  }).finally(() => stop?.())
   trial.factoryMs = Math.round(performance.now() - started)
   const learning = config.exercise === 'learning'
   const evidence = observe(box, task, result, trial, live?.recovery, learning)
   if (typeof evidence === 'string') return evidence
+  monitor?.grading()
   const { captured, workspace } = evidence
   const { grade } = await import(pathToFileURL(join(item.path, 'check.mjs')))
   let inputFailure
@@ -154,14 +156,14 @@ export function interrupt() {
 }
 
 // Recreate every trial. There is no resume path through this function.
-export async function measure(item, revision, task, config, live) {
+export async function measure(item, revision, task, config, live, monitor) {
   const start = performance.now()
   const trial = { seed: item.base, startedAt: new Date().toISOString(), phase: null, accepted: null,
     attempts: [], retries: null, duplicates: null, visible: null, checks: null }
   try {
     if (harness(item) !== config.harness) throw Error()
     current = prepare(item, revision)
-    trial.reason = await run(current, item, task, config, live, trial)
+    trial.reason = await run(current, item, task, config, live, trial, monitor)
     if (harness(item) !== config.harness) throw Error()
   } catch {
     trial.accepted = null

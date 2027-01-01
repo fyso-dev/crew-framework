@@ -373,6 +373,8 @@ humanActionNode('autopilot-switch').onchange = event => {
   event.target.checked = autopilotState?.enabled === true;
   if (event.isTrusted) void switchAutopilot(enabled);
 };
-setInterval(() => { if (!document.hidden) void loadAutopilot(); },15000);
-setTimeout(() => void loadAutopilot(),0);
+if (document.documentElement?.dataset?.observer === undefined) {
+  setInterval(() => { if (!document.hidden) void loadAutopilot(); },15000);
+  setTimeout(() => void loadAutopilot(),0);
+}
 // autopilot:end

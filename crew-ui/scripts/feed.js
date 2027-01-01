@@ -77,6 +77,21 @@ function renderRunnerVersion(info) {
   ].filter(Boolean).join(' ');
 }
 let etag = '';
+let observationFinished = false;
+let observedTask = '';
+function followObservation(payload) {
+  document.querySelector('#run-report').hidden = !payload.reportReady;
+  observationFinished = payload.finished === true;
+  if (!payload.currentTask || observedTask === payload.currentTask) return;
+  // Follow a transition only from the previous live list. Leave a conversation or another view open.
+  if (observedTask && selected === observedTask && !chosenSession && live.checked &&
+      !new URLSearchParams(location.hash.slice(1)).has('view')) {
+    selectTicket(payload.currentTask);
+    saveSelection();
+  }
+  observedTask = payload.currentTask;
+  for (const flow of payload.flows) if (!flows?.some(old => old.task === flow.task)) stageOpen.add(flow.task);
+}
 // Data closed tickets. The one on screen is left when that is news (or a regroup put it into a closed one). It is
 // no news in the first read, after a link or a reload, or once the person opened it: the server still takes messages.
 function closeTickets(closed) {
@@ -106,6 +121,7 @@ async function load() {
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
       const payload = await res.json();
+      if (document.documentElement?.dataset?.observer !== undefined) followObservation(payload);
       renderCrewBuild(payload.crewBuild);
       renderRunnerVersion(payload.runnerVersion);
       taskInspection = payload.taskInspection ?? null;
@@ -141,7 +157,7 @@ async function load() {
 async function refresh() {
   try {
     await load();
-    connection.textContent = 'Conectado';
+    connection.textContent = observationFinished ? 'Finalizado' : 'Conectado';
     connection.dataset.state = 'ok';
     connection.setAttribute('role','status');
     void refreshQuestions();
@@ -149,5 +165,5 @@ async function refresh() {
     connection.textContent = 'Sin conexión · reintentando';
     connection.dataset.state = 'error';
     connection.setAttribute('role','alert');
-  } finally { setTimeout(refresh, 1000); }
+  } finally { if (!observationFinished) setTimeout(refresh, 1000); }
 }

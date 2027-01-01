@@ -82,6 +82,71 @@ function setup(t) {
   return { root, repo, temp, marker, out, git, baseline, candidate, engine, commit, args, options, invoke }
 }
 
+test('--ui follows each isolated run in its own Crew session and preserves the JSON result', async t => {
+  const fx = setup(t)
+  const marker = join(fx.root, 'browser-url')
+  const launcher = join(fx.root, 'bin', process.platform === 'darwin' ? 'open' : 'xdg-open')
+  writeFileSync(launcher, '#!' + process.execPath + '\nrequire("node:fs").writeFileSync(' +
+    JSON.stringify(marker) + ',process.argv[2])\n', { mode: 0o700 })
+  const done = new Promise(resolve => {
+    execFile(process.execPath, [...fx.args, '--ui', '--fixture', 'repair'], fx.options,
+      (error, stdout, stderr) => resolve({ error, stdout, stderr }))
+  })
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50))
+  const until = Date.now() + 20_000
+  while (!existsSync(marker) && Date.now() < until) await wait()
+  assert.ok(existsSync(marker), 'the browser must open before the experiment finishes')
+  const url = new URL(readFileSync(marker, 'utf8'))
+  assert.equal(url.hostname, '127.0.0.1')
+  const get = (path, init) => fetch(new URL(path, url), init)
+  const page = await (await get('/')).text()
+  assert.match(page, /data-ui="project"/)
+  assert.match(page, /data-observer/)
+  assert.match(page, /id="task-gantt"/)
+  assert.match(page, /id="thread-list"/)
+  assert.equal((await get('/events', { method: 'POST' })).status, 403)
+  assert.equal((await get('/events', { headers: { origin: 'https://example.com' } })).status, 403)
+  assert.equal((await get('/manifest.json')).status, 404)
+  assert.equal((await get('/report.html')).status, 404)
+  const read = async () => (await get('/events')).json()
+  let live = await read()
+  while (!live.flows.some(flow => flow.status === 'running') && !live.finished && Date.now() < until) {
+    await wait()
+    live = await read()
+  }
+  const { error, stdout, stderr } = await done
+  assert.ifError(error)
+  assert.ok(stderr.includes(url.href))
+  const report = JSON.parse(stdout)
+  const ids = report.runs.map(run => run.runId)
+  assert.equal(url.hash, '#ticket=' + ids[0])
+  assert.equal(live.currentTask, ids[0])
+  assert.equal(live.flows[0].status, 'running')
+  const feed = await read()
+  assert.equal(feed.finished, true)
+  assert.equal(feed.reportReady, true)
+  assert.equal(feed.currentTask, ids[1])
+  assert.deepEqual(feed.progress.map(ticket => ticket.session), ids)
+  assert.deepEqual(feed.flows.map(flow => flow.task), ids)
+  const log = readFileSync(join(fx.out, 'progress.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  const seen = new Set()
+  for (const flow of feed.flows) {
+    assert.equal(flow.status, 'completed')
+    assert.equal(flow.steps.length, 5)
+    assert.deepEqual(flow.timeline, log.filter(row => row.session === flow.task))
+    const starts = flow.timeline.filter(row => row.event === 'running')
+    assert.deepEqual(starts.map(row => row.step), [1, 2, 3, 4, 2, 3, 4, 5])
+    for (const row of starts) {
+      assert.equal(seen.has(row.sessionId), false)
+      seen.add(row.sessionId)
+      assert.ok(feed.events.some(e => e.session === flow.task && e.sessionId === row.sessionId))
+    }
+    assert.ok(feed.events.some(e => e.session === flow.task && e.text.includes('7/7')))
+  }
+  assert.doesNotMatch(JSON.stringify(feed), /secret-marker|prior-session|\.dispatch|\.git\//)
+  assert.equal((await get('/report.html')).status, 200)
+})
+
 test('runs exact revisions once, preserves evidence and joins only complete observations through each receipt', async t => {
   const fx = setup(t)
   const start = () => new Promise(resolve => {

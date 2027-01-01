@@ -8,6 +8,7 @@ const questionsByTicket = new Map();
 let questionTicket = '', questionSignature = '';
 
 function renderQuestions(ticket) {
+  if (document.documentElement?.dataset?.observer !== undefined) return;
   supervisorForm.hidden = !ticket;
   if (ticket !== questionTicket) {
     questionTicket = ticket;

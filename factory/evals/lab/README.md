@@ -463,6 +463,43 @@ invocación usa un directorio privado nuevo para `HOME`, temporales,
 `sqlite_home` y `log_dir`. Los dos últimos se pasan por `-c` solo para ese
 proceso. No modifica la configuración del usuario ni copia credenciales.
 
+## Pareja local con Claude Code y vista de Crew
+
+La ejecución real usa la suscripción local de Claude.ai detectada por
+`claude auth status --json`. Iniciá sesión antes de lanzar el laboratorio. No
+usa una clave de API. Cada lado admite un intento por defecto. El plan y la
+implementación usan Sonnet con esfuerzo medio y la revisión usa Opus con
+esfuerzo alto. Son hasta seis llamadas para el par. El costo de Claude CLI se
+registra como estimación del uso de la suscripción y no acredita un importe de
+facturación.
+
+```sh
+claude auth status
+real="$lab/claude-$base-$candidato"
+node factory/evals/lab.mjs --live --provider claude --ui --case reservas \
+  --attempts 1 --timeout 180 --baseline "$base" --candidate "$candidato" --out "$real"
+```
+
+`--ui` abre la vista habitual de Crew. Cada lado del par recibe un ticket
+distinto, con la cronología de Factory y conversaciones separadas por etapa.
+La vista informa proveedor, modelo, progreso y aceptación, pero no incluye el
+texto de las respuestas privadas del modelo. Se puede usar `--ui` sin `--live`,
+en ese caso se observan respuestas simuladas sin inferencia.
+
+La vista escucha únicamente en `127.0.0.1` y es de solo lectura. El feed
+`progress.jsonl` queda en el directorio privado del experimento. Al finalizar
+se escribe el informe persistente en `$real/informe/report.html`; Crew sigue
+sirviéndolo durante 30 minutos después de terminar la ejecución. Conservá el
+directorio para consultar el informe más tarde o exportarlo:
+
+```sh
+node factory/evals/lab.mjs --report "$real" --export "$lab/informe-claude"
+```
+
+El informe saneado muestra los modelos configurados por etapa y el modelo
+informado en cada recibo. La revisión independiente y los controles externos
+siguen determinando la aceptación.
+
 ### Si el CLI termina sin entregar una respuesta
 
 1. Conservá la reserva y consultá `--report "$real" --json`. En cada intento,
