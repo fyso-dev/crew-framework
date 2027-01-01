@@ -271,6 +271,110 @@ test('malicious profiles, version mismatch, bad bindings, symlinks, credentials 
   assert.throws(()=>exportProfile(source,framework),/Recognizable secret/)
 })
 
+test('portable scanner rejects visible and encoded local path references at prose delimiters but keeps relative paths', t => {
+  const {root,source,dest,state} = fixture(t)
+  const profile = exportProfile(source,framework)
+  const escaped = [
+    'Run `/home/alice/private/tool`.',
+    'Run ``/home/alice/private/tool``.',
+    '```sh\n/home/alice/private/tool\n```',
+    '- [/home/alice/private/tool](docs/help.md)',
+    '[tool](/home/alice/private/tool)',
+    '[tool]: </home/alice/private/tool>',
+    'Use (/var/private/file), [/etc/passwd], {/opt/tool}.',
+    'Use “/Users/alice/tool”, ‘/Users/alice/tool’, «/Users/alice/tool».',
+    '<code>/home/alice/private/tool</code>',
+    '<a href="/mnt/private/tool">tool</a>',
+    'table|/home/alice/private/tool|next',
+    'Use **/home/alice/private/tool**.',
+    'Use _/home/alice/private/tool_.',
+    'Run;~/private/tool',
+    'Read `~alice/private/tool`',
+    'Read `$HOME/private/tool`',
+    'Read `${HOME}/private/tool`',
+    'Read $env:USERPROFILE\\private\\tool',
+    'Read %USERPROFILE%\\private\\tool',
+    'Read `C:\\Users\\alice\\tool.ps1`',
+    'Read [C:/Users/alice/tool.ps1]',
+    'Read `\\\\server\\share\\tool`',
+    'Read `\\Users\\alice\\tool`',
+    'Read [share](//server/share/tool)',
+    '[tool](file:///home/alice/tool)',
+    '[tool](FILE:/home/alice/tool)',
+    'Read &#47;home/alice/private/tool',
+    'Read &grave;&sol;home/alice/private/tool&grave;',
+    'Read `%2fhome%2falice%2fprivate%2ftool`',
+    'Read &#x60;&#x2f;home/alice/private/tool&#x60;',
+    'Read ／home/alice/private/tool',
+    '[link](https://example.test/page?file=/home/alice/private/tool)',
+    'Run gcc -I/home/alice/private',
+    'Path `../outside`',
+    'Path `src/../outside`',
+    'Path `src\\..\\outside`',
+    'Read `.env`',
+    'Read [secrets](config/credentials.json)',
+    'Read `src\\.env`',
+    'Run `--token`',
+    'Use `/` as cwd',
+    'Use `~` as cwd',
+    'Read `${env:USERPROFILE}\\private\\tool`',
+    'Read &frasl;home/alice/private/tool',
+    'Read %20%2fhome/alice/tool',
+    'Read &amp;sol;home/alice/tool',
+  ]
+  const out = join(root,'invalid-path-profile.json')
+  const resource = join(state,'skills','verify.md')
+  for (const [index,text] of escaped.entries()) {
+    const candidate = join(root,'path-candidate-'+index)
+    const input = structuredClone(profile)
+    input.resources['skills/verify.md'] = text
+    assert.throws(()=>validateProfile(input,framework),/Recognizable secret or machine-specific path/,text)
+    assert.throws(()=>stageProfile(dest,framework,input,candidate),/Recognizable secret or machine-specific path/,text)
+    assert.equal(existsSync(candidate),false)
+    // The export and CLI stage paths both use the same scanner; exercise
+    // representative Markdown, Unicode/encoded, Windows and secret variants.
+    if ([0,2,8,19,27,36].includes(index)) {
+      writeFileSync(resource,text)
+      const exported = spawnSync(process.execPath,[cli,'profile','export'],{cwd:source,encoding:'utf8'})
+      assert.equal(exported.status,1,text)
+      assert.equal(exported.stdout,'')
+      write(out,input)
+      const staged = spawnSync(process.execPath,[cli,'profile','stage',out,'--out',candidate],{cwd:dest,encoding:'utf8'})
+      assert.equal(staged.status,1,text)
+      assert.equal(staged.stdout,'')
+      assert.equal(existsSync(candidate),false)
+    }
+  }
+  const legitimate = [
+    'Read `src/app.ts`, `./scripts/test.sh`, `.crew/agents/developer.md`.',
+    '[See docs](docs/help.md), [website](https://example.test/docs/page).',
+    '<code>src/app.ts</code> and <a href="docs/help.md">docs</a>',
+    'Scope: **/*.js, src/**, **/src/**.',
+    'Windows relative path: src\\app.ts',
+    'Repository owner/repo and refs/heads/main.',
+    'The operator chooses $PWD and relative directory ./src.',
+  ]
+  for (const text of legitimate) {
+    const input = structuredClone(profile)
+    input.resources['skills/verify.md'] = text
+    assert.doesNotThrow(()=>validateProfile(input,framework),text)
+  }
+  writeFileSync(resource,legitimate.join('\n'))
+  const exported = JSON.parse(command(source,['export']))
+  assert.equal(exported.resources['skills/verify.md'],legitimate.join('\n'))
+  for (const path of ['/home/alice/tool','../outside','C:/Users/alice','\\\\server\\share','~/private','%2fhome/alice','src/../outside']) {
+    const candidate = join(root,'bad-binding')
+    assert.throws(()=>stageProfile(dest,framework,profile,candidate,{'example/app':path}),path)
+    assert.equal(existsSync(candidate),false)
+  }
+  write(out,exported)
+  const binding = join(root,'bad-binding.json')
+  write(binding,{'example/app':'/home/alice/tool'})
+  const result = spawnSync(process.execPath,[cli,'profile','stage',out,'--out',join(root,'bad-binding'),'--bindings',binding],{cwd:dest,encoding:'utf8'})
+  assert.equal(result.status,1)
+  assert.equal(existsSync(join(root,'bad-binding')),false)
+})
+
 test('CLI refuses malformed profiles without creating output or emitting telemetry', t => {
   const {root,dest} = fixture(t)
   const input=join(root,'broken.json'), out=join(root,'candidate')

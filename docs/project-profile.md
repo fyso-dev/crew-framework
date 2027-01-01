@@ -52,8 +52,12 @@ the profile for sensitive project information before moving or sharing it.
   a label. Nested role/skill bundles and arbitrary attachments are not supported.
   Local workflow authority and credential fields are excluded or rejected.
 - Security: recognizable credentials, secret-file references and machine-specific
-  paths fail closed. This is a conservative filter, not proof that free-form prose
-  is secret-free. Review even apparently safe prompts, role directives and check
+  paths fail closed, including common Markdown/HTML path delimiters, Unix and
+  Windows roots, home-directory references, traversal and common encoded forms.
+  Relative paths and ordinary network links remain supported. The scanner checks
+  a normalized copy and does not rewrite declarations. This is a conservative
+  filter, not proof that free-form prose is secret-free or that arbitrary encoded
+  data is safe. Review even apparently safe prompts, role directives and check
   commands as untrusted data. No commands from imported configuration are executed,
   no network is contacted, no access is granted, and there is no `apply` operation.
 - Preview: reports proposed files as `new`, `same` or `conflict`, missing role

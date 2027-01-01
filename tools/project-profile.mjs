@@ -73,16 +73,65 @@ function json(raw, label) {
   try { return JSON.parse(raw) } catch { refuse('Invalid JSON in ' + label) }
 }
 
+// Scan a display-equivalent copy only. Markdown/HTML quoting, URI escapes
+// and full-width punctuation must not hide an ordinary filesystem reference.
+function scanText(value) {
+  let text = value.normalize('NFKC')
+  const entities = {amp:'&',sol:'/',frasl:'/',bsol:'\\',colon:':',period:'.',quot:'"',apos:"'",lt:'<',gt:'>',grave:'`',tilde:'~',nbsp:' ',tab:'\t',newline:'\n'}
+  for (let i=0; i<2; i++) text = text
+    .replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi, (match,key) => {
+      if (key[0] !== '#') return Object.hasOwn(entities,key.toLowerCase()) ? entities[key.toLowerCase()] : match
+      const point = /^#x/i.test(key) ? parseInt(key.slice(2),16) : Number(key.slice(1))
+      return point <= 0x10ffff ? String.fromCodePoint(point) : match
+    })
+    .replace(/%([0-9a-f]{2})/gi,(match,hex) => {
+      const code = parseInt(hex,16)
+      return (code >= 0x20 && code <= 0x7e) || (code >= 9 && code <= 13) ? String.fromCharCode(code) : match
+    })
+  return text
+}
+
+// Token boundaries deliberately are not limited to shell quotes: Markdown
+// backticks, brackets, pipes, XML attributes, typographic quotes and newlines
+// all delimit path references. Relative path segments and globs remain valid.
+function localPath(text) {
+  if (/(?:^|[\s"'\x60(])(?:~|[/\\])(?=$|[\s"'\x60)])/u.test(text) || /\bfile:\s*(?:[\\/]|%)/i.test(text) ||
+      /(?:^|[^\p{L}\p{N}_.@/\\*+-])(?:~[\w.-]*[\\/]|[a-z]:[\\/]|(?:\$\{?(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA)\}?|%\b(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA)\b%|\$\{?env:(?:USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA)\}?)(?=$|[^\p{L}\p{N}_]))/iu.test(text) ||
+      /(?:^|[^\p{L}\p{N}_.@*+-])\.\.(?:[/\\]|$)/u.test(text) ||
+      /(?:^|\s)-(?:I|L|F)[/\\]/.test(text)) return true
+  // A Markdown emphasis pair can also delimit an absolute path. Do not
+  // mistake a glob such as **/src/** for an emphasized absolute path.
+  if (/(?:^|[^\p{L}\p{N}_.@/\\*+-])(\*{1,3}|_{1,3})(?:[/\\]|~[\w.-]*[/\\]|[a-z]:[/\\])[^\s*]*[^\s*/\\]\1(?=$|[^\p{L}\p{N}_])/iu.test(text)) return true
+  const roots = /(^|[^\p{L}\p{N}_.@/\\*+-])([/\\]{1,2})(?=\S|$)/gu
+  for (const match of text.matchAll(roots)) {
+    const index = match.index + match[1].length
+    const prefix = text.slice(Math.max(0,index-16),index)
+    const suffix = text.slice(index,index+32)
+    // Ordinary network URL links are not local paths. Do not exempt file:
+    // or a URL query parameter containing a separate absolute path token.
+    if (match[2] === '//' && /\b(?:https?|ssh|git|ftp):$/i.test(prefix)) continue
+    // HTML closing tags and Markdown punctuation escapes are not paths.
+    if (match[1] === '<' && /^\/(?:a|b|blockquote|code|div|em|h[1-6]|i|li|ol|p|pre|span|strong|table|tbody|td|th|thead|tr|ul)>/i.test(suffix)) continue
+    if (match[2] === '\\' && /^[\\][!"#$&'()*+,\-.:;<=>?@[\]^_`{|}~]/.test(suffix)) continue
+    return true
+  }
+  return false
+}
+
 // Fail closed for recognizable credentials, absolute filesystem references and
 // secret files. No heuristic proves arbitrary prose contains no secret: the
 // artifact remains private and requires review before sharing or activation.
 function scan(value, depth = 0) {
   if (depth > 24) refuse('Configuration nesting too deep')
   if (typeof value === 'string') {
-    if (redact(value) !== value || readsSecrets(value) ||
-      /^--(?:password|passwd|token|secret|api[-_]?key|access[-_]?key|client[-_]?secret|credential)(?:$|=)/i.test(value) ||
-      /(?:^|[\s"'=:(])(?:~\/|\/[^/\s]|[a-zA-Z]:[\\/]|file:\/\/|\\\\)|(?:^|[\s"'=:])\.\.\//u.test(value) ||
-      /[\u0000-\u0008\u000b-\u001f\u007f]/.test(value))
+    const text = scanText(value)
+    // Expand the shared secret-source scanner's token delimiters to Markdown,
+    // typographic quoting and Windows separators, without rewriting output.
+    const delimited = text.replace(/[`“”‘’«»()[\]{}<>|;,*]/gu,' ').replace(/\\/g,'/')
+    if (redact(value) !== value || redact(text) !== text || readsSecrets(delimited) ||
+      /(?:^|[^\p{L}\p{N}_.@-])--(?:password|passwd|token|secret|api[-_]?key|access[-_]?key|client[-_]?secret|credential(?:s)?|user)(?=$|[=\s"'\x60)>\]};,])/iu.test(text) ||
+      localPath(text) ||
+      /[\u0000-\u0008\u000b-\u001f\u007f]/.test(text))
       refuse('Recognizable secret or machine-specific path; remove it before exporting')
   } else if (Array.isArray(value)) {
     if (value.length > 2048) refuse('Configuration list too large')
