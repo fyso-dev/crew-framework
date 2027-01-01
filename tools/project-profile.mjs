@@ -329,7 +329,9 @@ export function previewProfile(root, framework, profile, bindings = {}) {
 
 /** Materialize only inert candidate files into an entirely new directory,
  * never a .crew directory or a working checkout. No existing file is changed. */
-const proposalName = file => file.replace(/\.(json|md)$/, '.proposed.$1')
+// No native resource directory or final .md/.json extension may survive a
+// move of the entire staging tree into .crew. Suffix each component.
+const proposalName = file => file.split('/').map(part => part + '.proposed').join('/')
 export function stageProfile(root, framework, profile, out, bindings = {}) {
   const preview = previewProfile(root,framework,profile,bindings)
   const target = resolve(out)
@@ -342,11 +344,11 @@ export function stageProfile(root, framework, profile, out, bindings = {}) {
   // activate these files: their names differ from the live native contracts.
   for (const [file,value] of Object.entries(configuration)) writeFileSync(join(target,proposalName(file)),JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600})
   for (const [file,value] of Object.entries(profile.resources)) {
-    const dir = join(target,dirname(file))
+    const dir = join(target,dirname(proposalName(file)))
     if (!optionalStat(dir)) mkdirSync(dir,{mode:0o700})
     writeFileSync(join(target,proposalName(file)),value,{flag:'wx',mode:0o600})
   }
-  writeFileSync(join(target,'REVIEW.json'),JSON.stringify(preview,null,2)+'\n',{flag:'wx',mode:0o600})
+  writeFileSync(join(target,proposalName('REVIEW.json')),JSON.stringify(preview,null,2)+'\n',{flag:'wx',mode:0o600})
   return preview
 }
 

@@ -1,11 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, symlinkSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { exportProfile, previewProfile, stageProfile, validateProfile } from '../tools/project-profile.mjs'
+import { developmentRoles, agentRoles, rolePath } from '../crew-ui/operator.mjs'
+import { crewCatalog } from '../crew-ui/crew.mjs'
+import { factoryRolePrompts } from '../crew-ui/factory-state.mjs'
+import { factoryPolicy } from '../crew-ui/factory-target.mjs'
+import { repositoryDefinitions } from '../crew-ui/repository-plan.mjs'
 import { pullRequestPolicy, validation } from '../factory/test-support/flow.js'
 
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -74,20 +79,20 @@ test('real CLI exports a deterministic portable proposal, preview maps the desti
   const staged = JSON.parse(command(dest,['stage',out,'--out',candidate,'--bindings',bindings]))
   assert.equal(staged.activated,false)
   assert.equal(existsSync(join(candidate,'repositories.json')),false)
-  assert.equal(parse(join(candidate,'repositories.proposed.json')).repositories[0].path,'other-checkout')
-  assert.equal(Object.hasOwn(parse(join(candidate,'repositories.proposed.json')).repositories[0],'requireCurrentBase'),false)
+  assert.equal(parse(join(candidate,'repositories.json.proposed')).repositories[0].path,'other-checkout')
+  assert.equal(Object.hasOwn(parse(join(candidate,'repositories.json.proposed')).repositories[0],'requireCurrentBase'),false)
   assert.equal(preview.repositories[0].requireCurrentBase,true)
-  assert.deepEqual(parse(join(candidate,'REVIEW.json')),preview)
+  assert.deepEqual(parse(join(candidate,'REVIEW.json.proposed')),preview)
   // Synthetic operator-reviewed native project, in a different directory.
   mkdirSync(join(dest,'.crew','agents'),{recursive:true})
   mkdirSync(join(dest,'.crew','skills'))
   mkdirSync(join(dest,'.crew','factory-prompts'))
   for (const [name] of Object.entries(profile.configuration)) {
-    const data = readFileSync(join(candidate,name.replace('.json','.proposed.json')))
+    const data = readFileSync(join(candidate,name + '.proposed'))
     writeFileSync(join(dest,'.crew',name),data)
   }
   for (const name of Object.keys(profile.resources)) {
-    writeFileSync(join(dest,'.crew',name),readFileSync(join(candidate,name.replace('.md','.proposed.md'))))
+    writeFileSync(join(dest,'.crew',name),readFileSync(join(candidate,name.split('/').map(part=>part+'.proposed').join('/'))))
   }
   const second = exportProfile(dest,framework)
   assert.deepEqual(second.configuration['flows.json'], profile.configuration['flows.json'])
@@ -95,6 +100,39 @@ test('real CLI exports a deterministic portable proposal, preview maps the desti
   assert.equal(second.configuration['repositories.json'].repositories[0].path,'other-checkout')
   assert.equal(existsSync(join(dest,'.crew','flows')),false)
   assert.deepEqual(parse(join(state,'workflow.json')).flowPolicy.agentCommands,['npm test'])
+})
+
+test('accidentally moving staged files into live state does not discover or configure roles or Factory resources', async t => {
+  const {root,source,dest} = fixture(t)
+  const profile = exportProfile(source,framework)
+  const candidate = join(root,'review')
+  stageProfile(dest,framework,profile,candidate)
+  const state = join(dest,'.crew')
+  assert.ok(existsSync(join(candidate,'agents.proposed','developer.md.proposed')))
+  assert.ok(existsSync(join(candidate,'skills.proposed','verify.md.proposed')))
+  assert.ok(existsSync(join(candidate,'factory-prompts.proposed','review.md.proposed')))
+  renameSync(candidate,state)
+  assert.deepEqual(await agentRoles(dest),[])
+  assert.deepEqual(await developmentRoles(dest),[])
+  assert.deepEqual(await crewCatalog(dest),[])
+  assert.deepEqual(await repositoryDefinitions({workspace:dest,state}),[])
+  assert.deepEqual(await factoryRolePrompts(state,{}),{})
+  await assert.rejects(factoryPolicy(state),/factory.json/)
+  for (const name of ['config.json','repositories.json','workflow.json','flows.json','factory.json','purpose.md','REVIEW.json'])
+    assert.equal(existsSync(join(state,name)),false)
+  // Even if an individual resource folder is renamed to its native name,
+  // a proposal file itself must not become launchable or appear in the catalog.
+  for (const name of ['agents','skills','factory-prompts']) renameSync(join(state,name+'.proposed'),join(state,name))
+  writeFileSync(join(state,'agents','existing.md'),'An existing native role.\n')
+  assert.deepEqual(await agentRoles(dest),['existing'])
+  assert.deepEqual(await developmentRoles(dest),['existing'])
+  assert.equal(existsSync(rolePath(dest,'developer')),false)
+  assert.equal(existsSync(rolePath(dest,'developer.proposed')),false)
+  const catalog = await crewCatalog(dest)
+  assert.deepEqual(catalog.map(({group,name})=>({group,name})),[{group:'agents',name:'existing'}])
+  assert.deepEqual(await factoryRolePrompts(state,{}),{})
+  assert.equal(existsSync(join(state,'tools')),false)
+  assert.equal(existsSync(join(state,'knowledge')),false)
 })
 
 test('repository defaults remain implicit in proposals and equivalent native policies are not conflicts', t => {
@@ -145,7 +183,7 @@ test('native Factory development and pull request policies transfer independentl
     write(out,profile)
     assert.equal(JSON.parse(command(dest,['preview',out])).activated,false)
     assert.equal(JSON.parse(command(dest,['stage',out,'--out',candidate])).activated,false)
-    assert.deepEqual(parse(join(candidate,'factory.proposed.json')),policy)
+    assert.deepEqual(parse(join(candidate,'factory.json.proposed')),policy)
     assert.equal(existsSync(join(dest,'.crew')),false)
   }
   const profile = exportProfile(source,framework)

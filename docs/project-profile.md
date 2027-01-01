@@ -60,7 +60,12 @@ the profile for sensitive project information before moving or sharing it.
   resources, local repository directory status and omissions. It does not expose
   existing local configuration contents.
 - Stage: requires a new directory outside `.crew` and creates only
-  `*.proposed.json`, `*.proposed.md` and `REVIEW.json` with restrictive modes.
+  `*.json.proposed`, `*.md.proposed` and `REVIEW.json.proposed` with restrictive modes.
+  Resource folders also end in `.proposed` (for example
+  `agents.proposed/developer.md.proposed`). Neither the folder nor the file
+  extension matches native Crew discovery, even if the staging root is moved
+  to `.crew`. To reconcile a file, explicitly choose the native destination
+  and rename it after review.
   No active file is replaced. A conflict is staged for review, not resolved.
   Review and deliberately reconcile against native Crew config, preserving local
   policy, credentials and project identity. Recheck the resulting native project
