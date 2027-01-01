@@ -130,7 +130,7 @@ function started(task) {
   newTaskDialog.close();
   setDrawer('');
   location.hash = 'ticket=' + encodeURIComponent(task);
-  return reload().catch(() => {});
+  return reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
 }
 
 // Crew asks before it ties a request to an issue that does not look like its own.
@@ -168,7 +168,7 @@ async function createTask() {
     if (error.result?.tracker) openTasks = {...openTasks, tracker:error.result.tracker};
     say(message, error.status ? error.message
       : 'No se recibió respuesta de Crew. Puedes volver a enviar: no se creará un segundo ticket.');
-    await reload().catch(() => {});
+    await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
   }
   designBusy.delete(':new');
   if (newTaskDialog.open) paintNewTask();
@@ -192,7 +192,7 @@ async function continueRequest({requestId, key}) {
   } catch (error) {
     designBusy.delete(requestId);
     requestMessages.set(requestId, failureText(error));
-    await reload().catch(() => {});
+    await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
     if (newTaskDialog.open) paintNewTask();
   }
 }
@@ -212,7 +212,7 @@ async function dismissRequest({requestId, key, title}) {
     if (newTaskBlocked?.requestId === requestId) newTaskBlocked = {...newTaskBlocked, seen:true};
   } catch (error) { requestMessages.set(requestId, failureText(error)); }
   designBusy.delete(requestId);
-  await reload().catch(() => {});
+  await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
   if (newTaskDialog.open) { paintNewTask(); newTaskText.focus(); }
 }
 // design-panel:end

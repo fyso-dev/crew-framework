@@ -62,7 +62,7 @@ function forgetTicket(closed) {
 function rememberThread() {
   if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
   lastThreads.set(selected,chosenSession);
-  try { sessionStorage.setItem('crew.thread.' + projectPath + selected,chosenSession); } catch {}
+  try { sessionStorage.setItem('crew.thread.' + projectPath + selected,chosenSession); } catch { /* Browser storage may be blocked; the page works without it. */ }
 }
 function rememberedThread(ticket) {
   if (lastThreads.has(ticket)) return lastThreads.get(ticket);

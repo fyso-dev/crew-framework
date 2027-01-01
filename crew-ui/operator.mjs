@@ -21,6 +21,7 @@ import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './re
 import { contentText } from './tools.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
 import { peekJson, takeJson, writeJson } from './state-io.mjs'
+import {fallback, logOnce} from './log-once.mjs'
 
 export const ticketPattern = /^ETP-[0-9]+$/
 // A page selection: Etendo tickets are ETP-n, other projects use any session name the page lists.
@@ -41,14 +42,14 @@ const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew
 export const boardSnapshotTool = 'mcp__crew__crew_board_snapshot'
 export const boardSubmitReviewTool = 'mcp__crew__crew_board_submit_review'
 export const boardToolEnabled = async (workspace, state) => import('./board-operations.mjs')
-  .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(() => false)
+  .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(fallback('board metadata', false))
 const globalOperatorTools = ['mcp__crew__crew_list_threads','mcp__crew__crew_read_thread','mcp__crew__crew_ask_thread']
 const publishProjectStatusTool = 'mcp__crew__' + publishProjectStatusDefinition.name
 const newTaskTool = 'mcp__crew__crew_new_task'
 /** A project whose templates have no interactive stage has nothing to start a new task with, so its tools do not change. */
 export const designToolEnabled = async state => import('./flows.mjs')
   .then(({flowTemplates}) => flowTemplates(state))
-  .then(templates => Object.values(templates).some(steps => steps.some(step => step.interactive))).catch(() => false)
+  .then(templates => Object.values(templates).some(steps => steps.some(step => step.interactive))).catch(fallback('flow templates', false))
 export const crewToolList = (etendo, board = false, scope = 'thread', design = false) => [
   ...baseTools, ...(etendo ? [...taskTools, etendoRecoveryTool] : []), ...scheduleTools, ...projectSessionTools, ...(board ? [boardSnapshotTool] : []),
   ...(scope === 'global' ? globalOperatorTools : []), ...(design ? [newTaskTool] : []),
@@ -79,7 +80,7 @@ export async function ticketWorktree(workspace, ticket) {
   const root = await realpath(workspace)
   const base = join(root, 'worktrees')
   const path = join(base, ticket)
-  const metadata = await lstat(path).catch(() => null)
+  const metadata = await lstat(path).catch(fallback('operator file check', null))
   if (!metadata?.isDirectory() || metadata.isSymbolicLink()) throw fail('Unknown ticket worktree', 404)
   const real = await realpath(path)
   if (real !== join(await realpath(base), ticket) || !inside(root, real)) throw fail('Worktree outside workspace', 403)
@@ -92,7 +93,7 @@ export const ticketCodeDir = ticketWorktree
 /** Tickets whose worktree and code directory resolve safely: what the operator chat may use. Read-only; never creates or guesses folders.
  *  `check` is the validation a launch itself would run (placement.launchTarget), so "ready" means "launchable". */
 export async function readyTickets(workspace, check = ticketCodeDir) {
-  const names = await readdir(join(workspace, 'worktrees')).catch(() => [])
+  const names = await readdir(join(workspace, 'worktrees')).catch(fallback('worktree list', []))
   const ready = []
   for (const name of names.filter(name => ticketPattern.test(name)).sort()) {
     if (await check(workspace, name).then(() => true, () => false)) ready.push(name)
@@ -102,7 +103,7 @@ export async function readyTickets(workspace, check = ticketCodeDir) {
 
 /** Inventory of workspace profiles, including specialists with dedicated entry points. */
 export async function agentRoles(workspace) {
-  const names = await readdir(join(workspace, '.crew', 'agents')).catch(() => [])
+  const names = await readdir(join(workspace, '.crew', 'agents')).catch(fallback('agent list', []))
   return names.filter(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\.md$/.test(name)).map(name => name.slice(0, -3)).sort()
 }
 
@@ -165,7 +166,7 @@ export async function groupedTaskView(state, names) {
 const stageAliases = new Map([['plan','planned'],['doc','docs']])
 
 export async function projectSessionNames(state) {
-  const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(() => [])
+  const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(fallback('session list', []))
   const logged = files.filter(file => file.isFile() && file.name.endsWith('.log')).map(file => file.name.slice(0,-4))
   return [...new Set([...logged,...Object.keys(await readRegistry(state))].filter(name => identityPattern.test(name)))]
 }
@@ -333,6 +334,7 @@ async function readLaunchJson(path, {strict = false} = {}) {
     } finally { await file.close() }
   } catch (error) {
     if (strict && transientError(error)) throw error
+    logOnce('operator caller record',error)
     return null
   }
 }
@@ -476,7 +478,7 @@ async function projectChatFrom(value, workspace) {
     const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0, ...(observed ? {tools:observed.tools, ...(observed.more ? {more:observed.more} : {})} : {})} : null
     const goalRevision = typeof value.goalRevision === 'string' && /^[0-9a-f]{64}$/.test(value.goalRevision) ? value.goalRevision : undefined
     return {sessions, current, ...(goalRevision ? {goalRevision} : {}), started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
-  } catch { return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
+  } catch (error) { if (error !== 0) logOnce('operator chat read', error); return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
 }
 
 /** Read-modify-write of the project thread under its mutex. `change` receives the stored thread and returns the next one (or nothing to mutate in place). */
@@ -496,7 +498,7 @@ export const recordProjectChat = (state, workspace, id) => updateProjectChat(sta
 
 const claudeProjects = env => join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects')
 const transcriptPath = (real, id, env) => join(claudeProjects(env), real.replace(/[^a-zA-Z0-9]/g, '-'), id + '.jsonl')
-const sessionExists = async (real, id, env) => Boolean((await lstat(transcriptPath(real, id, env)).catch(() => null))?.isFile())
+const sessionExists = async (real, id, env) => Boolean((await lstat(transcriptPath(real, id, env)).catch(fallback('transcript check', null)))?.isFile())
 
 const rowText = row => {
   const content = row.message?.content
@@ -508,7 +510,7 @@ const rowText = row => {
 /** Visible turns of one Claude session, rebuilt from the CLI's own transcript: each user message with the last assistant text that answered it. */
 export async function transcriptMessages(real, id, env = process.env) {
   const path = transcriptPath(real, id, env)
-  const info = await lstat(path).catch(() => null)
+  const info = await lstat(path).catch(fallback('transcript check', null))
   if (!info?.isFile() || info.size > maxTranscriptBytes) return []
   const result = []
   let user = null, answer = null
@@ -516,9 +518,9 @@ export async function transcriptMessages(real, id, env = process.env) {
     if (user && answer) result.push({id:randomUUID(), role:'user', text:user.text.slice(0, maxText), at:user.at}, {id:randomUUID(), role:'operator', text:answer.text.slice(0, 20000), at:answer.at})
     user = answer = null
   }
-  for (const line of (await readFile(path, 'utf8').catch(() => '')).split('\n')) {
+  for (const line of (await readFile(path, 'utf8').catch(fallback('transcript read', ''))).split('\n')) {
     let row
-    try { row = JSON.parse(line) } catch { continue }
+    try { row = JSON.parse(line) } catch { continue /* A partial transcript line. */ }
     if (!row || row.isSidechain || row.isMeta || row.isCompactSummary || (row.sessionId && row.sessionId !== id)) continue
     const at = typeof row.timestamp === 'string' ? row.timestamp : ''
     if (row.type === 'user' && !row.toolUseResult) {
@@ -633,7 +635,7 @@ export function createTurnReader(onTools = () => {}, {root = '', now = Date.now,
   const line = text => {
     if (!text.trim()) return
     let row
-    try { row = JSON.parse(text) } catch { if (plain.length < 200000) plain += text + '\n'; return }
+    try { row = JSON.parse(text) } catch { /* Not a JSON event: keep it as plain text. */ if (plain.length < 200000) plain += text + '\n'; return }
     if (handle(row) === false) plain += text + '\n'
   }
   return {
@@ -695,7 +697,7 @@ export async function readUiState(state, project) {
     if (value?.project !== project) return null
     const age = Date.now() - value.at
     return {...value, fresh:Number.isSafeInteger(value.at) && age >= 0 && age < uiFreshMs}
-  } catch { return null }
+  } catch (error) { logOnce('interface state', error); return null }
 }
 
 /** Claude threads of the ticket the page is showing, minus the operator's own conversations. Another ticket has none. */
@@ -708,7 +710,7 @@ export async function uiThreads(state, ticket, ui, chatIds = []) {
 
 // Observation is read-only. Only the browser's consume request clears the queue.
 async function uiActions(state) {
-  const all = await readFile(uiActionsPath(state), 'utf8').then(JSON.parse).catch(() => [])
+  const all = await readFile(uiActionsPath(state), 'utf8').then(JSON.parse).catch(fallback('interface actions', []))
   return Array.isArray(all) ? all : []
 }
 
@@ -775,8 +777,9 @@ async function operatorCrewBin(workspace, state) {
     temporary = await mkdtemp(join(chat,'operator-bin-'))
     await symlink(entry,join(temporary,'crew'))
     return temporary
-  } catch {
-    if (temporary) await rm(temporary,{recursive:true,force:true}).catch(() => {})
+  } catch (error) {
+    logOnce('operator command directory', error)
+    if (temporary) await rm(temporary,{recursive:true,force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
     return null
   }
 }
@@ -926,7 +929,7 @@ async function runTurn({args, cwd, workspace, state, etendo, env, text, limits, 
       if (!settled) { kill(); settle(error) }
     })
   }).finally(async () => {
-    if (crewBin) await rm(crewBin,{recursive:true,force:true}).catch(() => {})
+    if (crewBin) await rm(crewBin,{recursive:true,force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
   })
 }
 
@@ -976,16 +979,16 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     const publish = observed => {
       if (legacy) return
       latest = observed
-      writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(() => {})
+      writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(fallback('operator progress write'))
     }
     const spawned = Date.now()
     const reader = await runTurn({args, cwd, workspace:real, state:realState, etendo, env, text, limits:{...operatorLimits(env), ...limits}, publish, onSpawn:child => {
-      lock.set(child.pid).catch(() => {})
+      lock.set(child.pid).catch(fallback('operator lock update'))
       registering = processIdentity(child.pid).then(identity => {
         if (!identity) return
         caller = join(callerDirectory(state), child.pid + '.json')
         return writeJson(caller, {kind:'operator', pid:child.pid, started:identity.started, sessionId:id, ticket:legacy ? ticket : '', ...(scheduled ? {scheduled:true} : {})})
-      }).catch(() => {})
+      }).catch(fallback('operator session record'))
     }})
     const elapsed = Date.now() - spawned
     latest = null; await writing
@@ -1005,8 +1008,8 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     return {reply, sessionId: id, ...(turn ? {turn} : {})}
   } catch (error) {
     // The turn did not happen: its text goes back to the page's input; the session id stays reserved.
-    latest = null; await writing.catch(() => {})
-    if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(() => {})
+    latest = null; await writing.catch(() => { /* Progress write failures are already reported by the chain. */ })
+    if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(fallback('operator chat cleanup'))
     throw error
   } finally {
     await registering
@@ -1106,8 +1109,8 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
     if (reader.waiting().outcome === 'error' || !reply.trim()) throw fail('Claude failed',502)
     return {answer:reply.slice(0,20000),...(actionHelp ? {} : turn),ms:Date.now()-at}
   } finally {
-    await registration?.catch(()=>{})
-    if (caller) await rm(caller,{force:true}).catch(()=>{})
-    await rm(config,{force:true}).catch(()=>{})
+    await registration?.catch(fallback('operator registration'))
+    if (caller) await rm(caller,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
+    await rm(config,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
   }
 }

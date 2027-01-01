@@ -61,6 +61,7 @@ import { currentActor } from './human-action-store.mjs'
 import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
 import { createCostsReader } from './costs-reader.mjs'
 import { admit, hostedConfig, hostedSettings, identityOf, listenHosted, localPeer, originFor } from './request-boundary.mjs'
+import {fallback, logOnce} from './log-once.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -126,9 +127,9 @@ export async function projectOptimization(state, events) {
   let previous = []
   const directory = resolve(state,'optimization')
   const folder = resolve(directory,'context')
-  const dir = await lstat(directory).catch(() => null)
+  const dir = await lstat(directory).catch(fallback('optimization directory', null))
   if (dir?.isDirectory() && !(dir.mode & 0o022)) {
-    const contextDir = await lstat(folder).catch(() => null)
+    const contextDir = await lstat(folder).catch(fallback('context metrics directory', null))
     if (contextDir?.isDirectory() && !(contextDir.mode & 0o077)) {
       try { metrics = recentMetrics(folder) } catch { /* No readable project metrics. */ }
     }
@@ -174,9 +175,9 @@ async function optimizationReports(log) {
         if (!stat.isFile() || stat.size > maxBytes) return null
         return JSON.parse(await file.readFile('utf8'))
       } finally { await file.close() }
-    } catch { return null }
+    } catch (error) { logOnce('optimization report', error); return null }
   }
-  const names = await readdir(directory).catch(() => [])
+  const names = await readdir(directory).catch(fallback('optimization reports', []))
   const tickets = names.filter(name => /^ETP-\d+\.json$/.test(name))
   const reports = await Promise.all(tickets.map(async name => {
     const report = await load(name)
@@ -236,7 +237,7 @@ const reviewLinkJsonLimit = 64 * 1024
 function reviewLinks(value, pattern) {
   if (typeof value !== 'string' || value.length > reviewLinkJsonLimit) return []
   let links
-  try { links = JSON.parse(value) } catch { return [] }
+  try { links = JSON.parse(value) } catch { return [] /* Stored links that are not JSON are ignored. */ }
   if (!Array.isArray(links)) return []
   const exact = new Set()
   for (const link of links) {
@@ -255,8 +256,8 @@ function reviewNote(value) {
 
 async function reviewQueueControl(state) {
   const file = resolve(state, 'sessions', 'review-queue.sqlite');
-  const script = await lstat(resolve(state, 'tools', 'review-queue.py')).catch(() => null);
-  const metadata = await lstat(file).catch(() => null);
+  const script = await lstat(resolve(state, 'tools', 'review-queue.py')).catch(fallback('review queue script', null));
+  const metadata = await lstat(file).catch(fallback('review queue database', null));
   if (!script?.isFile() || !metadata?.isFile() || metadata.nlink !== 1 || (metadata.mode & 0o077)) return null;
   try {
     const { DatabaseSync } = await import('node:sqlite');
@@ -264,14 +265,14 @@ async function reviewQueueControl(state) {
     try {
       return {paused:Boolean(db.prepare('SELECT paused FROM queue_control WHERE id=1').get()?.paused)};
     } finally { db.close(); }
-  } catch { return null; }
+  } catch (error) { logOnce('review queue control', error); return null; }
 }
 
 async function reviewQueue(state) {
   const folder = resolve(state, 'sessions');
   const file = resolve(folder, 'review-queue.sqlite');
-  if (!(await lstat(folder).catch(() => null))?.isDirectory()) return [];
-  const metadata = await lstat(file).catch(() => null);
+  if (!(await lstat(folder).catch(fallback('review queue folder', null)))?.isDirectory()) return [];
+  const metadata = await lstat(file).catch(fallback('review queue database', null));
   if (!metadata?.isFile() || metadata.nlink !== 1 || (metadata.mode & 0o077)) return [];
   try {
     const { DatabaseSync } = await import('node:sqlite');
@@ -289,7 +290,7 @@ async function reviewQueue(state) {
           ({ticket,status,priority,note:reviewNote(note),verdict,stopRequested:Boolean(stop_requested),
             pullRequests:reviewLinks(pull_requests,reviewLink.pull), githubIssues:reviewLinks(github_issues,reviewLink.issue)}));
     } finally { db.close(); }
-  } catch { return []; }
+  } catch (error) { logOnce('review queue', error); return []; }
 }
 
 function startReviewLinkSync(server, {workspace, state, etendo, dev}) {
@@ -312,7 +313,7 @@ function startReviewLinkSync(server, {workspace, state, etendo, dev}) {
           !await reviewQueueControl(state) || lifecycle.signal.aborted) return
       await runFile('python3',[script,'sync-links'],
         {cwd:workspace,env:await withoutIssueToken(state,process.env),timeout:55000,maxBuffer:4096,signal:lifecycle.signal})
-    } catch { /* Keep previously synchronized links if the adapter is unavailable. */ }
+    } catch (error) { logOnce('review link sync', error) /* Previously synchronized links stay. */ }
     finally { reviewLinkSyncs.delete(workspace) }
   }
   const timer = setInterval(sync,5 * 60 * 1000).unref()
@@ -362,7 +363,7 @@ function operatorQueue(options) {
   let pending
   const resume = () => {
     pending ??= drainOperatorJobs(options)
-      .catch(() => {}).finally(() => { pending = undefined })
+      .catch(fallback('operator queue drain')).finally(() => { pending = undefined })
   }
   const timer = setInterval(resume, 30000).unref()
   resume()
@@ -370,7 +371,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff, lifetime} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -390,14 +391,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const schedulerRunning = () => schedulerControl?.().running ?? (mode === '--claude' && process.env.CREW_SCHEDULER !== '0')
   const poll = operator && operatorUpdates({workspace,state})
   // Short descriptions of agent sessions (a cheap model, rate-limited). CREW_THREAD_SUMMARIES=0 turns it off.
-  const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state}) : null
-  // Short thread descriptions for the operator list: a cheap model, one call at a time, only for threads whose latest job finished.
-  if (operator && process.env.CREW_THREAD_SUMMARIES !== '0') {
-    const summarize = createSummarizer({state})
-    const tick = () => operatorJobs({workspace,state}).then(summarize).catch(() => {})
-    setTimeout(tick,3000).unref()
-    setInterval(tick,15000).unref()
-  }
+  const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state,signal:lifetime}) : null
   // Loaded on the first launch: trusted adapters come only from the environment of whoever started Crew, as for the MCP.
   let registry
   const launchAdapters = () => registry ??= loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')
@@ -434,7 +428,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const key = id + '|' + (event.cwd ?? '')
       const cached = placementCache.get(key)
       if (cached && Date.now() - cached.at < 5000) { placements[id] = cached.value; continue }
-      const placement = await sessionPlacement({workspace, state, ticket:event.session, sessionId:id, runs, claudeRoot, nativeCwd:event.cwd}).catch(() => null)
+      const placement = await sessionPlacement({workspace, state, ticket:event.session, sessionId:id, runs, claudeRoot, nativeCwd:event.cwd}).catch(fallback('session placement', null))
       if (!placement) continue
       const value = {ticket:event.session, state:placement.state, path:placement.path, source:placement.source, ...(placement.conflict ? {conflict:true} : {})}
       placementCache.set(key, {at:Date.now(), value})
@@ -447,7 +441,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   // Liveness of the shared task locks for the page (read only; a ps call per lock, so at most every 2 seconds).
   let locksCache = {at:0, value:[]}
   async function lockReport() {
-    if (Date.now() - locksCache.at > 2000) locksCache = {at:Date.now(), value:(await taskLocks(state).catch(() => [])).map(({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}) => ({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}))}
+    if (Date.now() - locksCache.at > 2000) locksCache = {at:Date.now(), value:(await taskLocks(state).catch(fallback('task locks', []))).map(({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}) => ({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}))}
     return locksCache.value
   }
   // The page uses a scoped review before it can record a decision or request a fallback terminal.
@@ -458,7 +452,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   async function humanActionQueue({fresh = false} = {}) {
     if (!fresh && Date.now() - humanQueueCache.at < 1000) return humanQueueCache.value
     let value = null
-    try { value = publicQueue(await humanActions.listHumanActions({workspace, state})) } catch { /* An unreadable store reports no queue. */ }
+    try { value = publicQueue(await humanActions.listHumanActions({workspace, state})) } catch (error) { logOnce('human action queue', error) /* No queue is reported. */ }
     humanQueueCache = {at:Date.now(), value}
     return value
   }
@@ -590,7 +584,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         humanQueueCache.at = 0
         json(status,{action})
         // The response is complete, but the enclosing DEV handler remains tracked until execution finishes.
-        await run?.().catch(() => {})
+        await run?.().catch(fallback('browser decision run'))
         humanQueueCache.at = 0
         return
       } catch (error) {
@@ -602,7 +596,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const {id, decision} = body
     // The record is read fresh from this project's store by ID, so an action of another project or a stale list cannot match.
     let action
-    try { action = publicAction(await humanActions.getHumanAction({workspace, state, id})) } catch { /* Unknown or unreadable. */ }
+    try { action = publicAction(await humanActions.getHumanAction({workspace, state, id})) } catch (error) { logOnce('human action read', error) /* Unknown or unreadable. */ }
     if (action?.id !== id) return json(404, {error:'La acción no existe en este proyecto.'})
     if (!actionable(action)) return json(409, {error:'La acción ya no está pendiente.'})
     if (handingOff || Date.now() - (handoffs.get(id) ?? 0) < 15000)
@@ -630,7 +624,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     return {archived, hidden, visible, allCrew, crew}
   }
   const flowAndQueue = () => Promise.all([
-    flowApi.flowViews(state).catch(() => null),
+    flowApi.flowViews(state).catch(fallback('flow views', null)),
     etendo ? reviewQueue(state) : [],
   ])
   const readsCodex = mode === '--codex' || (etendo && mode === '--claude')
@@ -640,7 +634,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const {archived, hidden, visible, allCrew, crew} = await readCrewFeed()
     const [runs, queue] = await flowAndQueue()
     const factoryOnly = etendo && await readFile(resolve(state,'factory.json'),'utf8')
-      .then(JSON.parse).then(config => config.factoryOnly === true).catch(() => false)
+      .then(JSON.parse).then(config => config.factoryOnly === true).catch(fallback('factory settings', false))
     const factoryBindings = new Map()
     for (const run of runs ?? []) {
       if (!run.factory || hidden.has(run.task)) continue
@@ -731,13 +725,13 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       inspection:{observedCodex, observedClaude, nativeLinks:inspectionEventLinks(selectedNative)}}
   }
   const boardMetadata = () => import('./board-operations.mjs').then(({readBoardMetadata}) =>
-    readBoardMetadata({workspace,state})).catch(() => ({enabled:false}))
+    readBoardMetadata({workspace,state})).catch(fallback('board metadata', {enabled:false}))
   let cachedBoardLinks
   async function inspectionTargets(feed, board) {
     if (!board.revision) cachedBoardLinks = undefined
     else if (board.revision !== cachedBoardLinks?.revision) {
       const {readBoardReport} = await import('./board-operations.mjs')
-      const report = await readBoardReport({workspace,state}).catch(() => null)
+      const report = await readBoardReport({workspace,state}).catch(fallback('board report', null))
       cachedBoardLinks = report?.revision ? {revision:report.revision, items:report.items} : undefined
     }
     return taskInspectionInputs({events:feed.events, nativeLinks:feed.nativeLinks, taskKeys:feed.taskData.taskKeys, queue:feed.queue,
@@ -765,8 +759,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   }
   async function planAvailability() {
     const [generic, legacy] = await Promise.all([
-      lstat(resolve(state,'repositories.json')).catch(() => null),
-      etendo ? lstat(resolve(state,'tools','pr-batch.repos.json')).catch(() => null) : null,
+      lstat(resolve(state,'repositories.json')).catch(fallback('repository plan', null)),
+      etendo ? lstat(resolve(state,'tools','pr-batch.repos.json')).catch(fallback('repository plan', null)) : null,
     ])
     return {generic:Boolean(generic), etendo:Boolean(generic || legacy)}
   }
@@ -827,15 +821,15 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     await flowApi.enrichFlowHistory(state, taskData.taskHistory, runs, claude.events.filter(visible))
     const [boardMonitor, scheduled, catalog, repoPlans] = await Promise.all([
       boardMetadata(),
-      schedulePreview(state).catch(() => []),
-      flowCatalog(state,workspace).catch(() => ({flowTemplates:null,flowAfter:{},flowVersions:{},completionRoles:[]})),
+      schedulePreview(state).catch(fallback('schedule preview', [])),
+      flowCatalog(state,workspace).catch(fallback('flow catalog', {flowTemplates:null,flowAfter:{},flowVersions:{},completionRoles:[]})),
       planAvailability(),
     ])
     const flowData = {schedulerControl:schedulerControl?.(), ...catalog, flows:runs, flowNames:Object.keys(catalog.flowTemplates ?? {})}
     const taskInspection = await inspectionTargets({...feed, events:feed.localEvents, nativeLinks:feed.inspection.nativeLinks},boardMonitor)
     // Counts only: the proposals themselves are loaded by the page on demand.
     const humanQueue = await humanActionQueue()
-    const newTasks = await design.openTasks().catch(() => undefined)
+    const newTasks = await design.openTasks().catch(fallback('open tasks', undefined))
     const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
       boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}), ...(newTasks ? {newTasks} : {}), ...(designOff ? {designOff} : {}),
       events:events.map(({executionId,live,lastActivity,...event}) => event),
@@ -846,7 +840,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     return {body, etag:'"' + createHash('sha256').update(body).digest('base64url') + '"'}
   }
   // Startup: proven stale locks of a previous run get an audit line and a stale record; healthy and detached-alive tasks are untouched.
-  if (etendo) reconcileLocks(state).catch(() => {})
+  if (etendo) reconcileLocks(state).catch(fallback('lock reconciliation'))
   const handler = async (req, res, host) => {
     const headers = {
       'Cache-Control': 'no-store',
@@ -903,7 +897,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         const known = lines => lines.some(line => row.exec(line)?.[2] === ticket)
         if (!known(await recentLines(log, {privateFile:true}))) {
           const sessions = resolve(state, 'sessions')
-          const folder = await lstat(sessions).catch(() => null)
+          const folder = await lstat(sessions).catch(fallback('ticket log folder', null))
           if (!folder?.isDirectory() || (folder.mode & 0o022) ||
               !known(await recentLines(resolve(sessions, ticket + '.log'), {privateFile:true}))) {
             return json(404, {error:'Unknown ticket'})
@@ -1012,6 +1006,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             if (!res.headersSent) res.writeHead(200, {...headers, 'Content-Type':'application/json; charset=utf-8'})
             res.write(' ')
           }, operatorHeartbeatMs)
+          // The turn keeps running after its page or server is gone; its padding must not.
+          res.once('close', () => clearInterval(beat))
           let status = 200, answer
           try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo,env}) }
           catch (error) { status = error.status ?? 500; answer = {error:error.status ? error.message : 'Operator request failed'} }
@@ -1302,17 +1298,17 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (req.url === '/catalog') {
         const catalog = await crewCatalog(workspace)
         const report = etendo
-          ? await readFile(resolve(state,'optimization','roles.json'),'utf8').then(JSON.parse).catch(() => null)
+          ? await readFile(resolve(state,'optimization','roles.json'),'utf8').then(JSON.parse).catch(fallback('role report', null))
           : {roles:projectRoles(catalog,await recentEvents(log,{etendo}))}
         for (const item of catalog) {
           if (item.group === 'agents') item.lifecycle = report?.roles?.find(role => role.name === item.name)
         }
         const [templates,runs,promptConfig] = await Promise.all([
-          flowApi.flowTemplates(state).catch(() => ({})),
-          flowApi.flowViews(state).catch(() => []),
-          readFile(resolve(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
+          flowApi.flowTemplates(state).catch(fallback('flow templates', {})),
+          flowApi.flowViews(state).catch(fallback('flow views', [])),
+          readFile(resolve(state,'factory.json'),'utf8').then(JSON.parse).catch(fallback('factory settings', null))
             .then(policy => factoryRolePrompts(state,policy?.task?.rolePrompts))
-            .then(prompts => ({prompts})).catch(error => ({error:error.message})),
+            .then(prompts => ({prompts})).catch(error => ({error:error.message} /* Shown in the catalog. */)),
         ])
         catalog.unshift(...factoryCatalogRoles(templates,runs,promptConfig.prompts,promptConfig.error))
         return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
@@ -1323,6 +1319,16 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       send(200, 'application/json; charset=utf-8', body)
     }
     catch { send(503, 'application/json', '{"error":"Crew log unavailable"}') }
+  }
+  // Short thread descriptions for the operator list: a cheap model, one call at a time, only for threads whose latest job finished.
+  // Started last, so a failed creation leaves no timer, and never for a server that closed while the project loaded.
+  if (operator && process.env.CREW_THREAD_SUMMARIES !== '0' && !lifetime?.aborted) {
+    const summarize = createSummarizer({state,signal:lifetime})
+    const tick = () => operatorJobs({workspace,state})
+      .then(jobs => lifetime?.aborted ? undefined : summarize(jobs)).catch(fallback('thread summaries'))
+    const first = setTimeout(tick,3000).unref()
+    const every = setInterval(tick,15000).unref()
+    lifetime?.addEventListener('abort', () => { clearTimeout(first); clearInterval(every) }, {once:true})
   }
   return {handler, identity, state, workspace, operator}
 }
@@ -1354,9 +1360,10 @@ export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
   externalDagu() // Partial or unsafe settings refuse to start.
   const hosted = takeHostedConfig()
-  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath,
-    {...options, designOff:Boolean(hosted && !hosted.approvals)})
   const port = hosted ? null : uiPort()
+  const lifetime = new AbortController()
+  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath,
+    {...options, designOff:Boolean(hosted && !hosted.approvals), lifetime:lifetime.signal})
   const server = createServer((req,res) => {
     if (hosted) return admit(hosted,req) ? handler(req,res,hosted.host) : forbidden(req,res)
     if (!req.socket.localPort) return res.writeHead(503).end()
@@ -1366,6 +1373,7 @@ export async function startUi(logPath, options = {}) {
   // A second launch reports the URL only if it matches this project and mode.
   if (!hosted) server.on('error', async error => {
     if (error.code !== 'EADDRINUSE') throw error
+    lifetime.abort() // This server never listens, so it never closes.
     const url = `http://127.0.0.1:${port}/`
     try {
       const response = await fetch(url, {signal:AbortSignal.timeout(2000)})
@@ -1380,7 +1388,7 @@ export async function startUi(logPath, options = {}) {
   })
 
   let scheduler
-  server.on('close', () => scheduler?.stop())
+  server.on('close', () => { lifetime.abort(); scheduler?.stop() })
   const started = async () => {
     const origin = hosted?.origin ?? `http://127.0.0.1:${server.address().port}`
     const env = uiEnv(server.address().port,projectStatusUrl(origin))
@@ -1453,6 +1461,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   const entries = new Map([initial, ...hosted ? [] : await readProjectRegistry(registry)].map(path => [idFor(path), path]))
   const active = new Map()
   let pendingSave = Promise.resolve()
+  const lifetime = new AbortController()
   // One scheduler per saved project, started with the server: a restart picks up due tasks without anybody opening the page.
   const schedulers = new Map()
   const queues = new Map()
@@ -1485,7 +1494,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   }
   async function schedule(path) {
     if (!listening || schedulers.has(path)) return
-    const workspace = await projectPath(path).catch(() => null)
+    const workspace = await projectPath(path).catch(fallback('saved project', null))
     if (!workspace) return
     await recordDecisions(resolve(workspace,'.crew'), hosted)
     // Nothing waits from this check to the scheduler's entry, so two overlapping calls start only one.
@@ -1518,7 +1527,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       } finally { await rm(temporary,{force:true}) }
       return id
     })
-    pendingSave = save.catch(() => {})
+    pendingSave = save.catch(() => { /* The caller gets the failure; this only keeps the chain alive. */ })
     return save
   }
 
@@ -1596,7 +1605,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
         {etendo:path === etendo, mode, devVersion, drainSignal:drain?.signal, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
           navigation:() => navigation(id), projectMount:href(id).slice(0,-1), humanActionServices, inspectionServices, designServices,
-          designOff:Boolean(hosted && !hosted.approvals)})).catch(error => {
+          designOff:Boolean(hosted && !hosted.approvals), lifetime:lifetime.signal})).catch(error => {
         active.delete(id)
         throw error
       }))
@@ -1640,6 +1649,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   }
   listening = true
   server.on('close', () => {
+    lifetime.abort()
     for (const stop of [...queues.values(), ...daguServers.values()]) stop()
     queues.clear()
     daguServers.clear()
@@ -1652,7 +1662,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   return server
 }
 
-const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => null)
+const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => null /* argv may not name a file when this module is imported. */)
 if (entry && import.meta.url === pathToFileURL(entry).href) {
   const [, , log, mode] = process.argv
   await startUi(log,{etendo:true,mode})

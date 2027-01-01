@@ -321,7 +321,7 @@ const deliveries = new WeakMap()
 export async function deliver(options) {
   const { state } = options
   const previous = deliveries.get(state)
-  const next = (previous ?? Promise.resolve()).catch(() => {}).then(() => deliverCandidate(options))
+  const next = (previous ?? Promise.resolve()).catch(() => { /* The caller gets the failure; this only keeps the chain alive. */ }).then(() => deliverCandidate(options))
   deliveries.set(state, next)
   try {
     return await next

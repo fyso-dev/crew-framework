@@ -210,7 +210,7 @@ async function openAutopilotTask(task,from) {
     saveSelection({push:true});
   }
   autopilotSay('Se inició ' + task + (stayed ? '.' : '. Está en la lista.'));
-  await reload().catch(() => {});
+  await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
   render();
 }
 // What a click asked for and has not been seen through, by task ('' is the switch). It outlives redraws.

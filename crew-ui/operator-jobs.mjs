@@ -7,6 +7,7 @@ import {alive,area,cleanTurn,groupedTaskView,identityPattern,maxText,runOperator
 import {processIdentity,sameProcess,stopRecordedProcess} from './processes.mjs'
 import {redact} from './redact.mjs'
 import {publicSummary,readSummaries} from './operator-summary.mjs'
+import {fallback} from './log-once.mjs'
 
 const capacity = 3, queueLimit = 50, retained = 100
 const file = state => join(area(state),'jobs.json')
@@ -509,7 +510,7 @@ export async function endAutopilotJobs(options,matches,{waitMs = 5000,pollMs = 1
     else if (job.status==='running') return Boolean(job.cancelling = true)
     return false
   }))
-  for (const job of running) await signalCancelled(job).catch(()=>{})
+  for (const job of running) await signalCancelled(job).catch(fallback('operator job cancel'))
   for (let waited = 0;; waited += pollMs) {
     left = await autopilotJobsOf(options,matches)
     // A job whose server died has nobody to record its end: the same proof as `drain` asks for.

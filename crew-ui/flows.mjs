@@ -34,6 +34,7 @@ import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
+import {fallback} from './log-once.mjs'
 
 const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
@@ -685,7 +686,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
     logError('could not publish a stage of ' + task,error)
     const blocked = await stop(state,run,'Could not publish the stage and its status',false,errorCause(error,dirname(state)))
     const {cancelJob} = await import('./scheduler.mjs')
-    await cancelJob(state,run.jobId).catch(() => {})
+    await cancelJob(state,run.jobId).catch(fallback('blocked flow job cancel'))
     return blocked
   }
   return view(run)
@@ -2102,7 +2103,7 @@ async function discardRun({state,task,attemptId,runId,person,source,attended},{i
     await rm(shownPath(state,task),{force:true})
     await rm(file(state,task))
     // A mark without a run is ignored.
-    await rm(pinnedMark(state,task),{force:true}).catch(() => {})
+    await rm(pinnedMark(state,task),{force:true}).catch(() => { /* A mark without a run is ignored. */ })
     return view(run)
   })
 }
@@ -2357,7 +2358,7 @@ async function completeRun(state,run) {
   Object.assign(run,{status:'completed',reason:''})
   await writeRun(state,run)
   // The run is already completed on disk. A mark that stays is ignored for completed runs.
-  await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
+  await rm(pinnedMark(state,run.task),{force:true}).catch(() => { /* A mark that stays is ignored for completed runs. */ })
   return view(run)
 }
 
@@ -2383,7 +2384,7 @@ async function endMerged(state,run) {
   Object.assign(run,{status:'completed',reason:mergedOutsideReason,retryAllowed:false,completionJobs:[]})
   delete run.needsApproval; delete run.ciResume; delete run.humanResume
   await writeRun(state,run)
-  await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
+  await rm(pinnedMark(state,run.task),{force:true}).catch(() => { /* A mark that stays is ignored for completed runs. */ })
   return view(run)
 }
 

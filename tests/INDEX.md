@@ -37,6 +37,8 @@ CI runs both complete suites on every pull request and push to main. When the pr
 
 `changelog.test.mjs` covers the [release note fragments](../changes/README.md) and validates those in the repository.
 
+`silent-catch.test.mjs` rejects an empty catch in production modules unless it states why the failure is expected, and a silent default in `server.mjs`, `operator.mjs` and `recovery.mjs`.
+
 `dagu-fixture.test.mjs` checks that a test with several Dagu simulators gives back the original `fetch`.
 
 `task-links.test.mjs` covers the session task link: formats, conflicts, `crew run`, reporting and history fields.

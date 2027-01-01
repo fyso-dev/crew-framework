@@ -17,6 +17,7 @@ import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 import {instructionSection} from './flow-stop.mjs'
 import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
+import {fallback} from './log-once.mjs'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
 const maxGoal = 4000, poll = 1000
@@ -245,7 +246,7 @@ async function interrupt() {
   if (stopping) return
   stopping = true
   await stopCore()
-  await closePrevious(await readSnapshot(state,task).catch(() => null)).catch(() => {})
+  await closePrevious(await readSnapshot(state,task).catch(fallback('factory snapshot read', null))).catch(fallback('factory previous stage'))
   removeCheckout()
   process.exit(143)
 }

@@ -155,7 +155,7 @@ async function checkSetup(workspace, state, {flow,repositories,tickets}) {
   for (const {ticket,repository,brief} of tickets.queue) {
     const {task} = await factoryPolicy(state,repository)
     let scope
-    try { scope = taskPolicy(task).scope } catch {}
+    try { scope = taskPolicy(task).scope } catch { /* An invalid policy leaves no scope, rejected below. */ }
     if (!scope) invalid(`la política task de ${repository} en .crew/factory.json no es válida o no tiene scope`)
     await readBrief(workspace,state,brief)
     await targetOf(workspace,state,ticket,repository)

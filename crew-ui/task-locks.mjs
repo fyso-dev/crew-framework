@@ -26,6 +26,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { alive, area, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
 import { peekJson, takeJson } from './state-io.mjs'
+import {fallback} from './log-once.mjs'
 
 export const sharedKinds = ['session', 'create_worktree', 'relocate']
 const shapes = [['session', /^(ETP-[0-9]+)$/], ['create_worktree', /^worktree-(ETP-[0-9]+)$/], ['relocate', /^relocate-(ETP-[0-9]+)$/]]
@@ -291,7 +292,7 @@ function handle(state, name, first, token, deps) {
       const drop = async sidecar => { if (await mine()) { await rm(path, {force:true}); await sidecar() } }
       // Without the mutex nothing is moved aside: only a readable sidecar goes with the lock.
       const readable = async () => { if (await peekJson(metaFile(state, name))) await rm(metaFile(state, name), {force:true}) }
-      try { await withMutex(state, mutexName(name), () => drop(() => removeMeta(state, name))) } catch { await drop(readable).catch(() => {}) }
+      try { await withMutex(state, mutexName(name), () => drop(() => removeMeta(state, name))) } catch { await drop(readable).catch(fallback('task lock release')) }
     },
   }
 }
