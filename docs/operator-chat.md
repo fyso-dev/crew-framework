@@ -207,6 +207,7 @@ The visible page sends `POST /operator-ui/state` on state changes and a heartbea
 - A CLI still running 10 s after its final result, with nothing pending, is stopped and the reply is delivered. A reply already produced is also delivered when a later limit is reached.
 - The legacy synchronous chat endpoint answers HTTP 200 early for a turn longer than 60 s so the browser keeps waiting; a later failure arrives as `error` in the body.
 - `ui_*` tools need the page open and fresh (< 45 s).
+- Short Haiku summaries of threads and agent sessions are on by default. `CREW_THREAD_SUMMARIES=0` turns them off. See [environment variables](environment.md).
 - To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
 - Earlier per-ticket chat sessions still resume from their worktree; new threads run from the project root.
 - The legacy transcript is stored server-side in a private record (`project-chat.json`: last 100 messages / 400k chars, plus the authoritative current Claude session id). Reloads and new tabs rebuild the visible conversation from the initial updates response. Later changes arrive through the same long poll.

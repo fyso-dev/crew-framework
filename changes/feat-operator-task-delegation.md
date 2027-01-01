@@ -1,1 +1,0 @@
-- The [global operator](docs/operator-chat.md#global-operator) now has instructions to delegate task questions, verify the matching reply and tell you where to follow up. Task conversations default to their own status, sessions and pending actions. The operator guide ships with Crew.

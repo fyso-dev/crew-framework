@@ -39,10 +39,6 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 
 The dashboard uses `crew-ui/dashboard-source.mjs` to assemble scripts and styles. Factory’s `counter` and `view` CLI templates can scaffold Mi Crew UI changes. See the [development notes](crew-ui/INDEX.md#mi-crew).
 
-## Open
-
-- `docs/wip.md`, `docs/github-project.md` and `docs/task-status.md` are not linked from any other guide.
-
 ## Abandoned
 
 | What | Replaced by | Leftovers |

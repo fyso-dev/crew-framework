@@ -1,1 +1,0 @@
-- In a source checkout, `npm run test:changed` selects affected tests. Add `--list` to preview the plan. Package tests reuse a pristine offline install and action tests share one marker matrix. CI still runs both full suites on every pull request.
