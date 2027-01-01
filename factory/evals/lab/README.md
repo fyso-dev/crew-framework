@@ -678,10 +678,12 @@ disponible, usá la descarga directa. No hace falta habilitar permisos en CI.
 
 ## Memoria y observación
 
-Para comparar la presencia de una lección en el plan usá
-[`chat.mjs --offline "$salida" --learning 1`](learning/README.md).
-Solo ese experimento admite la lección restringida de este laboratorio.
-El contrato de `lab.mjs --approved-memory` se aplica a pares de revisiones.
+El [estudio registrado](learning/README.md) usa
+`chat.mjs --offline "$salida" --learning 1` para su control técnico.
+El [ensayo de Claude](#ensayo-del-plan-de-claude-sin-inferencia) prepara
+la misma lección restringida en otro protocolo exclusivamente offline.
+Ambos la limitan al plan del brazo `on`. Para comparar revisiones,
+`lab.mjs --approved-memory` requiere una lección de alcance compartido.
 
 La memoria está apagada por defecto. Para otra pareja, el operador puede
 proveer `--approved-memory "$archivo" --memory-sha256 "$digest"` con el
