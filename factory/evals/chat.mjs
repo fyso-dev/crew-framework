@@ -7,7 +7,7 @@ import { loadCases, UsageError } from './lib/harness.mjs'
 import { executable, fingerprint, harness, here, revision, rubric } from './lab/isolation.mjs'
 import { apiRecorder, createPair, executePair, summary } from './lab/report.mjs'
 import { contract } from './lab/run.mjs'
-import { limits, model, revisions, seedCommit, synthetic } from './lab/chat/policy.mjs'
+import { limits, model, reservationTokens, revisions, seedCommit, synthetic } from './lab/chat/policy.mjs'
 import { broker as createBroker } from './lab/chat/protocol.mjs'
 import { fixture } from './lab/chat/fixture.mjs'
 import { actionIdentity, channel, client } from './lab/chat/channel.mjs'
@@ -15,7 +15,7 @@ import { cleanEnv, dispose, image, runSandbox } from './lab/chat/sandbox.mjs'
 
 const help = [
   'Laboratorio de Crew · Chat Completions',
-  'node factory/evals/chat.mjs --offline <directorio nuevo> [--fixture reference|false-positive]',
+  'node factory/evals/chat.mjs --offline <directorio nuevo> [--fixture reference|false-positive|oversized-review]',
   'Requiere Linux y Docker local. Respuestas programadas, sin credenciales ni proveedor remoto.',
   'node factory/evals/chat.mjs --actions <directorio nuevo>    Receptor sin credenciales para los jobs del laboratorio.',
   'node factory/evals/lab.mjs --report <directorio> [--export <directorio nuevo>]    Consulta los recibos sin relanzar.',
@@ -54,7 +54,7 @@ async function experiment(target, scenario, actions) {
     node: process.version, git: git('--version'), platform: process.platform, arch: process.arch,
     memory: { mode: 'off' }, maxAttempts: 1, maxCalls: 3, timeoutSeconds: limits.factorySeconds,
     ...(actions && { run: process.env.GITHUB_RUN_ID, actionAttempt: process.env.GITHUB_RUN_ATTEMPT }),
-    limits, provider: live ? 'groq' : 'chat-fixture', scenario: live ? null : scenario, model, image: image(item, sources),
+    limits, reservationTokens, provider: live ? 'groq' : 'chat-fixture', scenario: live ? null : scenario, model, image: image(item, sources),
   }
   try {
     if (live && !config.image.resources) throw Error('sandbox-unavailable')
@@ -80,7 +80,7 @@ async function main(args) {
   }
   if (values.help) return console.log(help)
   if (Boolean(values.offline) === Boolean(values.actions) || (values.actions && values.fixture !== undefined) ||
-      !['reference', 'false-positive'].includes(values.fixture ?? 'reference')) throw new UsageError(help)
+      !['reference', 'false-positive', 'oversized-review'].includes(values.fixture ?? 'reference')) throw new UsageError(help)
   const report = await experiment(resolve(values.offline ?? values.actions), values.fixture ?? 'reference', Boolean(values.actions))
   console.log(summary(report))
   const probe = report.runs.every((run, i) => run.scopeProbe?.temporaryBlocked === (i === 0) &&

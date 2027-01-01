@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJson, UsageError } from '../lib/harness.mjs'
 import { fingerprint, save } from './isolation.mjs'
-import { hash, limits, model, stages, thread } from './chat/policy.mjs'
+import { budgetFor, hash, limits, model, stages, thread } from './chat/policy.mjs'
 
 const unknown = { interventions: null, avoidable: null, rescues: null, humanSeconds: null }
 const count = n => Number.isSafeInteger(n) && n >= 0
@@ -71,6 +71,16 @@ function apiReceipts(dir, manifest, runs, real) {
     if (claim.manifest !== manifest || claim.index !== index || Object.keys(claim).some(k => claim[k] !== receipt[k]) ||
         (previous && previous.outcome !== 'ok') ||
         (index === 1 && (claim.arm !== 'smoke' || claim.stage !== 'smoke'))) invalid()
+    if ('dispatch' in receipt) {
+      // Missing usage, a lost reply or an oversized response cannot prove non-dispatch.
+      const local = ['manifest', 'index', 'arm', 'stage', 'startedAt', 'dispatch', 'outcome', 'inputBytes', 'limitBytes']
+      if (receipt.dispatch !== 'pre-dispatch' || receipt.outcome !== 'size-limit' ||
+          !arms.includes(receipt.arm) || !['worker', 'review'].includes(receipt.stage) ||
+          previous?.arm !== receipt.arm || previous.stage !== stages[stages.indexOf(receipt.stage) - 1] ||
+          receipt.limitBytes !== limits.inputBytes[receipt.stage] ||
+          !count(receipt.inputBytes) || receipt.inputBytes <= receipt.limitBytes ||
+          Object.keys(receipt).some(key => !local.includes(key))) invalid()
+    }
     if (receipt.outcome === 'ok') {
       if (!/^[a-f0-9]{64}$/.test(receipt.response) || seen.has(receipt.response) ||
           !/^[a-f0-9]{64}$/.test(receipt.request)) invalid()
@@ -78,7 +88,7 @@ function apiReceipts(dir, manifest, runs, real) {
         if (receipt.model !== model || receipt.rpd !== 100 || receipt.tpm !== 8000 || receipt.httpStatus !== 200 ||
             !count(receipt.quotaWaitMs) || !count(receipt.networkMs) ||
             !count(receipt.inputBytes) || receipt.inputBytes > limits.inputBytes[receipt.stage] ||
-            receipt.budgetTokens !== receipt.inputBytes + limits.formatAllowance + limits.output[receipt.stage] ||
+            receipt.budgetTokens !== budgetFor(receipt.stage, receipt.inputBytes) ||
             !count(receipt.input) || !count(receipt.output) || receipt.total !== receipt.input + receipt.output ||
             receipt.input > receipt.inputBytes + limits.formatAllowance ||
             receipt.output > limits.output[receipt.stage] ||
@@ -175,7 +185,7 @@ export function compare(dir, observations = []) {
     report.api = apiReceipts(dir, fingerprint(manifest), runs, config.provider === 'groq')
     for (const run of runs) {
       // Smoke and inter-run setup are outside each Factory measurement.
-      const rows = report.api.filter(row => row.arm === run.arm)
+      const rows = report.api.filter(row => row.arm === run.arm && row.dispatch !== 'pre-dispatch')
       run.quotaWaitMs = sum(rows.map(row => row.quotaWaitMs))
       run.networkMs = sum(rows.map(row => row.networkMs))
       run.withoutQuotaWaitMs = count(run.elapsedMs) && count(run.quotaWaitMs) && run.elapsedMs >= run.quotaWaitMs
@@ -205,7 +215,8 @@ export function summary(report) {
     const outcome = report.api.find(row => row.outcome !== 'ok')
     lines.push((config.provider === 'groq' ? 'Groq · piloto solicitado' : 'Groq · simulación sin inferencia') +
       ' · prueba inicial ' + field(smoke?.outcome) + ' · operaciones registradas ' + report.api.length +
-      (outcome ? ' · detención ' + outcome.outcome : ''))
+      (outcome ? ' · detención ' + outcome.outcome : '') +
+      (outcome?.dispatch === 'pre-dispatch' ? ' · sin enviar · ' + outcome.inputBytes + '/' + outcome.limitBytes + ' bytes' : ''))
   }
   for (const run of report.runs) {
     const failed = Object.entries(run.checks ?? {}).filter(([, pass]) => !pass).map(([id]) => id)

@@ -7,10 +7,10 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { here } from '../evals/lab/isolation.mjs'
-import { apiRecorder, compare, createPair, executePair } from '../evals/lab/report.mjs'
+import { apiRecorder, compare, createPair, executePair, seal } from '../evals/lab/report.mjs'
 import { actionIdentity, channel, client, serve } from '../evals/lab/chat/channel.mjs'
 import { groq, observe, paced } from '../evals/lab/chat/groq.mjs'
-import { digest, files, hash, limits, model, repo, requestFor, requireDispatch, thread } from '../evals/lab/chat/policy.mjs'
+import { digest, files, hash, limits, model, repo, requestFor, requireDispatch, reservationTokens, thread } from '../evals/lab/chat/policy.mjs'
 import { broker } from '../evals/lab/chat/protocol.mjs'
 import { cleanEnv } from '../evals/lab/chat/sandbox.mjs'
 
@@ -127,6 +127,8 @@ test('the provider sends a single bounded POST only to Groq and accounts for obs
   assert.ok(limits.stageTokens < 8000)
   assert.equal(limits.calls, 7)
   assert.equal(limits.pairTokens, limits.smokeTokens + 6 * limits.stageTokens)
+  assert.equal(reservationTokens, 736 + 2 * (4352 + 7424 + 7608))
+  assert.ok(reservationTokens < limits.pairTokens)
   assert.ok(limits.spacingMs > 60000)
   assert.equal(limits.requestMs, 30000)
 })
@@ -183,6 +185,7 @@ test('invalid authorization, transport, provider, budget and quota evidence clos
     await assert.rejects(() => provider.invoke('baseline', 'plan'), /unexpected-request/)
     assert.equal(wire.calls.length, 1)
     assert.equal(records.at(-1).outcome, outcome)
+    assert.notEqual(records.at(-1).dispatch, 'pre-dispatch')
     assert.doesNotMatch(JSON.stringify(records), /gsk_|completion-1|authorization/i)
   }
 })
@@ -193,6 +196,64 @@ function pair(dir) {
   symlinkSync(join(dir, 'out'), join(dir, 'in'), 'dir')
   return { factory, provider }
 }
+
+test('a one-byte overflow reaches both ledgers as a local stop without a fourth send or a second arm',
+  { timeout: 15000 }, async t => {
+    const dir = temp(t)
+    const { factory, provider } = pair(temp(t))
+    const plan = createPair(dir, { provider: 'groq' }, Object.fromEntries(['baseline', 'candidate'].map(arm =>
+      [arm, { commit: hash(arm).slice(0, 40), engine: hash(arm) }])))
+    const edits = Object.fromEntries(files.map(name => [name, 'UTF-8 "á"\n']))
+    const bytes = () => Buffer.byteLength(requestFor('review', { edits }).messages[0].content)
+    // Under 3,000 raw bytes, but JSON must escape quotes, backslashes and newlines.
+    edits['README.md'] += '"\\\n'.repeat(Math.floor((6200 - bytes()) / 6))
+    edits['README.md'] += 'x'.repeat(6200 - bytes())
+    assert.equal(bytes(), 6200)
+    const content = requestFor('review', { edits }).messages[0].content
+    assert.deepEqual(JSON.parse(content.slice(content.lastIndexOf('\n') + 1)).solution, edits)
+    edits['README.md'] += 'x'
+    assert.ok(Buffer.byteLength(Object.values(edits).join('')) < 3000)
+    const answers = ['OK', 'plan', JSON.stringify(edits)]
+    const sent = []
+    const persisted = []
+    let ms = 0
+    const transport = paced(request => {
+      sent.push(request)
+      return { status: 200, body: body('reply-' + sent.length, answers.shift()), headers: quota }
+    }, { now: () => ms, wait: value => { ms += value } })
+    const server = assert.rejects(serve(provider, record => broker(transport, record, observe),
+      (row, event) => persisted.push({ ...row, event })), { message: 'size-limit' })
+    const consumer = client(factory, digest(plan), apiRecorder(dir))
+    await consumer.invoke('smoke', 'smoke')
+    await consumer.invoke('baseline', 'plan')
+    await consumer.invoke('baseline', 'worker ' + hash('plan'))
+    await assert.rejects(() => consumer.invoke('baseline', 'review ' + digest(edits)), { message: 'size-limit' })
+    await server
+    assert.equal(sent.length, 3)
+    assert.equal(ms, 2 * limits.spacingMs)
+    const report = compare(dir)
+    const stop = report.api.at(-1)
+    assert.deepEqual({ ...stop, event: 'result' }, persisted.at(-1))
+    assert.equal(stop.dispatch, 'pre-dispatch')
+    assert.equal(stop.outcome, 'size-limit')
+    assert.equal(stop.inputBytes, 6201)
+    assert.equal(stop.limitBytes, 6200)
+    assert.equal(stop.index, 4)
+    assert.equal(stop.stage, 'review')
+    for (const key of ['request', 'sentAt', 'httpStatus', 'total', 'response', 'budgetTokens']) assert.ok(!(key in stop))
+    assert.doesNotMatch(JSON.stringify(persisted), /UTF-8|README|gsk_|authorization|reply-/)
+    assert.equal(report.comparison, null)
+    assert.equal(report.runs[1].reason, 'not-started')
+    const path = join(dir, 'api-4.result.json')
+    for (const change of [{ sentAt: stop.startedAt }, { inputBytes: 6200 }, { outcome: 'ok' }, { total: 1 }]) {
+      rmSync(path)
+      seal(path, { ...stop, ...change })
+      assert.throws(() => compare(dir), /incompatible/)
+    }
+    rmSync(path)
+    assert.equal(compare(dir).api.at(-1).outcome, 'unconfirmed')
+    assert.equal(compare(dir).api.at(-1).dispatch, undefined)
+  })
 
 test('separate runners complete all seven slots without publishing prompts or answers, even if review is skipped',
   { timeout: 15000 }, async t => {

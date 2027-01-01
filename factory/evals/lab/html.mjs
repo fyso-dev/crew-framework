@@ -101,11 +101,13 @@ function chatEvidence({ api, config, runs }) {
       ${entry('Modelo fijado', code(config.model) + ' · Chat Completions · esfuerzo bajo')}
       ${entry('Prueba inicial', smoke?.outcome === 'ok' ? real ? 'Respuesta OK · ' + value(smoke.total, ' tokens') : 'Respuesta OK simulada' : 'Sin confirmar')}
       ${entry('Protocolo', api.length + ' de hasta 7 operaciones reservadas, incluida la prueba inicial.' + (real ? '' : ' Sin conexión con Groq.'))}
-      ${entry('Presupuesto', 'Hasta 46.848 tokens en total. Se reserva margen de formato y se incluye el razonamiento en la salida. En modo real hay al menos 61 s entre solicitudes y 30 s de espera máxima por respuesta. Sin reintentos.')}
+      ${entry('Presupuesto', 'Hasta ' + number.format(config.reservationTokens ?? config.limits.pairTokens) + ' tokens en total. Se reserva margen de formato y se incluye el razonamiento en la salida. En modo real hay al menos 61 s entre solicitudes y 30 s de espera máxima por respuesta. Sin reintentos.')}
       ${entry('Ritmo del piloto', 'Siete solicitudes ocupan al menos 366 s entre el primer y el último inicio. Es una pausa programada por cuota.')}
       ${real ? entry('Límites observados', last ? value(last.rpd) + ' solicitudes por día y ' + value(last.tpm) + ' tokens por minuto. ' +
         value(last.remaining) + ' solicitudes diarias restantes en el último recibo.' : unknown) : ''}
-      ${error ? entry('Detención', code(error.outcome) + ' · ' + (reason[error.outcome] ?? 'Resultado incierto.')) : ''}
+      ${error ? entry('Detención', code(error.outcome) + ' · ' + (error.dispatch === 'pre-dispatch'
+        ? code(error.stage) + ' · sin enviar al proveedor. El mensaje ocupó ' + value(error.inputBytes) + ' bytes y el límite era de ' + value(error.limitBytes) + '.'
+        : reason[error.outcome] ?? 'Resultado incierto.')) : ''}
       ${entry('Aislamiento', 'Contenedores sin red ni credenciales. ' + (config.resourceLimits ?
         'Docker informó límites de memoria y procesos disponibles.' : 'Límites de recursos sin verificar.'))}
       ${entry('Costo de inferencia', real ? 'El operador declaró el plan Free. Los tokens no acreditan el importe facturado. Sin comprobante.' : 'Sin inferencia. El costo de un piloto real sigue sin medirse.')}
@@ -145,7 +147,8 @@ export function html(report, results, item) {
     : results.tests.some(test => Object.values(test.external).includes(null))
       ? 'Factory detuvo al menos una entrega antes de la aceptación externa.' :
       'El control externo comparó las respuestas de cada entrega con los resultados esperados.'
-  const next = !compared ? 'Revisá el recibo pendiente antes de iniciar otra tarea. Conservá la reserva para evitar un segundo despacho.' :
+  const next = report.api?.at(-1)?.dispatch === 'pre-dispatch' ? 'Revisá el tamaño del mensaje antes de iniciar otro par. Conservá los archivos completos y los límites de cuota.' :
+    !compared ? 'Revisá el recibo pendiente antes de iniciar otra tarea. Conservá la reserva para evitar un segundo despacho.' :
     !ok ? 'Revisá el primer criterio fallido y la revisión asociada. Conservá este caso como regresión.' :
     chat && simulated ? 'El piloto real requiere una revisión confiable en main. Verificá el plan Free y la cuota de la organización antes del lanzamiento manual.' :
     simulated ? 'Para evaluar el modelo, corré un par con inferencia autorizada y registrá cada intervención humana.' :
