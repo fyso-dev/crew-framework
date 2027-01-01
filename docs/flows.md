@@ -313,6 +313,10 @@ Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native p
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 
+### Errors while Crew checks a flow
+
+An error while Crew checks or advances a flow can be passing: too many open files, a busy resource, a `ps` or `git` command that did not answer in time. Crew leaves the flow as it is and tries again after 5, 15, 30, 60 and 120 seconds. If the error is still there, or is of any other kind, the flow blocks with `Could not verify stage or transition`, and the timeline entry carries the error message as `cause`, redacted and without a stack. **Historial** shows it. The server log gets the message and stack of each failure. The retry count is kept in memory, so a server restart starts it again. A retry reads the state on disk and never repeats a reserved attempt: a stage that fails while it is being published blocks at once.
+
 ## Stopping and relaunching a flow
 
 A person can stop any unfinished flow: **Detener** in the task or on the run in **Flujos**, after one confirmation, or by telling the [operator](../crew-ui/INDEX.md). It works while the flow is starting, queued, running, waiting for CI, for an answer or for an approval, advancing or blocked.

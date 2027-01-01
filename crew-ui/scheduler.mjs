@@ -24,6 +24,7 @@ import {
 import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
+import { logError } from './flow-errors.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
 
 export const maxPendingJobs = 50
@@ -420,14 +421,14 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
 export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard, ensureDagu}) {
-  const waits = advanceCiWaits(state,{now,ensureDagu}).catch(() => console.error('Crew: unable to inspect CI waits'))
+  const waits = advanceCiWaits(state,{now,ensureDagu}).catch(error => logError('unable to inspect CI waits',error))
   try { await runScheduledJobs({state,workspace,dispatch,now,identity,boardGate,ensureDagu}) }
   finally { await waits }
 }
 
 async function runScheduledJobs({state, workspace, dispatch, now, identity, boardGate, ensureDagu}) {
   await recover(state, identity)
-  await advanceFlows(state,ensureDagu).catch(() => console.error('Crew: unable to inspect flows'))
+  await advanceFlows(state,ensureDagu).catch(error => logError('unable to inspect flows',error))
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)

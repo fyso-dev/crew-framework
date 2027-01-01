@@ -16,6 +16,7 @@ import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { transientError } from './flow-errors.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
 import { contentText } from './tools.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
@@ -316,13 +317,14 @@ export async function archiveFlowLaunchRecord(state, jobId, record) {
   await writeJson(flowLaunchPath(state,record.ticket,jobId),{...record,flowJobId:jobId})
 }
 
-export async function readFlowLaunchRecord(state, ticket, jobId) {
+export async function readFlowLaunchRecord(state, ticket, jobId, options) {
   if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(jobId ?? '')) return null
-  const record = await readLaunchJson(flowLaunchPath(state,ticket,jobId))
+  const record = await readLaunchJson(flowLaunchPath(state,ticket,jobId),options)
   return record?.ticket === ticket && record.flowJobId === jobId ? record : null
 }
 
-async function readLaunchJson(path) {
+// `strict` is for a caller that acts on a missing record: a read that failed for a passing reason throws instead.
+async function readLaunchJson(path, {strict = false} = {}) {
   try {
     const file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
@@ -330,12 +332,15 @@ async function readLaunchJson(path) {
       if (!info.isFile() || info.size > 16_384) return null
       return JSON.parse(await file.readFile('utf8'))
     } finally { await file.close() }
-  } catch { return null }
+  } catch (error) {
+    if (strict && transientError(error)) throw error
+    return null
+  }
 }
 
-export async function readLaunchRecord(state, ticket, id) {
+export async function readLaunchRecord(state, ticket, id, options) {
   if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(id ?? '')) return null
-  return readLaunchJson(launchPath(state,ticket,id))
+  return readLaunchJson(launchPath(state,ticket,id),options)
 }
 
 export async function knownSession(state, ticket, kind, id) {
