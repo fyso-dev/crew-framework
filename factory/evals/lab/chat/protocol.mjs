@@ -1,9 +1,9 @@
-import { budgetFor, digest, errors, hash, limits, model, parseAnswer, requestFor, reservationTokens, stages } from './policy.mjs'
+import { budgetFor, digest, errors, hash, limits, model, parseAnswer, recoveryLimits, repairProof, requestFor, reservationTokens, stages } from './policy.mjs'
 
 export const reason = e => errors.includes(e?.message) ? e.message : 'provider-unconfirmed'
 
 // Pure Chat Completions boundary. No tools, streaming or pass-through prompts.
-export function parseCompletion(stage, reply) {
+export function parseCompletion(stage, reply, recovery = false) {
   if (reply?.status === 429) throw Error('quota')
   if ([401, 403].includes(reply?.status)) throw Error('authentication')
   if (reply?.status === 404) throw Error('model-unavailable')
@@ -16,10 +16,12 @@ export function parseCompletion(stage, reply) {
   if (message?.role !== 'assistant' || message.refusal || message.function_call || message.tool_calls ||
       typeof message.content !== 'string') throw Error('provider-unconfirmed')
   if (Buffer.byteLength(message.content) > limits.responseBytes) throw Error('size-limit')
-  return { answer: parseAnswer(stage, message.content), response: hash(id) }
+  return { answer: parseAnswer(stage, message.content, recovery), response: hash(id) }
 }
 
-export function broker(complete, record, observe) {
+export function broker(complete, record, observe, recovery = false) {
+  const policy = recovery ? recoveryLimits : limits
+  const reservation = recovery ? recoveryLimits.totalTokens : reservationTokens
   let closed = false
   let count = 0
   let reserved = 0
@@ -31,13 +33,14 @@ export function broker(complete, record, observe) {
     if (closed) throw Error('unexpected-request')
     closed = true
     const [side, stage] = next.split('/')
-    const proof = stage === 'worker' ? hash(context.plan) : stage === 'review' ? digest(context.edits) : null
-    if (count >= limits.calls || arm !== side || message !== stage + (proof ? ' ' + proof : '')) {
+    const proof = stage === 'worker' ? (recovery ? repairProof(context.plan) : hash(context.plan))
+      : stage === 'review' ? digest(context.edits) : null
+    if (count >= policy.calls || arm !== side || message !== stage + (proof ? ' ' + proof : '')) {
       throw Error('unexpected-request')
     }
     let body
     try {
-      body = requestFor(stage, context)
+      body = requestFor(stage, context, recovery)
     } catch (error) {
       // Only a failure while constructing this request proves non-dispatch.
       // An oversized response from the transport may already have cost tokens.
@@ -53,20 +56,21 @@ export function broker(complete, record, observe) {
     const inputBytes = Buffer.byteLength(body.messages[0].content)
     const budgetTokens = budgetFor(stage, inputBytes)
     reserved += budgetTokens
-    if (reserved > reservationTokens || reserved > limits.pairTokens) throw Error('token-limit')
+    if (reserved > reservation || reserved > limits.pairTokens) throw Error('token-limit')
     const row = { index: ++count, arm, stage, startedAt: new Date().toISOString(), request: digest(body),
       inputBytes, budgetTokens }
     record(row, 'claim')
     try {
       const reply = await complete(body, row)
       if (reply?.status === 200 && observe) observe(reply, stage, row)
-      const result = parseCompletion(stage, reply)
+      const result = parseCompletion(stage, reply, recovery)
       if (responses.has(result.response)) throw Error('provider-unconfirmed')
       responses.add(result.response)
       row.response = result.response
       if (stage === 'plan') context.plan = result.answer
       if (stage === 'worker') context.edits = result.answer
-      next = stage === 'smoke' ? 'baseline/plan' : arm + '/' + (stages[stages.indexOf(stage) + 1] ?? 'done')
+      next = stage === 'smoke' ? (recovery ? 'candidate/plan' : 'baseline/plan') :
+        arm + '/' + (stages[stages.indexOf(stage) + 1] ?? 'done')
       row.outcome = 'ok'
       closed = false
       return { ...result, receipt: row }

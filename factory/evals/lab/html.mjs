@@ -132,8 +132,124 @@ function chatEvidence({ api, config, runs }) {
   </section>`
 }
 
+function recoveryHtml(report, results, item) {
+  const { api, actions, config, runs: [run], recovery } = report
+  const [test] = results.tests
+  const initial = test.initial
+  const live = config.provider === 'groq'
+  const ok = recovery.complete && run.accepted
+  const status = !recovery.complete ? 'Evidencia incompleta' : ok ? 'Corrección aceptada' : 'Entrega rechazada'
+  const score = stage => !stage || Object.values(stage.external).includes(null) ? 'Sin dato' :
+    Object.values(stage.external).filter(Boolean).length + '/' + Object.keys(item.acceptance).length
+  const tokens = api.length && api.every(r => r.total !== null) ? api.reduce((s, r) => s + r.total, 0) : null
+  const mode = live ? 'Groq · piloto solicitado' : 'Simulación sin inferencia'
+  const stages = { smoke: 'Prueba inicial', plan: 'Plan', worker: 'Corrección', review: 'Revisión' }
+  const outcome = api.find(r => r.outcome !== 'ok')
+  const checked = run.initial
+  const detail = !recovery.complete ? 'Faltan recibos. Conciliá ambas reservas antes de considerar otro ensayo.' :
+    ok ? 'La entrega pasó los siete controles después de un único pedido de cambios.' :
+      run.reason === 'check-exhausted' ? 'La corrección falló en la suite visible. No hubo revisión del modelo.' :
+        run.reason === 'review-exhausted' ? 'La revisión final pidió cambios. Se agotó el único intento de corrección.' :
+          'El control externo volvió a rechazar la entrega.'
+  return `<!doctype html>
+<html lang="es-AR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Una corrección · ${escape(item.headline)} · Crew Factory</title>
+<style>${readFileSync(new URL('report.css', import.meta.url), 'utf8')}</style>
+</head><body>
+<header><div><div class="brand"><i aria-hidden="true">C</i> Crew <span>Laboratorio de Factory</span></div>
+<nav aria-label="Informe"><a href="#pruebas">Pruebas</a><a href="#consumo">Consumo</a><a href="#evidencia">Evidencia</a></nav>
+</div></header>
+<main>
+<section class="panel hero">
+  <div><div class="eyebrow">${mode} · Un solo brazo · ${when(run.startedAt ?? api[0]?.startedAt)}</div>
+  <h1>${escape(item.headline)}</h1><p class="lead">${escape(item.request)}</p></div>
+  <div class="status ${ok ? 'ok' : recovery.complete ? 'bad' : ''}"><div>
+    <b>${status}</b><small>Inicial ${score(initial)} → Final ${score(test)}</small>
+    <small>${live ? 'Memoria apagada' : 'Respuestas programadas'}</small>
+  </div></div>
+</section>
+<div class="grid">
+  <section class="panel" id="pruebas">
+    <h2>Dos controles del mismo run</h2><p class="sub">${detail}</p>
+    <table><thead><tr><th scope="col">Criterio</th><th scope="col">Inicial</th><th scope="col">Final</th></tr></thead>
+      <tbody>
+      ${row('Suite visible', [verdict(initial?.visible ?? null), verdict(test.visible)])}
+      ${Object.entries(item.acceptance).map(([key, label]) =>
+        row(escape(label), [verdict(initial?.external[key] ?? null), verdict(test.external[key])])).join('')}
+      </tbody>
+    </table>
+    ${initial?.inputFailure ? '<p class="note">Primera diferencia · ' + escape(explanation(initial.inputFailure)) + '.</p>' : ''}
+    ${test.inputFailure ? '<p class="note">Después de la corrección · ' + escape(explanation(test.inputFailure)) + '.</p>' : ''}
+  </section>
+  <aside>
+    <article class="panel"><h2>Qué se puso a prueba</h2>
+      <p>El primer candidato tiene un defecto intencional en la validación de cantidades. Se instala como dato de prueba.</p>
+      <p class="detail">El evaluador externo puede pedir cambios en la primera revisión. Factory permite una corrección de service.mjs y exige otra revisión y una aceptación final.</p>
+      <p class="detail">${live ? 'El plan, la corrección y la revisión final requieren respuestas de Groq. Abajo se indica cuáles llegaron.' : 'El plan, la corrección y la revisión final provienen de respuestas programadas. Factory y los controles sí se ejecutan.'}</p>
+    </article>
+    <article class="panel accent"><div class="eyebrow">Alcance</div>
+      <h2>Aprendizaje sin medir</h2>
+      <p>Este defecto pertenece al ensayo actual. El piloto histórico identificó el grupo de entradas inválidas, sin registrar el paso exacto.</p>
+      <p class="detail">Un solo caso no mide el ahorro de intervenciones. Para medir el efecto de una lección se necesita otra comparación con memoria apagada y encendida.</p>
+    </article>
+  </aside>
+</div>
+<section class="panel" id="consumo">
+  <h2>Actividad de Factory</h2>
+  <p class="sub">La observación automática cubre los dos lanzamientos del worker y los eventos de operador del run. La ayuda externa requiere un observador adicional.</p>
+  <dl>
+    ${entry('Resultado del run', code(run.reason))}
+    ${entry('Revisión final', review[run.reviews?.[1]?.verdict] ?? unknown)}
+    ${entry('Correcciones', value(run.retries))}
+    ${entry('Runs duplicados', value(run.duplicates))}
+    ${entry('Eventos del operador en Factory', value(run.operatorEvents ?? null))}
+    ${entry('Intervenciones en todos los canales', value(run.interventions))}
+    ${entry('Tiempo total del run', value(run.elapsedMs, ' ms'))}
+    ${entry('Pausa por cuota', value(run.quotaWaitMs, ' ms'))}
+    ${entry('Tiempo sin esa pausa', value(run.withoutQuotaWaitMs, ' ms'))}
+    ${entry('Red y proveedor', value(run.networkMs, ' ms'))}
+    ${entry('Modelo fijado', code(config.model) + ' · esfuerzo bajo · sin herramientas')}
+    ${entry('Reserva con prueba inicial', 'Hasta 4 solicitudes y ' + value(config.reservationTokens) + ' tokens. En modo real se separan por 61 s, sin reenvíos.')}
+    ${entry('Tokens con prueba inicial', value(tokens))}
+    ${entry('Inferencia · USD', live ? 'Sin comprobante de facturación' : 'Sin inferencia')}
+    ${entry('Actions · USD', 'Cómputo y almacenamiento sin comprobante')}
+  </dl>
+  <table><thead><tr><th scope="col">Operación</th><th scope="col">Estado</th><th scope="col">Tokens</th></tr></thead><tbody>
+    ${api.map(r => row(stages[r.stage] ?? 'Solicitud', [code(r.outcome), value(r.total)])).join('')}
+  </tbody></table>
+  ${outcome ? '<p class="note">' + (outcome.dispatch === 'pre-dispatch' ? 'Corte por tamaño antes del envío.' : reason[outcome.outcome] ?? 'Resultado incierto.') + '</p>' : ''}
+</section>
+<section class="panel" id="evidencia">
+  <h2>Evidencia y reproducibilidad</h2><dl>
+    ${actions ? entry('GitHub Actions', '<a href="https://github.com/fyso-dev/crew-framework/actions/runs/' + actions.run +
+      '/attempts/' + actions.attempt + '">Run ' + actions.run + ' · intento ' + actions.attempt + '</a>') : ''}
+    ${entry('Motor de Factory', code(run.commit))}
+    ${entry('Semilla', code(config.seed))}
+    ${entry('Memoria', 'Desactivada')}
+    ${entry('Run de Factory', code(run.runId))}
+    ${entry('Worktree SHA-256', code(run.worktree))}
+    ${entry('Rechazo inicial', when(checked?.checkedAt))}
+    ${entry('Primer candidato', code(checked?.candidate))}
+    ${entry('Hallazgo SHA-256', code(checked?.feedback))}
+    ${entry('Candidato final', code(run.candidate))}
+    ${entry('Control externo final', when(run.gradedAt))}
+    ${entry('Controles SHA-256', code(config.rubric))}
+    ${entry('Commit del laboratorio', code(config.harnessCommit))}
+    ${entry('Laboratorio SHA-256', code(config.harness))}
+    ${entry('Recibo SHA-256', code(run.through))}
+    ${entry('Experimento', code(report.experiment))}
+  </dl>
+  <div class="downloads">${download('receipts.json', report, 'Recibos JSON')}${download('test-results.json', results, 'Pruebas JSON')}</div>
+</section>
+</main><footer>Laboratorio de Crew Factory · Un solo motor · Sin comparación A/B</footer>
+</body></html>`
+}
+
 // No external assets, scripts or requests. The downloads contain the same projected JSON as the ZIP.
 export function html(report, results, item) {
+  if (report.recovery) return recoveryHtml(report, results, item)
   const { runs, config, actions, compared } = report
   const groq = config.provider === 'groq'
   const chat = groq || config.provider === 'chat-fixture'

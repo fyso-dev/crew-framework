@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { readJson, UsageError } from '../lib/harness.mjs'
 import { fingerprint, save } from './isolation.mjs'
 import { explanation, inputFailure } from './diagnosis.mjs'
-import { budgetFor, hash, model, recordedLimits, stages, thread } from './chat/policy.mjs'
+import { budgetFor, controlHash, hash, model, recordedLimits, recoveryTokens, revisions, seedCommit, stages, thread } from './chat/policy.mjs'
+import { finding, rejectedControl } from './chat/control.mjs'
 
 const unknown = { interventions: null, avoidable: null, rescues: null, humanSeconds: null }
 const count = n => Number.isSafeInteger(n) && n >= 0
@@ -26,7 +27,8 @@ function read(path) {
 export function createPair(dir, config, revisions, repeats = 1) {
   const slots = []
   for (let repeat = 1; repeat <= repeats; repeat++) {
-    for (const arm of repeat % 2 ? arms : ['candidate', 'baseline']) {
+    const order = config.exercise === 'recovery' ? ['candidate'] : repeat % 2 ? arms : ['candidate', 'baseline']
+    for (const arm of order) {
       const { commit, engine } = revisions[arm]
       slots.push({ runId: 'lab-' + randomUUID(), arm, repeat, commit, engine })
     }
@@ -48,7 +50,7 @@ export async function executePair(dir, measure) {
     if (result.accepted === null || result.duplicates !== 0) break
   }
   const report = compare(dir)
-  save(join(dir, 'comparison.json'), report)
+  save(join(dir, plan.config.exercise === 'recovery' ? 'recovery.json' : 'comparison.json'), report)
   return report
 }
 
@@ -59,6 +61,7 @@ export function apiRecorder(dir) {
 
 function apiReceipts(dir, manifest, runs, config) {
   const real = config.provider === 'groq'
+  const recovery = config.exercise === 'recovery'
   const limits = recordedLimits(config)
   const receipts = []
   const invalid = () => { throw new UsageError('Recibo de proveedor incompatible') }
@@ -73,6 +76,7 @@ function apiReceipts(dir, manifest, runs, config) {
       ? read(prefix + '.result.json') : { ...claim, outcome: 'unconfirmed' }
     const previous = receipts.at(-1)
     if (claim.manifest !== manifest || claim.index !== index || Object.keys(claim).some(k => claim[k] !== receipt[k]) ||
+        (recovery && index > 1 && (claim.arm !== 'candidate' || claim.stage !== stages[index - 2])) ||
         (previous && previous.outcome !== 'ok') ||
         (index === 1 && (claim.arm !== 'smoke' || claim.stage !== 'smoke'))) invalid()
     if ('dispatch' in receipt) {
@@ -107,8 +111,9 @@ function apiReceipts(dir, manifest, runs, config) {
   let position = 1
   for (const run of runs) {
     if (run.accepted === null) break
-    if (run.attempts.length !== (run.reason === 'check-exhausted' ? 2 : 3)) invalid()
-    for (const [i, attempt] of run.attempts.entries()) {
+    const measured = recovery ? run.attempts.filter((_, i) => i !== 1 && i !== 2) : run.attempts
+    if (measured.length !== (run.reason === 'check-exhausted' ? 2 : 3)) invalid()
+    for (const [i, attempt] of measured.entries()) {
       const row = receipts[position++]
       if (row?.arm !== run.arm || row.outcome !== 'ok' || row.stage !== stages[i] || attempt.role !== row.stage ||
           attempt.session !== hash(thread(row.response)) ||
@@ -117,6 +122,45 @@ function apiReceipts(dir, manifest, runs, config) {
   }
   if (runs.every(run => run.accepted !== null) && receipts.length !== position) invalid()
   return receipts
+}
+
+// A final 7/7 alone cannot stand in for an observed rejection, transfer of
+// the finding and a different, checked candidate in the same Factory run.
+function verifyRecovery(config, runs) {
+  const [run] = runs
+  const invalid = () => { throw new UsageError('Recuperación incompatible') }
+  if (runs.length !== 1 || run.repeat !== 1 || run.arm !== 'candidate' || run.commit !== revisions.candidate ||
+      config.seed !== seedCommit || config.memory?.mode !== 'off' || config.maxAttempts !== 2 || config.maxCalls !== 5 ||
+      config.control !== controlHash || config.reservationTokens !== recoveryTokens ||
+      !['groq', 'chat-fixture'].includes(config.provider) || config.model !== model) invalid()
+  if (run.accepted === null) return
+  const { initial, reviews, attempts } = run
+  const skipped = run.reason === 'check-exhausted'
+  const rejected = run.reason === 'review-exhausted'
+  if (initial?.runId !== run.runId || !initial.visible || initial.worktree !== run.worktree ||
+      !rejectedControl(initial.checks, initial.inputFailure) || initial.feedback !== fingerprint(finding) ||
+      initial.candidate?.base !== config.seed || !initial.candidate.tree || !initial.candidate.digest ||
+      run.candidate?.base !== config.seed || run.retries !== 1 || run.duplicates !== 0 || run.operatorEvents !== 0 ||
+      reviews?.length !== (skipped ? 1 : 2) || reviews[0].verdict !== 'changes-requested' || reviews[0].attempt !== 1 ||
+      reviews[0].candidate !== initial.candidate.digest || reviews[0].findings?.length !== 1 ||
+      reviews[0].findings[0] !== initial.feedback || attempts.length !== (skipped ? 4 : 5) ||
+      attempts.some((a, i) => !/^[a-f0-9]{64}$/.test(a.session) || a.error || !a.finishedAt ||
+        a.attempt !== (i < 3 ? 1 : 2) || a.role !== ['plan', 'worker', 'review', 'worker', 'review'][i]) ||
+      ![attempts[2].startedAt, initial.checkedAt, attempts[2].finishedAt, attempts[3].startedAt]
+        .every((at, i, times) => Number.isFinite(Date.parse(at)) && (!i || Date.parse(at) >= Date.parse(times[i - 1])))) invalid()
+  if (!skipped && (!run.visible || reviews[1].attempt !== 2 || reviews[1].candidate !== run.candidate.digest ||
+      reviews[1].verdict !== (rejected ? 'changes-requested' : 'approved'))) invalid()
+  if (skipped || rejected) {
+    if (run.accepted !== false || run.checks !== null || run.phase !== 'paused') invalid()
+    return
+  }
+  const keys = Object.keys(initial.checks)
+  if (run.phase !== 'review' || !run.checks || Object.keys(run.checks).length !== keys.length ||
+      keys.some(key => typeof run.checks[key] !== 'boolean') || run.accepted !== keys.every(key => run.checks[key]) ||
+      run.reason !== (run.accepted ? 'accepted' : 'acceptance-failed') || !Number.isFinite(Date.parse(run.gradedAt)) ||
+      !(Date.parse(attempts[4].finishedAt) <= Date.parse(run.gradedAt) && Date.parse(run.gradedAt) <= Date.parse(run.finishedAt)) ||
+      (run.accepted && (!run.candidate.tree || run.candidate.tree === initial.candidate.tree ||
+        run.candidate.digest === initial.candidate.digest))) invalid()
 }
 
 // Like paired-pilot, only a complete observer bound to the exact end of the run can supply a zero.
@@ -186,11 +230,19 @@ export function compare(dir, observations = []) {
     return { ...run, ...observed(run, observations) }
   })
   const report = { experiment, config, runs, comparison: null }
+  const recovery = config.exercise === 'recovery'
+  if (recovery) {
+    verifyRecovery(config, runs)
+    report.recovery = { complete: false }
+  }
   if (config.provider === 'chat-fixture' || config.provider === 'groq') {
     report.api = apiReceipts(dir, fingerprint(manifest), runs, config)
     for (const run of runs) {
       // Smoke and inter-run setup are outside each Factory measurement.
       const rows = report.api.filter(row => row.arm === run.arm && row.dispatch !== 'pre-dispatch')
+      if (recovery) {
+        for (const field of ['input', 'output', 'cached']) run[field] = sum(rows.map(row => row[field]))
+      }
       run.quotaWaitMs = sum(rows.map(row => row.quotaWaitMs))
       run.networkMs = sum(rows.map(row => row.networkMs))
       run.withoutQuotaWaitMs = count(run.elapsedMs) && count(run.quotaWaitMs) && run.elapsedMs >= run.quotaWaitMs
@@ -199,6 +251,10 @@ export function compare(dir, observations = []) {
     if (!report.api.length || report.api.some(row => row.outcome !== 'ok')) return report
   }
   if (runs.some(run => run.accepted === null || run.duplicates !== 0)) return report
+  if (recovery) {
+    report.recovery.complete = true
+    return report
+  }
   const [baseline, candidate] = arms.map(arm => totals(runs.filter(run => run.arm === arm)))
   const delta = Object.fromEntries(Object.keys(baseline).map(key => [key,
     candidate[key] === null || baseline[key] === null ? null : candidate[key] - baseline[key]]))
@@ -234,7 +290,12 @@ export function summary(report) {
       'reintentos ' + field(run.retries), 'intervenciones ' + field(run.interventions),
       'tokens ' + field(run.input) + '/' + field(run.output), 'USD ' + field(run.usd), run.runId].join(' · '))
   }
-  if (!comparison) lines.push('Comparación incompleta. Investigá los recibos antes de iniciar otro experimento.')
+  if (report.recovery) {
+    const [run] = report.runs
+    lines.push('Recuperación · un solo brazo · primer candidato controlado · ' +
+      (run.initial ? 'rechazo externo 6/7' : 'rechazo sin confirmar') + ' · ' +
+      (!report.recovery.complete ? 'incompleta' : run.accepted ? 'aceptación final 7/7' : 'sin aceptación final'))
+  } else if (!comparison) lines.push('Comparación incompleta. Investigá los recibos antes de iniciar otro experimento.')
   else lines.push((comparison.sameEngine ? 'Mismo motor. ' : '') +
     'Aceptación de base → candidata ' + comparison.baseline.accepted + '/' + comparison.baseline.runs +
     ' → ' + comparison.candidate.accepted + '/' + comparison.candidate.runs +

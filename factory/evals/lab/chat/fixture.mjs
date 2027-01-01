@@ -3,8 +3,20 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { cleanup, prepare, readFiles } from '../isolation.mjs'
 import { files, model } from './policy.mjs'
+import { control } from './control.mjs'
 
 export function fixture(item, source, scenario) {
+  if (['recovery', 'still-invalid', 'bad-check', 'review-blocked'].includes(scenario)) {
+    const original = control['service.mjs']
+    const fix = scenario === 'still-invalid' ? original + '\n' : scenario === 'bad-check' ? 'export const bad = true'
+      : original.replace('Number.isInteger', 'Number.isSafeInteger')
+    return (_, row) => scripted({
+      smoke: 'OK', plan: 'Implement the reservation contract, verify retries and document it.',
+      worker: JSON.stringify({ 'service.mjs': fix }),
+      review: JSON.stringify(scenario === 'review-blocked' ? { verdict: 'changes-requested', findings: [item.finding] } :
+        { verdict: 'approved', findings: [] }),
+    }[row.stage])
+  }
   const box = prepare(item, source)
   let edits
   try {
@@ -35,9 +47,13 @@ export function fixture(item, source, scenario) {
     const content = request.startsWith('Respond') ? 'OK' : request.startsWith('Plan') ?
       'Implement the service, add regressions and document the API.' : request.startsWith('Implement') ?
       JSON.stringify(edits) : JSON.stringify({ verdict: 'approved', findings: [] })
-    return { status: 200, body: {
-      id: randomUUID(), model,
-      choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
-    } }
+    return scripted(content)
   }
+}
+
+function scripted(content) {
+  return { status: 200, body: {
+    id: randomUUID(), model,
+    choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
+  } }
 }

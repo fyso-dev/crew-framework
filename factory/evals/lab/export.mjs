@@ -4,7 +4,7 @@ import { loadCases, UsageError } from '../lib/harness.mjs'
 import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
 import { explanation, inputFailure } from './diagnosis.mjs'
-import { errors, model, recordedLimits, reservationTokens, revisions, stages } from './chat/policy.mjs'
+import { controlHash, errors, model, recordedLimits, recoveryTokens, reservationTokens, revisions, stages } from './chat/policy.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
 const number = value => Number.isFinite(value) && value >= 0 ? value : null
@@ -16,7 +16,7 @@ const pick = (value, allowed) => allowed.includes(value) ? value : null
 const usage = row => ({ input: number(row.input), cached: number(row.cached), output: number(row.output), usd: number(row.usd) })
 const reasons = ['accepted', 'acceptance-failed', 'not-started', 'timeout', 'unconfirmed', 'evidence-unavailable',
   'review-exhausted', 'check-exhausted', 'check-repeated', 'run-unconfirmed', 'dispatch-unconfirmed',
-  'workspace-mismatch', 'delivery-unconfirmed', 'acceptance-unconfirmed', 'authentication', 'model-unavailable',
+  'workspace-mismatch', 'delivery-unconfirmed', 'acceptance-unconfirmed', 'recovery-unconfirmed', 'authentication', 'model-unavailable',
   'quota', 'transport', 'unsupported-cli', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits', ...errors]
 
 function operation(row) {
@@ -42,6 +42,12 @@ function receipt(run) {
     accepted: flag(run.accepted), reason: pick(run.reason, reasons), exitCode: number(run.exitCode),
     startedAt: date(run.startedAt), finishedAt: date(run.finishedAt), elapsedMs: number(run.elapsedMs),
     factoryMs: number(run.factoryMs), retries: number(run.retries), duplicates: number(run.duplicates),
+    ...('operatorEvents' in run && { operatorEvents: number(run.operatorEvents), gradedAt: date(run.gradedAt) }),
+    ...(run.initial && { initial: {
+      candidate: digest(run.initial.candidate?.digest), tree: digest(run.initial.candidate?.tree),
+      runId: id(run.initial.runId), worktree: digest(run.initial.worktree), checkedAt: date(run.initial.checkedAt),
+      feedback: digest(run.initial.feedback),
+    } }),
     ...('quotaWaitMs' in run && { quotaWaitMs: number(run.quotaWaitMs), networkMs: number(run.networkMs),
       withoutQuotaWaitMs: number(run.withoutQuotaWaitMs) }),
     ...(run.scopeProbe && { scopeProbe: {
@@ -139,8 +145,13 @@ export function exportEvidence(report, directory) {
   const runs = report.runs.map(receipt)
   const chat = provider === 'chat-fixture' || provider === 'groq'
   const limits = recordedLimits(config)
+  const recovery = config.exercise === 'recovery'
+  const reservation = recovery ? recoveryTokens : reservationTokens
+  const arms = recovery ? [revisions.candidate] : Object.values(revisions)
+  if (recovery && (!chat || config.control !== controlHash || config.reservationTokens !== reservation ||
+      !report.recovery || report.comparison)) throw new UsageError('Recuperación incompatible')
   if (chat && (config.model !== model || config.memory.mode !== 'off' || fingerprint(config.limits) !== fingerprint(limits) ||
-      runs.length !== 2 || runs[0].commit !== revisions.baseline || runs[1].commit !== revisions.candidate ||
+      runs.length !== arms.length || runs.some((run, i) => run.commit !== arms[i]) ||
       !Array.isArray(report.api))) throw new UsageError('Comparación de Groq incompatible')
   const { LAB_HEAD, LAB_BASE, LAB_TRUSTED_SHA, LAB_MODE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
   let actions = null
@@ -149,7 +160,8 @@ export function exportEvidence(report, directory) {
   }
   if ((LAB_TRUSTED_SHA || LAB_MODE) && (!chat || !actions || actions.run !== GITHUB_RUN_ID ||
       actions.attempt !== GITHUB_RUN_ATTEMPT || config.harnessCommit !== LAB_TRUSTED_SHA ||
-      LAB_MODE !== (provider === 'groq' ? 'groq' : 'offline'))) {
+      LAB_MODE !== (provider === 'groq' ? 'groq' : 'offline') ||
+      (process.env.LAB_EXERCISE ?? 'pair') !== (recovery ? 'recovery' : 'pair'))) {
     throw new UsageError('El informe de Groq no corresponde a este workflow')
   }
   if (LAB_HEAD || LAB_BASE) {
@@ -162,28 +174,62 @@ export function exportEvidence(report, directory) {
   const identity = { experiment: id(experiment), actions, case: item.id, seed: item.base }
   const tests = report.runs.map((run, i) => ({
     runId: runs[i].runId, commit: runs[i].commit, through: runs[i].through, visible: flag(run.visible),
+    ...(recovery && { candidate: runs[i].candidate, initial: run.initial ? {
+      candidate: runs[i].initial.candidate, visible: flag(run.initial.visible),
+      external: Object.fromEntries(Object.keys(item.acceptance).map(key => [key, flag(run.initial.checks?.[key])])),
+      inputFailure: run.initial.inputFailure?.step === 6 && run.initial.inputFailure.kind === 'status'
+        ? { step: 6, kind: 'status' } : null,
+    } : null }),
     external: Object.fromEntries(Object.keys(item.acceptance).map(key => [key, flag(run.checks?.[key])])),
     inputFailure: inputFailure(item.id, run),
   }))
   const evidence = { ...identity, config: {
     seed: item.base, harness: digest(config.harness), task: digest(config.task), criteria: digest(config.criteria),
     rubric: digest(config.rubric),
-    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive', 'invalid-input', 'oversized-review']),
+    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive', 'invalid-input', 'oversized-review',
+      'recovery', 'still-invalid', 'bad-check', 'review-blocked']),
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
     version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,
     model: pick(config.model, ['gpt-6.2-sol', model]), binary: digest(config.binary),
     ...(chat && { harnessCommit: digest(config.harnessCommit), limits, image: digest(config.image.id.slice(7)),
-      reservationTokens: config.reservationTokens === reservationTokens ? reservationTokens : null,
+      reservationTokens: config.reservationTokens === reservation ? reservation : null,
       resourceLimits: flag(config.image.resources), freeDeclared: provider === 'groq' ? true : null,
       billingReceipt: null, actionsCostUsd: null }),
     memory: { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },
     maxAttempts: number(config.maxAttempts), maxCalls: number(config.maxCalls), timeoutSeconds: number(config.timeoutSeconds),
-  }, runs, compared: Boolean(report.comparison), ...(chat && { api: report.api.map(operation) }) }
+  }, runs, compared: Boolean(report.comparison), ...(chat && { api: report.api.map(operation) }),
+  ...(recovery && { recovery: { complete: report.recovery.complete === true, control: controlHash,
+    stages: ['plan', 'controlled-input', 'independent-rejection', 'correction', 'review'] } }) }
   mkdirSync(directory, { mode: 0o700 })
   save(join(directory, 'receipts.json'), evidence)
   const results = { ...identity, visibleChecks: item.task.checks, tests }
   save(join(directory, 'test-results.json'), results)
   writeFileSync(join(directory, 'report.html'), html(evidence, results, item), { flag: 'wx', mode: 0o600 })
-  writeFileSync(join(directory, 'report.md'), markdown(evidence, item, tests), { flag: 'wx', mode: 0o600 })
+  const render = recovery ? recoveryMarkdown : markdown
+  writeFileSync(join(directory, 'report.md'), render(evidence, item, tests), { flag: 'wx', mode: 0o600 })
+}
+
+function recoveryMarkdown({ config, runs: [run], recovery, actions, api }, item, [test]) {
+  const show = value => value ?? 'sin dato'
+  const result = !recovery.complete ? 'incompleta' : run.accepted ? 'aceptación final 7/7' : 'sin aceptación'
+  const tokens = api.length && api.every(x => x.total !== null) ? api.reduce((s, x) => s + x.total, 0) : null
+  return [
+    '# Factory · una corrección · ' + result, '', item.request, '',
+    config.provider === 'groq' ? 'Groq · piloto solicitado' : 'Simulación sin inferencia · respuestas programadas',
+    '', 'Un solo brazo, memoria apagada. El primer candidato se preparó con un defecto conocido.',
+    'El control externo pide cambios durante la revisión. Solo se permite corregir service.mjs una vez.',
+    '', '- Rechazo inicial ' + (test.initial ? '6/7 · invalid-input' : 'sin confirmar') +
+      ' · resultado final ' + show(run.reason),
+    '- Run ' + show(run.runId) + ' · Actions ' + show(actions?.run) + ' · intento ' + show(actions?.attempt),
+    '- Motor ' + run.commit + ' · semilla ' + config.seed + ' · laboratorio ' + show(config.harnessCommit),
+    '- Modelo solicitado ' + config.model + ' · máximo 4 llamadas y ' + config.reservationTokens + ' tokens',
+    '- Operaciones registradas ' + api.length + ' · tokens observados con prueba inicial ' + show(tokens),
+    '- Tiempo (ms) ' + show(run.elapsedMs) + ' · espera por cuota (ms) ' + show(run.quotaWaitMs) +
+      ' · sin esa espera (ms) ' + show(run.withoutQuotaWaitMs),
+    '- Correcciones ' + show(run.retries) + ' · duplicados ' + show(run.duplicates) +
+      ' · eventos del operador en Factory ' + show(run.operatorEvents),
+    '- Intervenciones en todos los canales ' + show(run.interventions) + ' · costos de inferencia y Actions sin dato.',
+    '', 'Un caso controlado no identifica el defecto del piloto histórico ni demuestra aprendizaje o ahorro.', '',
+  ].join('\n')
 }
