@@ -86,6 +86,13 @@ function validateDefinitions(rows, file) {
   })
 }
 
+/** Validate a native repository policy without reading a workspace or invoking Git. */
+export function parseRepositoryDefinitions(config, file = '.crew/repositories.json') {
+  if (!record(config) || Object.keys(config).some(key => key !== 'repositories'))
+    throw policyError(file, 'Se esperaba un objeto con una lista de repositorios.')
+  return validateDefinitions(config.repositories, file)
+}
+
 /** PR policy and checkout definitions, including entries without a local checkout. */
 export async function repositoryDefinitions({workspace, state, task, etendo = false}) {
   const root = await workspaceRoot(workspace)
@@ -93,11 +100,7 @@ export async function repositoryDefinitions({workspace, state, task, etendo = fa
   if (state !== undefined && (typeof state !== 'string' || ![join(root, '.crew'), resolve(workspace, '.crew')].includes(resolve(state))))
     throw policyError(file, 'El directorio de estado está fuera de la ubicación esperada del proyecto.')
   const config = await policyFile(root, file)
-  if (config !== undefined) {
-    if (!record(config) || Object.keys(config).some(key => key !== 'repositories'))
-      throw policyError(file, 'Se esperaba un objeto con una lista de repositorios.')
-    return validateDefinitions(config.repositories, file)
-  }
+  if (config !== undefined) return parseRepositoryDefinitions(config, file)
   if (!etendo || typeof task !== 'string' || !ticketPattern.test(task)) return []
   const legacyFile = '.crew/tools/pr-batch.repos.json'
   const legacy = await policyFile(root, legacyFile)
