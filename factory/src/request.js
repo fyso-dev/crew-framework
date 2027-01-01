@@ -253,7 +253,8 @@ function validation(run) {
   // Without fixes the head itself passed. Unpublished fixes are not a commit yet.
   if (!run.outcome.candidate.tree) return { validated: run.task.pullRequest.source.head, pushed: false }
   const pushed = run.publication?.stage === 'published'
-  return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed }
+  const { prePush } = run.task.pullRequest
+  return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed, ...(pushed && prePush && { prePush }) }
 }
 
 export async function readRequests(directory, id) {

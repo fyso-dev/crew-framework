@@ -119,6 +119,10 @@ function reservationFilename(identity) {
   return 'crew-delivery-' + key + '.json'
 }
 
+export function hasReservation(root, identity) {
+  return readReservation(join(commonDirectory(root), reservationFilename(identity))) !== undefined
+}
+
 function matchesVerifiedPR(event, pr) {
   return ['url', 'number', 'sha', 'branch', 'base', 'repository'].every(key => event[key] === pr[key])
 }
