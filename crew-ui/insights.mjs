@@ -6,11 +6,15 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { recordClaude } from './usage.mjs'
+import { readStateFile } from '../tools/state-root.mjs'
+import { runCwdFile } from '../tools/run-cwd.mjs'
 
 export const schema = 1
 const rulesPath = fileURLToPath(new URL('./insights-rules.json', import.meta.url))
 const TERMINAL = new Set(['succeeded', 'blocked', 'rejected', 'failed', 'completed', 'stopped'])
 const PASS = new Set(['succeeded', 'completed'])
+// What formatBuild writes. A bare `unknown` names no build.
+const BUILD = /^(?:\d+\.\d+\.\d+[\w.+-]*|unknown\+[a-f0-9]{7,40}(?:-dirty|-unverified)?)$/
 /** Outcome a timeline event settles, or null. A CI result settles a waiting-ci attempt: passed passes, failed fails, anything else (timeout) blocks. */
 function endOutcome(event) {
   // The writing stage sent back for a moved base: its attempt ended, but nothing was judged.
@@ -207,6 +211,8 @@ export function buildAttempts(flows, window, rules) {
       retries: attempt.events.filter(e => e.event === 'retry').length,
       ...(handed ? {handedAt: handed.at} : {}),
       ...(attempt.base ? {base: attempt.base} : {}), ...(attempt.afterWriting ? {afterWriting: true} : {}),
+      // The result the stage itself gave. A passed CI wait is not one, and a later event does not take a rejection back.
+      verdict: attempt.events.some(e => e.event === 'rejected') ? 'rejected' : attempt.events.some(e => PASS.has(e.event)) ? 'passed' : null,
       // A later `completed` or `blocked` changes the outcome, but the stage still gave its result. A passed CI wait is not
       // one: the attempt that resumes after it gives the result.
       ...(attempt.afterWriting && attempt.events.some(e => ['succeeded', 'rejected'].includes(e.event)) ? {finished: true} : {}),
@@ -277,6 +283,79 @@ function baseDrift(all) {
     else drift.mixed++
   }
   return drift
+}
+
+// ---------- builds ----------
+
+/** Adds to each attempt the Crew build that launched it, from the `crew run` records of its session. */
+function attachBuilds(attempts, runs) {
+  const launches = new Map() // ticket and label -> records, oldest first
+  for (const record of runs) {
+    const at = ms(record?.time)
+    if (at === null) continue
+    const key = `${record.session}|${record.label}`
+    if (!launches.has(key)) launches.set(key, [])
+    launches.get(key).push({at, framework: record.framework})
+  }
+  for (const list of launches.values()) list.sort((a, b) => a.at - b.at)
+  const parts = []
+  for (const row of attempts) {
+    const from = ms(row.queuedAt)
+    if (!row.sessionId || row.invalidTime || from === null) continue
+    const to = Math.min(Infinity, ...attempts.filter(other => other.sessionId === row.sessionId && ms(other.queuedAt) > from).map(other => ms(other.queuedAt)))
+    const launch = launches.get(`${row.ticket}|claude-${row.sessionId.slice(0, 8)}`)?.find(item => item.at >= from && item.at < to)
+    if (typeof launch?.framework !== 'string' || !BUILD.test(launch.framework)) continue
+    row.build = launch.framework
+    parts.push(`build:${row.attemptId}:${row.build}`)
+  }
+  return parts
+}
+
+// ---------- review rounds ----------
+
+/**
+ * A round is what a stage runs after it rejected a ticket: from its next attempt until one gives a result, so a CI wait
+ * or a retry adds to the same round.
+ */
+function findRounds(attempts) {
+  const rounds = [], rejected = new Map(), running = new Map()
+  for (const row of attempts) {
+    if (row.invalidTime) continue
+    const key = `${row.ticket}|${row.stage}`
+    let current = running.get(key)
+    if (!current && rejected.has(key)) {
+      const before = rejected.get(key)
+      current = {continued: Boolean(row.sessionId) && row.sessionId === before.sessionId, rows: [], closed: false}
+      rejected.delete(key)
+      running.set(key, current)
+      rounds.push(current)
+    }
+    current?.rows.push(row)
+    if (!row.verdict) continue
+    if (current) current.closed = true
+    running.delete(key)
+    if (row.verdict === 'rejected') rejected.set(key, row)
+  }
+  return rounds
+}
+
+/** Cache tokens per round, by stage, build of the round's first attempt and whether it continued the rejected session. */
+function roundMetrics(rounds) {
+  const groups = new Map()
+  for (const item of rounds) {
+    const [first] = item.rows
+    const group = {stage: first.stage, build: first.build ?? 'unknown', continued: item.continued}
+    const key = JSON.stringify(Object.values(group))
+    if (!groups.has(key)) groups.set(key, {...group, members: []})
+    groups.get(key).members.push(item)
+  }
+  return [...groups].sort((a, b) => compare(a[0], b[0])).map(([, {members, ...group}]) => {
+    // A round still running, or missing a transcript, would pull the averages down.
+    const measured = members.filter(member => member.closed && member.rows.every(row => row.tokens))
+    const totals = key => measured.map(member => sum(member.rows.map(row => row.tokens[key])))
+    return {...group, rounds: members.length, tickets: new Set(members.map(member => member.rows[0].ticket)).size, measured: measured.length,
+      cacheWrite: {mean: round(mean(totals('cacheWrite')), 0), median: median(totals('cacheWrite'))}, cacheReadMean: round(mean(totals('cacheRead')), 0)}
+  })
 }
 
 // ---------- transcripts ----------
@@ -460,8 +539,11 @@ export function sessionAttempts(crew) {
   return bySession
 }
 
+// A resumed agent makes requests before Crew polls it as running, so its share of a session starts when it was queued.
+const sessionStart = row => ms(row.queuedAt ?? row.runningAt) ?? row.startMs
+
 /** Adds transcript facts to attempts. Sessions shared by several attempts are split by attempt start times. */
-export function enrichAttempts(attempts, index, {maxBytes = Infinity} = {}) {
+export function enrichAttempts(attempts, index, {maxBytes = Infinity, also = new Set()} = {}) {
   const bySession = new Map()
   for (const attempt of attempts) {
     if (!attempt.sessionId || attempt.invalidTime) continue
@@ -471,18 +553,18 @@ export function enrichAttempts(attempts, index, {maxBytes = Infinity} = {}) {
   const hashParts = []
   const coverage = {skippedLarge: 0}
   for (const [sessionId, group] of [...bySession].sort((a, b) => compare(a[0], b[0]))) {
-    if (!group.some(attempt => attempt.inWindow)) continue
+    if (!group.some(attempt => attempt.inWindow || also.has(attempt))) continue
     const session = loadSession(index, sessionId, maxBytes)
     if (!session) continue
     if (session.skipped) { coverage.skippedLarge++; continue }
     hashParts.push(...session.hashParts)
-    const ordered = [...group].sort((a, b) => (ms(a.runningAt ?? a.queuedAt) ?? a.startMs) - (ms(b.runningAt ?? b.queuedAt) ?? b.startMs) || compare(a.attemptId, b.attemptId))
+    const ordered = [...group].sort((a, b) => sessionStart(a) - sessionStart(b) || compare(a.attemptId, b.attemptId))
     const shared = ordered.length > 1
     const sessionCost = costOf(session.parsed)
     ordered.forEach((attempt, i) => {
-      const from = i === 0 ? -Infinity : ms(attempt.runningAt ?? attempt.queuedAt) ?? attempt.startMs
+      const from = i === 0 ? -Infinity : sessionStart(attempt)
       const next = ordered[i + 1]
-      const to = next ? ms(next.runningAt ?? next.queuedAt) ?? next.startMs : Infinity
+      const to = next ? sessionStart(next) : Infinity
       const facts = windowFacts(session.parsed, from, to)
       attempt.transcript = true
       attempt.provider = facts.provider
@@ -722,16 +804,18 @@ export function detect({rows, stages, tickets, coverage, causes}, rules) {
 // ---------- assembly ----------
 
 const compact = (row, sharedCost) => {
-  const {startMs, inWindow, invalidTime, sessionCostUsd, afterWriting, ...rest} = row
+  const {startMs, inWindow, invalidTime, sessionCostUsd, afterWriting, verdict, ...rest} = row
   return {...rest, ...(sharedCost && row.costShared ? {sessionCostUsd} : {}),
     runMin: round(row.runMin, 2), queueMin: round(row.queueMin, 2), ownerWaitMin: round(row.ownerWaitMin, 2)}
 }
 
 /** Pure assembly: flows, transcripts index, rules and window in, insights object out. */
-export function buildInsights({files, index = null, rules, window = {since: null, until: null}, sharedCost = false}) {
+export function buildInsights({files, index = null, rules, window = {since: null, until: null}, sharedCost = false, runs = []}) {
   const {flows, unreadable} = parseFlows(files)
   const {attempts: all, flowInfo, delivered} = buildAttempts(flows, window, rules)
-  const enrichment = index ? enrichAttempts(all, index, {maxBytes: rules.limits.maxTranscriptBytes}) : {hashParts: [], skippedLarge: 0}
+  const buildParts = attachBuilds(all, runs)
+  const rounds = findRounds(all).filter(item => item.rows[0].inWindow)
+  const enrichment = index ? enrichAttempts(all, index, {maxBytes: rules.limits.maxTranscriptBytes, also: new Set(rounds.flatMap(item => item.rows))}) : {hashParts: [], skippedLarge: 0}
   const rows = all.filter(row => row.inWindow)
   const withSession = rows.filter(row => row.sessionId)
   // Local stages have no transcript, model or effort to record, so they are not part of these rates.
@@ -751,13 +835,14 @@ export function buildInsights({files, index = null, rules, window = {since: null
   const measured = deliveredTickets.filter(([, t]) => t.tokens.attempts > 0).map(([, t]) => t.tokens.total)
   const costed = deliveredTickets.filter(([, t]) => t.costUsd !== null).map(([, t]) => t.costUsd)
   const recommendations = detect({rows, stages, tickets, coverage, causes}, rules)
-  const inputHash = sha([...files.map(file => `flow:${file.path}:${sha(file.raw)}`), ...enrichment.hashParts].sort().join('\n'))
+  const inputHash = sha([...files.map(file => `flow:${file.path}:${sha(file.raw)}`), ...enrichment.hashParts, ...buildParts].sort().join('\n'))
   const observed = rows.map(row => row.queuedAt ?? row.endedAt).filter(Boolean).sort()
   const round4 = value => round(value)
   for (const key of ['transcriptRate', 'modelRate', 'effortRate']) coverage[key] = round4(coverage[key])
   const drift = baseDrift(all)
   return {
     ...(drift ? {baseDrift: drift} : {}),
+    ...(rounds.length ? {reviewRounds: roundMetrics(rounds)} : {}),
     schema, rulesVersion: rules.version, inputHash, window: {...window, observedFirst: observed[0] ?? null, observedLast: observed.at(-1) ?? null},
     counts: {flowFiles: files.length, unreadableFlowFiles: unreadable, tickets: Object.keys(tickets).length, deliveredTickets: deliveredTickets.length, attempts: rows.length,
       blockedFlows: Object.values(causes.flows).reduce((total, value) => total + value, 0)},
@@ -772,7 +857,8 @@ export function buildInsights({files, index = null, rules, window = {since: null
 export function computeInsights(crew, {home = homedir(), since = null, until = null, rulesFile, transcripts = true, sharedCost = false} = {}) {
   const rules = loadRules(rulesFile)
   const window = parseWindow({since, until})
-  return buildInsights({files: readFlowInputs(crew), index: transcripts ? indexTranscripts(home) : null, rules, window, sharedCost})
+  const runs = lines(readStateFile(join(crew, 'sessions', runCwdFile), {optional: true}) ?? '')
+  return buildInsights({files: readFlowInputs(crew), index: transcripts ? indexTranscripts(home) : null, rules, window, sharedCost, runs})
 }
 
 /** Every session id any flow of the project used, archived flows included. */
@@ -807,7 +893,7 @@ export function ticketFactSheet(insights, ticket) {
   return {
     schema, ticket, rulesVersion: insights.rulesVersion, inputHash: insights.inputHash, window: insights.window,
     summary: data,
-    attempts: attempts.map(row => ({attemptId: row.attemptId, stage: row.stage, agent: row.agent, outcome: row.outcome, tryIndex: row.tryIndex, returnIndex: row.returnIndex,
+    attempts: attempts.map(row => ({attemptId: row.attemptId, build: row.build, stage: row.stage, agent: row.agent, outcome: row.outcome, tryIndex: row.tryIndex, returnIndex: row.returnIndex,
       queuedAt: row.queuedAt, runningAt: row.runningAt, endedAt: row.endedAt, ownerWaitMin: row.ownerWaitMin, blockCause: row.blockCause ?? null,
       provider: row.provider ?? null, model: row.model ?? null, effort: row.effort ?? null, tokens: row.tokens ?? null, costUsd: row.costUsd ?? null,
       peakInput: row.peakInput ?? null, toolCalls: row.toolCalls ?? null, largestToolOutputBytes: row.largestToolOutputBytes ?? null, sessionId: row.sessionId, source: row.source})),
@@ -831,6 +917,12 @@ export function renderMarkdown(insights) {
   }
   const drift = insights.baseDrift
   if (drift) lines.push('', '## Base drift', '', `Re-runs after the writing stage ${drift.reruns}: only the base ${drift.baseOnly}, base and work ${drift.mixed}, without data ${drift.withoutData} · refreshes before review ${drift.refreshes}`)
+  if (insights.reviewRounds) {
+    lines.push('', '## Review rounds', '', '| Stage | Build | Session | Rounds | Tickets | Measured | Cache write mean | Cache write median | Cache read mean |', '|---|---|---|---|---|---|---|---|---|')
+    for (const g of insights.reviewRounds) {
+      lines.push(`| ${g.stage} | ${g.build} | ${g.continued ? 'continued' : 'new'} | ${g.rounds} | ${g.tickets} | ${g.measured} | ${num(g.cacheWrite.mean)} | ${num(g.cacheWrite.median)} | ${num(g.cacheReadMean)} |`)
+    }
+  }
   lines.push('', '## Block causes', '','| Cause | Flows | Attempts |', '|---|---|---|')
   const causes = [...new Set([...Object.keys(insights.blockCauses.flows), ...Object.keys(insights.blockCauses.attempts)])].sort()
   for (const cause of causes) lines.push(`| ${cause} | ${insights.blockCauses.flows[cause] ?? 0} | ${insights.blockCauses.attempts[cause] ?? 0} |`)
