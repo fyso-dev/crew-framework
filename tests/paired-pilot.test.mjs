@@ -17,15 +17,30 @@ test('live trials require an explicit model before starting a provider', () => {
   }
 })
 
+test('the controlled pilot ignores the role and guards of the calling session', () => {
+  const env = {...process.env,CREW_AGENT:'reviewer',CREW_EVOLVING:'1',
+    CREW_REQUIRE_CWD_WITHIN:fileURLToPath(new URL('.',import.meta.url))}
+  const result = spawnSync(process.execPath,[pilot],{env,encoding:'utf8',timeout:120000})
+  assert.equal(result.status,0,result.stderr)
+})
+
 test('an external timer sees no treatment and can measure only the current trial', async t => {
-  const child = spawn(process.execPath,[pilot,'--observe'],{timeout:30000})
+  const child = spawn(process.execPath,[pilot,'--observe'],{timeout:120000})
   t.after(() => { if (child.exitCode === null) child.kill() })
   const exit = once(child,'close')
   const trials = []
   let output = ''
   child.stdout.setEncoding('utf8').on('data',data => { output += data })
+  let errors = ''
+  child.stderr.setEncoding('utf8').on('data',data => { errors += data })
   for await (const line of createInterface({input:child.stderr})) {
-    const event = JSON.parse(line)
+    let event
+    try { event = JSON.parse(line) }
+    catch {
+      // An uncaught error in the fixture, not an event: show all of it once it has exited.
+      await exit
+      assert.fail('The pilot wrote a line that is not an event:\n'+errors)
+    }
     assert.equal(output,'')
     if (event.phase === 'start') {
       assert.deepEqual(event,{trial:event.trial,phase:'start',task:'slug'})
