@@ -467,7 +467,10 @@ test('with commitHooks the correction is committed by the repository hooks with 
     new RegExp('^Hooks-Verified: ' + outcome.candidate.tree + ' \\d+$'))
   assert.equal(f.row().pullRequest.validated, sha)
   assert.equal(f.pushes(), 1)
-  // Neither the checkout of the person nor the worktree of the run moved.
+  // Neither the checkout of the person nor the worktree of the run moved. Since 2.56, Git also
+  // records a push to the URL of origin in its tracking ref: that one may hold the published commit.
+  const tracking = 'refs/remotes/origin/' + branch
+  if (f.git('for-each-ref', tracking)) before[4] = [...before[4].split('\n'), tracking + ' ' + sha].sort().join('\n')
   assert.deepEqual(own(), before)
   assert.equal(f.git('-C', workspace.cwd, 'symbolic-ref', 'HEAD'), 'refs/heads/crew/pr')
   assert.equal(f.git('-C', workspace.cwd, 'rev-parse', 'HEAD'), head)
