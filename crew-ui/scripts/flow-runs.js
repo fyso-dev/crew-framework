@@ -127,7 +127,7 @@ function flowAudit(item) {
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI','waiting-human':'Espera tu respuesta','human-answer':'Respuesta enviada',
     'plan-approved':'Plan aprobado','plan-published':'Plan publicado en el issue','plan-restored':'Plan restaurado',discarded:'Diseño descartado',
     'exit-recovered':'Salida original revalidada','dagu-reconciled':'Ejecución de Dagu reemplazada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
-    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',escalated:'Se sube el modelo o el esfuerzo para el reintento','base-refresh':'La base cambió: la etapa se repite antes de revisar',returned:'Retorno a un paso previo',completed:'Flujo completado'};
+    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',escalated:'Se sube el modelo o el esfuerzo para el reintento','base-refresh':'La base cambió: la etapa se repite antes de revisar',undecided:'El comando no pudo decidir: sigue el agente',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');
     const after = event.event.startsWith('completion-');

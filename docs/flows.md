@@ -176,11 +176,22 @@ A flow whose local stage has no command does not start. The run pins the command
 |---|---|
 | Exit 0 | `OK` |
 | Exit 3 | `REJECTED`, which follows `onRejected` |
+| Exit 4 on a step with `"fallback": true` | Undecided: the stage runs again with its agent |
 | Any other exit, a signal, or it cannot start | `BLOCKED` |
 
 The end of its standard output and error (16384 characters each) is the stage's handoff or blocked report. Lines starting with `CREW_` are quoted, so the command cannot write its own result. With a strict policy, an `OK` or `REJECTED` command must print the evidence as the last line of its standard output: `CREW_EVIDENCE: {"summary":"..."}` with the fields the stage requires.
 
-There is no fallback to a model. For a case the command cannot decide, block so a person looks, or reject to a model stage. Retries and returns run the command again, so it must be safe to repeat, and it holds its agent slot while it runs, so it should not wait on anything for long.
+### Using a model only when the command cannot decide
+
+```json
+{"status":"sync","agent":"workflow","engine":"local","fallback":true,"onRejected":"dev"}
+```
+
+With `fallback`, exit 4 means the command could not decide. Crew queues a new attempt of the same stage as a Claude session of the step's `agent`, with the model and effort the [routing](#model-and-effort) gave that role when the run started. Its prompt keeps the stage's instruction, the protocol and the owner's words, and replaces the task request, the plan and the previous handoff with the end of the command's report (up to 1000 characters, redacted and quoted as data). The result of that session is the stage's result.
+
+Exits 0 and 3 launch no model, and neither does any other failure: a crash or a command that cannot start blocks the stage. The model attempt gets one turn per run of the command: a retry, a return or a relaunch runs the command again first, while a CI wait resumes the same session. `fallback` is a boolean, valid only with `"engine": "local"`.
+
+Without `fallback`, exit 4 blocks like any other failure. For a case the command cannot decide, block so a person looks, reject to a model stage, or opt in with `fallback`. Retries and returns run the command again, so it must be safe to repeat, and it holds its agent slot while it runs, so it should not wait on anything for long.
 
 The command runs with your user account. An earlier stage can change a script of the checkout that the command runs, as with [`agentCommands`](#commands-a-stage-may-run): keep it outside what agents edit if that matters. **Costos** shows these attempts as model `local` with zero tokens and cost.
 
