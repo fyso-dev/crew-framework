@@ -26,8 +26,19 @@ if (plan.print) console.log(plan.print)
 if (plan.hold) { fs.writeFileSync('held',String(process.pid)); setInterval(() => {},1000) }
 else process.exitCode = plan.exit ?? 0
 `
+// bin/crew of a project with ticket worktrees: logs, then runs the real crew.mjs inside the ticket's worktree.
+const binCrew = `#!/usr/bin/env bash
+set -euo pipefail
+ticket="$1"; shift
+workspace="$(cd "$(dirname "$0")/.." && pwd -P)"
+printf '%s %s\\n' "$ticket" "$*" >> "$workspace/adapter.log"
+shift
+export CREW_SESSION="$ticket"
+cd "$workspace/worktrees/$ticket"
+exec node "$CREW_REPO/crew.mjs" run --state-root "$workspace" --cwd "$PWD" "$@"
+`
 
-async function project(t,{steps = [sync,then],flowPolicy = {},commands} = {}) {
+async function project(t,{steps = [sync,then],flowPolicy = {},commands,ticket} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-local-stage-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew')
   await mkdir(workspace)
@@ -37,7 +48,17 @@ async function project(t,{steps = [sync,then],flowPolicy = {},commands} = {}) {
   await mkdir(join(state,'agents'),{recursive:true})
   for (const role of ['developer','reviewer','supervisor']) await writeFile(join(state,'agents',role + '.md'),'# Fixture')
   await mockDagu(t,state)
-  await writeFile(join(workspace,'stage.cjs'),script)
+  const etendo = Boolean(ticket), key = ticket ?? task
+  // Without a ticket the stages run from the project root.
+  const cwd = etendo ? join(workspace,'worktrees',ticket) : workspace
+  if (etendo) {
+    env.CREW_REPO = fileURLToPath(new URL('..',import.meta.url))
+    await mkdir(join(workspace,'bin'))
+    await writeFile(join(workspace,'bin','crew'),binCrew,{mode:0o755})
+    await mkdir(cwd,{recursive:true})
+    execFileSync('git',['init','-q'],{cwd,stdio:'pipe'})
+  }
+  await writeFile(join(cwd,'stage.cjs'),script)
   const localStages = commands ?? Object.fromEntries(['dev','review'].map(status => [status,[process.execPath,'stage.cjs',status]]))
   const configure = value => writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy,localStages:value}))
   await configure(localStages)
@@ -55,9 +76,9 @@ async function project(t,{steps = [sync,then],flowPolicy = {},commands} = {}) {
     await rm(root,{recursive:true,force:true,maxRetries:5})
   })
   const view = async () => (await flowViews(state))[0]
-  const read = name => readFile(join(workspace,name),'utf8')
+  const read = name => readFile(join(cwd,name),'utf8')
   const dispatch = async () => {
-    const errors = [], launch = createDispatcher({workspace,state,env})
+    const errors = [], launch = createDispatcher({workspace,state,env,etendo})
     await runDue({state,workspace,now:() => Date.now() + 1000,dispatch:async job => {
       try {
         const result = await launch(job)
@@ -69,9 +90,9 @@ async function project(t,{steps = [sync,then],flowPolicy = {},commands} = {}) {
   }
   return {
     workspace, state, view, read, configure, dispatch, until, alive,
-    plan:(status,value) => writeFile(join(workspace,status + '.json'),JSON.stringify(value)),
-    start:() => startFlow({workspace,state,flow:'delivery',task,prompt:'Sync the state'}),
-    record:async () => JSON.parse(await read(join('.crew','flows',task + '.json'))),
+    plan:(status,value) => writeFile(join(cwd,status + '.json'),JSON.stringify(value)),
+    start:() => startFlow({workspace,state,flow:'delivery',task:key,prompt:'Sync the state',etendo}),
+    record:async () => JSON.parse(await readFile(join(state,'flows',key + '.json'),'utf8')),
     async stage() {
       await dispatch()
       await until(() => !pids.some(alive),'the stage process to end')
@@ -79,8 +100,8 @@ async function project(t,{steps = [sync,then],flowPolicy = {},commands} = {}) {
       return view()
     },
     async log() {
-      const {sessionId} = JSON.parse(await read(join('.crew','flows',task + '.json')))
-      return read(join('.crew','operator-chat',task + '-' + sessionId + '.log'))
+      const {sessionId} = JSON.parse(await readFile(join(state,'flows',key + '.json'),'utf8'))
+      return readFile(join(state,'operator-chat',key + '-' + sessionId + '.log'),'utf8')
     },
   }
 }
@@ -95,6 +116,18 @@ test('local stages complete a flow with their commands and no model', async t =>
   assert.match((await p.record()).handoff,/State synced\./)
   assert.equal((await p.stage()).status,'completed')
   assert.equal(await p.read('runs.log'),'dev local ' + task + '\nreview local ' + task + '\n')
+})
+
+test('local stages run in the worktree of their ticket, through its bin/crew and with no model', async t => {
+  const p = await project(t,{ticket:'ETP-1'})
+  await p.plan('dev',{print:'State synced.'})
+  await p.start()
+  assert.notEqual((await p.stage()).status,'blocked')
+  assert.equal((await p.record()).step,2)
+  assert.equal((await p.stage()).status,'completed')
+  // The script and its log exist only in the worktree, so the commands ran there.
+  assert.equal(await p.read('runs.log'),'dev local ETP-1\nreview local ETP-1\n')
+  assert.match(await readFile(join(p.workspace,'adapter.log'),'utf8'),/^ETP-1 run -- claude-/)
 })
 
 test('exit 3 returns the flow and any other failure blocks it until a retry', async t => {
@@ -152,6 +185,8 @@ test('a local stage is refused without its command, with a model option or with 
   for (const extra of [{model:'sonnet'},{interactive:true},{plan:true},{agent:'supervisor'},{engine:'shell'}])
     await assert.rejects(saveFlow({workspace:p.workspace,state:p.state,flow:'other',mode:'create',steps:[{...sync,...extra}]}),
       /Invalid flow definition/,JSON.stringify(extra))
+  await assert.rejects(saveFlow({workspace:p.workspace,state:p.state,flow:'other',mode:'create',steps:[{...sync,plan:true}]}),
+    /the plan stage cannot be interactive or use an engine/)
   for (const value of [{dev:'node x'},{dev:[]},{dev:['']},{dev:['a\nb']},{dev:['x'.repeat(201)]},{dev:Array(21).fill('x')},{nope:['x']},[]]) {
     await p.configure(value)
     await assert.rejects(p.start(),/workflow\.json/,JSON.stringify(value))
