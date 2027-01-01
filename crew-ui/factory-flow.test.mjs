@@ -76,7 +76,8 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
       if (value) return value
     }
     const {sessionId} = JSON.parse(await readFile(join(state,'flows',task + '.json'),'utf8'))
-    assert.fail('Timed out: ' + what + '\n' + JSON.stringify((await flowViews(state))[0].factory) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
+    const [{status,reason,factory}] = await flowViews(state)
+    assert.fail('Timed out: ' + what + '\n' + JSON.stringify({status,reason,factory}) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
   }
   t.after(async () => {
     await rm(join(root,'hold'),{force:true})

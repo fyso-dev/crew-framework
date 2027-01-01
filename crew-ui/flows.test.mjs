@@ -3,7 +3,8 @@ import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
-import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises'
+import fs, {appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises'
+import {syncBuiltinESMExports} from 'node:module'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -317,6 +318,48 @@ for (const result of ['OK','UNKNOWN']) {
     await assert.rejects(p.retry(p.attemptId))
   })
 }
+
+// The stage logs its end and exits right after Crew reads a log that still shows it running.
+for (const [end,status,step] of [['END exit=0','queued',2],['FAIL exit=1','blocked',1],[null,'blocked',1]]) {
+  test('a process that ends after the log read, with '+(end ?? 'no exit'),async t => {
+    const p = await invocation(t)
+    await p.bind(p.id)
+    await writeFile(p.log,p.line('START'))
+    const read = fs.readFile
+    let ended = false
+    t.mock.method(fs,'readFile',async (path,...args) => {
+      const text = await read(path,...args)
+      if (path === p.log && !ended) {
+        ended = true
+        if (end) await appendFile(p.log,p.line(end))
+      }
+      return text
+    })
+    syncBuiltinESMExports()
+    try { await advanceFlows(p.state) }
+    finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+    assert.ok(ended)
+    const run = await p.view()
+    assert.deepEqual([run.status,run.step],[status,step])
+    if (status === 'blocked') assert.equal(run.reason,'No verified successful stage exit')
+  })
+}
+
+test('a pid that exists but cannot be identified is checked again, not blocked',async t => {
+  const p = await invocation(t)
+  await writeFile(p.log,p.line('START'))
+  const kill = process.kill
+  // The fixture pid has no process, so ps finds nothing; signal 0 says it exists, as when ps itself fails.
+  const mock = t.mock.method(process,'kill',(pid,signal) => signal === 0 || kill(pid,signal))
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'running')
+  mock.mock.restore()
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'blocked')
+})
 
 test('an older exit cannot close the latest live invocation',async () => {
   const {latestRun} = await import('./run-label.mjs')
