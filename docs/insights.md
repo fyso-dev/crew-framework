@@ -111,7 +111,7 @@ Thresholds live in `insights-rules.json` under `detectors`. Each recommendation 
 
 ## Feeding the improvement lifecycle
 
-The background loop (`token-background.mjs scan`) recomputes insights when the flows, the referenced transcripts or the rules changed, and at most every ten minutes (`insights-state.json` keeps the fingerprint). `improvements.json` then gains plans of kind `insight-<detector>` keyed `detector/stage/cause`:
+The background loop (`token-background.mjs scan`) recomputes insights when the flows, the referenced transcripts or the rules changed, and at most every ten minutes (`insights-state.json` keeps the fingerprint). The dashboard server does the same, hourly, in a project with a [median ticket budget](flows.md#token-limits), without touching `improvements.json`. In the loop, `improvements.json` then gains plans of kind `insight-<detector>` keyed `detector/stage/cause`:
 
 1. A recommendation with a `success` criterion (never one about the `unclassified` cause, which asks for labeling) opens a `trial` with a baseline and a target fixed at that moment (at most three new plans per scan and one per detector; none while a plan for the key is open or was closed within `trial.cooldownDays`).
 2. Each trial stores the `rulesVersion` it was opened under. If the rules version changes, it is closed as `expired` with `closeReason: rules-version-changed` instead of being judged, because its baseline and target were defined by other rules.

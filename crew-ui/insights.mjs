@@ -39,7 +39,7 @@ function percentile(list, p) {
   const sorted = sortedNumbers(list)
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))]
 }
-const median = list => percentile(list, 0.5)
+export const median = list => percentile(list, 0.5)
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 const bump = (counts, key, by = 1) => { counts[key] = (counts[key] ?? 0) + by }
 const topKey = counts => Object.entries(counts).sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))[0]?.[0] ?? null
@@ -950,6 +950,38 @@ export function writeInsights(dir, insights) {
   mkdirSync(dir, {recursive: true, mode: 0o700})
   atomic(join(dir, 'insights.json'), stringify(insights))
   atomic(join(dir, 'insights.md'), renderMarkdown(insights))
+}
+
+const refreshInterval = 10 * 60000
+const stored = file => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
+
+/**
+ * Recomputes the stored report only when its inputs changed, and at most every ten minutes. It never throws for a
+ * failed computation: the error is kept in insights-error.json, handed to onError and the previous report returned.
+ */
+export function refreshInsights(crew, {home = homedir(), onError} = {}) {
+  const dir = join(crew, 'optimization')
+  const stateFile = join(dir, 'insights-state.json')
+  const reportFile = join(dir, 'insights.json')
+  const save = (file, value) => atomic(file, JSON.stringify(value, null, 2) + '\n')
+  try {
+    mkdirSync(dir, {recursive: true, mode: 0o700})
+    const prior = stored(stateFile)
+    const report = stored(reportFile)
+    const current = fingerprint(crew, {home})
+    if (report && prior?.fingerprint === current) return report
+    if (report && prior && Date.now() - prior.computedAt < refreshInterval) return report
+    const started = Date.now()
+    const insights = computeInsights(crew, {home})
+    const same = report && report.inputHash === insights.inputHash && report.rulesVersion === insights.rulesVersion
+    if (!same) writeInsights(dir, insights)
+    save(stateFile, {fingerprint: current, inputHash: insights.inputHash, computedAt: started, durationMs: Date.now() - started})
+    return same ? report : insights
+  } catch (error) {
+    onError?.(error)
+    save(join(dir, 'insights-error.json'), {error: String(error.message ?? error).slice(0, 300)})
+    return stored(reportFile)
+  }
 }
 
 export function renderTicketText(sheet) {

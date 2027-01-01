@@ -4,7 +4,7 @@
 import {readFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {dirname, join} from 'node:path'
-import {buildAttempts, enrichAttempts, indexTranscripts, loadRules, readFlowInputs} from './insights.mjs'
+import {buildAttempts, enrichAttempts, indexTranscripts, loadRules, median, readFlowInputs} from './insights.mjs'
 
 export const sessionCapReason = 'Session input cap exceeded'
 export const ticketBudgetReason = 'Ticket token budget exceeded'
@@ -38,11 +38,25 @@ export function launchLimits({sessionInputTokens: cap, commandOutputChars: chars
   }
 }
 
-// Read from the stored insights: transcripts of other tickets are never recomputed at launch.
+// The autopilot names later rounds of a ticket `<key>-r2`, `<key>-r3`. They are all the same ticket.
+const ticketKey = task => task.replace(/-r\d{1,3}$/, '')
+
+// Read from the stored insights: transcripts of other tickets are never recomputed at launch. The report lists
+// each round apart, so they are added up here to compare a whole ticket with whole tickets.
 function deliveredMedian(state) {
   try {
-    const data = JSON.parse(readFileSync(join(state, 'optimization', 'insights.json'), 'utf8')).perDeliveredTicket
-    return data?.withTokens >= minDelivered && data.medianTokens > 0 ? data.medianTokens : null
+    const {tickets} = JSON.parse(readFileSync(join(state, 'optimization', 'insights.json'), 'utf8'))
+    const whole = new Map()
+    for (const [name, round] of Object.entries(tickets)) {
+      const ticket = whole.get(ticketKey(name)) ?? {delivered: false, attempts: 0, total: 0}
+      ticket.delivered ||= round.delivered === true
+      ticket.attempts += round.tokens?.attempts ?? 0
+      ticket.total += round.tokens?.total ?? 0
+      whole.set(ticketKey(name), ticket)
+    }
+    const totals = [...whole.values()].filter(ticket => ticket.delivered && ticket.attempts > 0).map(ticket => ticket.total)
+    const middle = totals.length >= minDelivered ? median(totals) : null
+    return middle > 0 ? middle : null
   } catch { return null }
 }
 
@@ -52,9 +66,6 @@ export function ticketBudget(state, limits) {
   const budgets = [limits.ticketTokens, median && Math.floor(limits.ticketMedianRatio * median)].filter(Boolean)
   return budgets.length ? Math.min(...budgets) : null
 }
-
-// The autopilot names later rounds of a ticket `<key>-r2`, `<key>-r3`. They are all the same ticket.
-const ticketKey = task => task.replace(/-r\d{1,3}$/, '')
 
 /** The flows of one ticket and their attempts, every round, archived and discarded run included, oldest attempt first. */
 function ticketHistory(state, task, home) {

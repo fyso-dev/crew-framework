@@ -12,7 +12,7 @@ import {advanceCiWaits, advanceFlows, discardFlow, flowViews, retryFlow, saveFlo
 import {listHumanActions} from './human-actions.mjs'
 import {buildInsights, loadRules, readFlowInputs, renderMarkdown} from './insights.mjs'
 import {writeLaunchRecord} from './operator.mjs'
-import {runDue} from './scheduler.mjs'
+import {refreshInWorker, runDue} from './scheduler.mjs'
 import {workflow} from './task-status.mjs'
 import {launchLimits, limitBreach, sessionCapReason,ticketBudget, ticketBudgetReason} from './token-limits.mjs'
 
@@ -86,14 +86,32 @@ test('command output size has the range Claude Code accepts, and the cap sets th
 test('the lower budget applies, and the median needs five delivered tickets', async t => {
   const state = await mkdtemp(join(tmpdir(),'crew-median-'))
   t.after(() => rm(state,{recursive:true, force:true}))
-  const stored = withTokens => writeFile(join(state,'optimization','insights.json'),
-    JSON.stringify({perDeliveredTicket:{withTokens,medianTokens:100}}))
+  // One round is `[name, tokens, delivered]`, as the report lists it.
+  const stored = rounds => writeFile(join(state,'optimization','insights.json'), JSON.stringify({tickets:Object.fromEntries(
+    rounds.map(([name,total,delivered]) => [name,{delivered,tokens:{total,attempts:1}}]))}))
   await mkdir(join(state,'optimization'))
-  await stored(4)
   assert.equal(ticketBudget(state,{ticketMedianRatio:2}),null)
-  await stored(5)
+  const four = [['a-1',50,true],['a-2',60,true],['a-3',40,false],['a-3-r2',60,true],['a-4',200,true],['open',900,false]]
+  await stored(four)
+  assert.equal(ticketBudget(state,{ticketMedianRatio:2}),null)
+  // With five tickets the median of the whole totals (50, 60, 100, 200, 300) is 100; by rounds it would be 60.
+  await stored([...four,['a-5',300,true]])
   assert.equal(ticketBudget(state,{ticketMedianRatio:2}),200)
   assert.equal(ticketBudget(state,{ticketMedianRatio:2,ticketTokens:150}),150)
+})
+
+test('a project that never ran the report gets its median from the worker, and the ticket over it pauses', async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  for (const name of [1,2,3,4,5].map(number => 'done-' + number)) {
+    await startFlow({...p.options,task:name})
+  }
+  for (let pass = 0; pass < 6; pass++) await p.stage(1000)
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({limits:{ticketMedianRatio:0.5}}))
+  assert.equal(ticketBudget(p.state,{ticketMedianRatio:0.5}),null)
+  await refreshInWorker(p.state,{home:process.env.HOME})
+  assert.equal(ticketBudget(p.state,{ticketMedianRatio:0.5}),1000)
+  assert.equal(limitBreach(p.state,{task,steps,step:2},{ticketMedianRatio:0.5}).kind,'ticket')
 })
 
 test('a session over the cap pauses the next stage, and only a person continues it', async t => {
