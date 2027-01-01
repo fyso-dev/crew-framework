@@ -163,6 +163,7 @@ const messages = {
   'Flow reservation changed':'La reserva del flujo cambió. Actualiza y vuelve a intentar.',
   'Invalid flow job':'El trabajo programado del flujo no es válido. Actualiza y vuelve a intentar.',
   'Invalid answer resume reservation':'La respuesta no corresponde a la sesión reservada. Actualiza y vuelve a intentar.',
+  'Invalid review resume reservation':'La nueva ronda de revisión no corresponde a la sesión reservada. Actualiza y vuelve a intentar.',
   'Task status changed before launch':'El estado de la tarea cambió antes de iniciar la etapa. Vuelve a intentar.',
   'Reserved flow adapter changed':'Cambió el adaptador de lanzamiento de la tarea. Revisa CREW_LAUNCH_ADAPTERS.',
   'Invalid conversation record':'El registro de la conversación está dañado. Revisa .crew/flows/.',

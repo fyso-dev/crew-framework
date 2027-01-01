@@ -18,6 +18,8 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 **Designed flows.** A flow can start from a requirement and talk with a person before any code exists. `flow-templates.mjs` holds the templates Crew ships and how a project extends them. `human-wait.mjs` records the questions and answers of an interactive stage, and `plan-approval.mjs` holds the plan file, its header and its approval. `issue-origin.mjs` reads the `issues` settings and publishes the plan through `issue-jira.mjs` or `issue-github.mjs`. `new-task.mjs` turns a requirement into an issue, a workspace and a design run, with a journal per request. `design-http.mjs` serves the page's routes for all of it and `design-messages.mjs` words their errors in Spanish. See [approving a design](../docs/flows.md#approving-a-design), [new tasks](../docs/launch-adapters.md#new-tasks) and the [dashboard guide](../docs/operator-chat.md#designs-and-new-tasks).
 
+`review-round.mjs` decides whether a returned [review](../docs/flows.md) continues its conversation: which attempt, and whether its cache is still warm.
+
 `stage-plan.mjs` holds the plan of a [plan stage](../docs/flows.md#a-plan-stage): how it is read from the answer, Crew's copy and what later stages receive. `scripts/stage-plan.js` shows it in the task.
 
 `flow-errors.mjs` decides which [errors of a flow](../docs/flows.md#errors-while-crew-checks-a-flow) are retried, and words their timeline cause and log line.

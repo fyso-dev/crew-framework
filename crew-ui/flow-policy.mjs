@@ -49,6 +49,19 @@ export const validHumanResume = value => record(value) && Object.keys(value).len
 const sameHumanResume = (left,right) => validHumanResume(left) && validHumanResume(right) &&
   left.sessionId === right.sessionId && left.previousJobId === right.previousJobId && left.round === right.round
 
+// A review that returns to the work it rejected goes on in its conversation: the same two names as a CI resume.
+export const validRoundResume = validCiResume
+
+// The ways a reserved attempt may go on in an earlier conversation. A job and its run have at most one of them.
+export const continuations = {
+  ciResume:{valid:validCiResume, same:sameCiResume, label:'CI'},
+  humanResume:{valid:validHumanResume, same:sameHumanResume, label:'answer'},
+  roundResume:{valid:validRoundResume, same:sameCiResume, label:'review'},
+}
+export const continuationKinds = value => Object.keys(continuations).filter(kind => Object.hasOwn(value,kind))
+// By value, as an earlier attempt is read with the current run's continuation blanked out.
+export const continuationOf = value => Object.keys(continuations).map(kind => value[kind]).find(Boolean)
+
 // Each prefix is later written into a Claude Code Bash(<prefix>:*) rule, so it holds plain words only: nothing a rule or
 // a shell would read as a quote, wildcard, list or operator.
 const commandWords = /^[A-Za-z0-9._\/:=@+-]+(?: [A-Za-z0-9._\/:=@+-]+)*$/
@@ -295,11 +308,11 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
   const run = await reservation(state,job.origin?.session)
   const requiresNativeId = usesDagu(run) || policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
   const {kind,agent,session,model,sessionId} = job.target
-  const ci = Object.hasOwn(job,'ciResume'), human = Object.hasOwn(job,'humanResume')
-  const resuming = ci || human
+  const [continued,...extra] = continuationKinds(job)
+  const resuming = Boolean(continued)
   if (!job.id || kind !== (resuming ? 'claude-session' : 'new-session') || (policy.requireBoard && !run.board)) deny('Invalid flow job')
-  const invalid = 'Invalid reserved ' + (human ? 'answer' : 'CI') + ' continuation'
-  if (resuming && ((ci && human) || job.flow !== true || Object.hasOwn(job,'completion') || Object.hasOwn(job,'recurrence') ||
+  const invalid = 'Invalid reserved ' + continuations[continued]?.label + ' continuation'
+  if (resuming && (extra.length || job.flow !== true || Object.hasOwn(job,'completion') || Object.hasOwn(job,'recurrence') ||
       Object.hasOwn(job,'onlyIfBoardChanged'))) deny(invalid)
   if (job.completion === true && !job.flow && run.status === 'completed' && daguComplete(run) && model === 'sonnet' &&
       job.target.effort === undefined &&
@@ -310,19 +323,19 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
       stageModel(run) !== model || stageEffort(run) !== job.target.effort || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
   if (resuming) {
-    const [kind,other,sameResume] = human ? ['humanResume','ciResume',sameHumanResume] : ['ciResume','humanResume',sameCiResume]
-    const resume = job[kind]
-    if (!sameResume(resume,run[kind]) || Object.hasOwn(run,other) || !uuidPattern.test(job.id) ||
+    const resume = job[continued]
+    if (!continuations[continued].same(resume,run[continued]) || continuationKinds(run).length !== 1 || !uuidPattern.test(job.id) ||
         job.id === resume.previousJobId || job.id === job.nativeId || job.nativeId !== sessionId || job.nativeId !== resume.sessionId ||
         !waitingDagu(run) || run.grant || run.approval || job.prompt?.includes('CREW_APPROVAL_GRANT:') || agent === 'supervisor')
       deny(invalid)
     if (!checkpoint) return
-    const {verifyCiResume,verifyHumanResume} = await import('./flows.mjs')
-    const priorLaunch = await (human ? verifyHumanResume : verifyCiResume)(state,run,job)
+    const {verifyCiResume,verifyHumanResume,verifyRoundResume} = await import('./flows.mjs')
+    const verify = {ciResume:verifyCiResume, humanResume:verifyHumanResume, roundResume:verifyRoundResume}[continued]
+    const priorLaunch = await verify(state,run,job)
     await verifyFlowCheckpoint(state, run)
     return priorLaunch
   }
-  if (Object.hasOwn(run,'ciResume') || Object.hasOwn(run,'humanResume')) deny('Flow reservation changed')
+  if (continuationKinds(run).length) deny('Flow reservation changed')
   if (run.grant || job.prompt?.includes('CREW_APPROVAL_GRANT:')) {
     const {verifyApprovalGrant} = await import('./approvals.mjs')
     await verifyApprovalGrant(state,run,job)
@@ -333,16 +346,16 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
 // A continuation may start only from the scheduler's active claim. Matching
 // the flow snapshot alone cannot authorize an independently supplied prompt.
 export async function verifyClaimedResume(state,job) {
-  const human = Object.hasOwn(job,'humanResume')
-  const [kind,other,sameResume] = human ? ['humanResume','ciResume',sameHumanResume] : ['ciResume','humanResume',sameCiResume]
-  const missing = 'Missing matching scheduler claim for ' + (human ? 'answer' : 'CI') + ' continuation'
+  const [kind = 'ciResume'] = continuationKinds(job)
+  const {same:sameResume,label} = continuations[kind]
+  const missing = 'Missing matching scheduler claim for ' + label + ' continuation'
   if (!uuidPattern.test(job.id ?? '')) deny(missing)
   const {claimPath} = await import('./scheduler.mjs')
   const path = await claimPath(state,job.id)
   const claim = await privateJson(path).catch(error => { if (error.code === 'ENOENT') return null; throw error })
   if (!claim?.dispatchStartedAt || claim.id !== job.id || claim.flow !== true ||
       claim.origin?.session !== job.origin?.session || claim.nativeId !== job.nativeId || claim.prompt !== job.prompt ||
-      Object.hasOwn(claim,other) || Object.hasOwn(job,other) || !sameResume(claim[kind],job[kind]) ||
+      continuationKinds(claim).length !== 1 || continuationKinds(job).length !== 1 || !sameResume(claim[kind],job[kind]) ||
       ['kind','agent','model','effort','adapter','session','sessionId'].some(key => claim.target?.[key] !== job.target[key]))
     deny(missing)
 }

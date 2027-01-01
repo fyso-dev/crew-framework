@@ -9,7 +9,7 @@ import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, continuationKinds, continuationOf, guardsSession, policyFor, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { liveLogPosition } from '../tools/live-log.mjs'
@@ -97,8 +97,8 @@ export async function launch(options) {
     if (flow) {
       if (!flowJob || flowJob.target.session !== ticket || flowJob.target.agent !== agent ||
           flowJob.target.model !== model || flowJob.target.effort !== effort || flowJob.prompt !== options.prompt ||
-          (resume ? (Boolean(flowJob.ciResume) === Boolean(flowJob.humanResume) || options.sessionId !== flowJob.nativeId || newSessionId !== undefined) :
-            (Object.hasOwn(flowJob,'ciResume') || Object.hasOwn(flowJob,'humanResume') || flowJob.nativeId !== newSessionId)))
+          (resume ? (continuationKinds(flowJob).length !== 1 || options.sessionId !== flowJob.nativeId || newSessionId !== undefined) :
+            (continuationKinds(flowJob).length > 0 || flowJob.nativeId !== newSessionId)))
         throw Error('Expected the exact reserved flow attempt')
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
@@ -194,10 +194,10 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     cwd = await contained(root, placed.cwd, 'Launch directory')
     exception = placed.exception ?? null
   }
-  const previousJobId = (flowJob?.humanResume ?? flowJob?.ciResume)?.previousJobId
-  // A conversation with a person is resumed round after round, so its prior launch may itself be a resume, but
-  // only the one recorded for the named attempt. A CI wait still resumes an original launch only.
-  const resumedPrior = previousLaunch?.resume && !(flowJob?.humanResume && previousLaunch.flowJobId === previousJobId)
+  const previousJobId = flowJob ? continuationOf(flowJob)?.previousJobId : undefined
+  // A conversation with a person or a review goes on round after round, and a review may wait for CI in any of them,
+  // so the prior launch may itself be a resume, but only the one recorded for the named attempt.
+  const resumedPrior = previousLaunch?.resume && previousLaunch.flowJobId !== previousJobId
   if (flow && resume && (!priorLaunch || !previousLaunch || resumedPrior || previousLaunch.trustedSupervisor ||
       (previousLaunch.flowJobId ?? previousJobId) !== (priorLaunch.flowJobId ?? previousJobId) || previousLaunch.pid !== priorLaunch.pid ||
       previousLaunch.started !== priorLaunch.started || previousLaunch.ticket !== scope || previousLaunch.sessionId !== sessionId ||
@@ -269,10 +269,6 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
       roleLines,
-      commands.length && 'You may run these shell commands, each with any further arguments: ' +
-        commands.map(command => '`' + command + '`').join(', ') + '. Run one per call.' +
-        (agentCommands.length ? ' Nobody can approve any other command in this session: if the stage cannot be ' +
-          'verified without one, report it as blocked.' : ''),
       'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session. A manual proposal is work an agent applies after the owner accepts: title is the decision in one plain sentence in the owner\'s language without jargon, why two short sentences, instructions complete, self-contained and addressed to that agent.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
@@ -280,6 +276,11 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       scheduledBoardReview && checked && 'Verify the board revision returned by the tool equals ' + checked +
         ' before summarizing. On a mismatch, report both revisions and stop the review.',
       boardReview && 'Submit the advisory with crew_board_submit_review once for the verified revision before returning your final JSON.',
+      // Last: a command may name the task, and what comes before it is the same for every task of a role.
+      commands.length && 'You may run these shell commands, each with any further arguments: ' +
+        commands.map(command => '`' + command + '`').join(', ') + '. Run one per call.' +
+        (agentCommands.length ? ' Nobody can approve any other command in this session: if the stage cannot be ' +
+          'verified without one, report it as blocked.' : ''),
     ].filter(Boolean).join('\n')
     const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
     if (boardReview) reviewConfig = await boardReviewMcpConfig({workspace:workspaceReal,state,ticket:scope,sessionId:id,env})
