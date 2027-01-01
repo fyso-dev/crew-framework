@@ -642,3 +642,11 @@ Mantiene el contrato nativo de Factory y las convenciones de
 pruebas para investigar bloqueos como [#155](https://github.com/fyso-dev/crew-framework/issues/155)
 y rondas de revisión como [#159](https://github.com/fyso-dev/crew-framework/issues/159).
 El facilitador y la convergencia sobre un PR real siguen requiriendo validación propia.
+
+## Markdown memory experiment
+
+Run `node factory/evals/lab/markdown-memory.mjs` from the repository root with
+QMD 2.9 or later on PATH. The exercise creates two temporary projects and
+checks task visibility, both promotion steps, expiry, archive exclusion and
+project isolation with real QMD keyword search. See the
+[Markdown memory guide](../../../docs/markdown-memory.md) for the pilot CLI.

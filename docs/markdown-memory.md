@@ -1,5 +1,7 @@
 # Markdown memory
 
+The [Lab exercise](../factory/evals/lab/README.md#markdown-memory-experiment) verifies this pilot with real QMD.
+
 Crew stores optional project memory in `.crew/memory/`. Active notes are editable Markdown with Crew-managed frontmatter. QMD keeps a rebuildable local index alongside them. Task history and `crew recall` continue to use `.crew/history/tasks.jsonl`.
 
 Install [QMD](https://github.com/tobi/qmd) 2.9 or later on PATH to search. Writing, promoting and archiving notes work without QMD. Run these commands in an initialized project. In a linked worktree, use the inherited `CREW_STATE_ROOT` or pass `--state-root <project>` immediately after `memory`.

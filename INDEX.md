@@ -31,7 +31,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 3. `crew-ui/launch.mjs` starts the stage, including [Crew Factory runs](docs/flows.md#running-a-stage-with-crew-factory). Crew checks evidence and approvals before the next stage.
 4. Results stay in the project's private state, where the dashboard, `crew insights` and `crew audit` read them.
 
-Optional [Markdown memory](docs/markdown-memory.md) uses QMD for project-scoped recall and supports promotion and archival.
+The [Markdown memory experiment](factory/evals/lab/README.md#markdown-memory-experiment) checks project-scoped QMD recall, promotion and archival.
 
 ## Rules
 
