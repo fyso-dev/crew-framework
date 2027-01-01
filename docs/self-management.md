@@ -227,6 +227,10 @@ The simulated specialist knows the newline convention. In the equal-skill contro
 
 The [earlier comparison](../tests/fixtures/compare-plans.mjs) also exercises revocation, a changed objective, pauses and blockers. Its caller reissues the paused command. The [pilot tests](../tests/queue-pilot.test.mjs) cover external rejections, stale coverage, independent successors and restarting between tasks. Before expanding use, repeat with real held-out tasks, independent grading and complete intervention and cost records. Keep a change only when the quality threshold holds and a measured benefit survives the comparison.
 
+### Paired Factory revisions
+
+Use the [source-only learning lab](../factory/evals/lab/README.md) to compare two local Crew commits on a fresh inventory service. Both arms get the same case, isolated seed, budget, provider and optional approved lesson. An external check can reject a candidate after the visible tests and reviewer pass. Keep the experiment directory private. Use `--report` to inspect an interruption without dispatching another worker. Report human help only with complete observations tied to each receipt.
+
 ### Paired provider trial
 
 The [paired harness](../tests/fixtures/paired-pilot.mjs) defaults to an offline provider. One verified training correction supplies the diagnostic. Each held-out input starts from the same training snapshot, draft, goal, model and single author. The order of `off` and `diagnostic` is randomized for the first pair and reversed for the second. Predetermined output hashes and a separate read-only reviewer grade the work without an arm label. No held-out outcome trains another arm.

@@ -1,0 +1,100 @@
+name: Crew Workers AI standby
+
+on:
+  workflow_dispatch:
+    inputs:
+      trusted_sha:
+        description: SHA completo de main revisado y con CI verde
+        type: string
+        required: true
+      check:
+        description: Catálogo de solo lectura o una prueba mínima de conexión
+        type: choice
+        required: true
+        default: catalog
+        options:
+          - catalog
+          - smoke
+      free_quota:
+        description: Solo para smoke, confirmación diaria de Free, cuota, exclusividad e historial según la guía
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-workers-ai-standby
+  cancel-in-progress: false
+
+jobs:
+  provider:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'fyso-dev/crew-framework' &&
+      github.event.repository.default_branch == 'main' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.sha == inputs.trusted_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LAB_TRUSTED_SHA: ${{ inputs.trusted_sha }}
+      LAB_DEFAULT: ${{ github.event.repository.default_branch }}
+      LAB_CHECK: ${{ inputs.check }}
+      LAB_QUOTA: ${{ inputs.free_quota }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify main and the manual request without credentials
+        run: node factory/evals/workers-ai.mjs --verify
+      - name: Check only the fixed Workers AI endpoints
+        id: probe
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node factory/evals/workers-ai.mjs --actions
+      - name: Preserve the reservation and typed results on failure
+        if: ${{ always() && steps.probe.outcome != 'skipped' }}
+        id: evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crew-standby-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/crew-standby/receipt.json
+            ${{ runner.temp }}/crew-standby/reservation.json
+            ${{ runner.temp }}/crew-standby/report.md
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish the readable report
+        if: ${{ always() && steps.evidence.outcome == 'success' }}
+        id: html
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/crew-standby/crew-standby-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}.html
+          archive: false
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Link the reports
+        if: ${{ always() && steps.evidence.outcome == 'success' }}
+        env:
+          HTML: ${{ steps.html.outputs.artifact-url }}
+          EVIDENCE: ${{ steps.evidence.outputs.artifact-url }}
+        run: |
+          dir="$RUNNER_TEMP/crew-standby"
+          if test -f "$dir/report.md"; then
+            cat "$dir/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Resultado incierto. Conservá la reserva y conciliá el intento sin reenviarlo.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '\n[Recibo](%s)\n' "$EVIDENCE" >> "$GITHUB_STEP_SUMMARY"
+          if test -n "$HTML"; then
+            printf '\n[Informe HTML](%s)\n' "$HTML" >> "$GITHUB_STEP_SUMMARY"
+          fi

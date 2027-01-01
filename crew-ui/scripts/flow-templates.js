@@ -20,7 +20,7 @@ function flowStageName(code) {
 function flowCiNotice({check,deadlineMs}) {
   return ciWaitText(check,flowDate(deadlineMs));
 }
-const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto'};
+const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto',stopped:'Detenida'};
 const daguTransitions = {start:'Inicio pendiente',complete:'Confirmación de etapa pendiente','push-back':'Retorno pendiente'};
 function daguRunDetails({runId,status,stepId,iteration,pending}) {
   const parts = ['Dagu',Object.hasOwn(daguStates,status) ? daguStates[status] : 'Estado sin confirmar'];
@@ -299,7 +299,9 @@ async function retryFlowStep(item) {
 async function discardBlockedFlow(item) {
   if (!item.canDiscard || retryingFlows.has(item.task)) return;
   if (!await confirmInPage({title:'Descartar el flujo de ' + item.task,
-    text:'El flujo termina y no se puede relanzar. Los archivos de la tarea se quedan, el historial se conserva y su nombre queda libre.',
+    text:'El flujo termina y no se puede relanzar. ' + (item.status === 'stopped' && item.steps?.[item.step - 1]?.interactive ?
+      'El plan y lo que lo acompaña se archivan con el historial, el resto de los archivos de la tarea se queda' :
+      'Los archivos de la tarea se quedan, el historial se conserva') + ' y su nombre queda libre.',
     accept:'Descartar flujo'}) || retryingFlows.has(item.task)) return;
   const show = () => { renderProjectFlows(); renderTicketNotice(ticketNoticeVisible); };
   const {attemptId} = item;

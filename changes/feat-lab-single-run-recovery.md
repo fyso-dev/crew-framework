@@ -1,0 +1,1 @@
+- [Factory lab](factory/evals/lab/README.md) can exercise one controlled repair in the same run, with independent acceptance before and after the correction. The offline control and manual Groq exercise have separate reports from the paired comparison.

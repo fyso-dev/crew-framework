@@ -1,0 +1,62 @@
+diff --git a/README.md b/README.md
+index 4361f44..b0eea13 100644
+--- a/README.md
++++ b/README.md
+@@ -2,5 +2,10 @@
+
+ Call createInventory(stock) with a nonnegative integer to create a service.
+ Call the returned function with { tenant, key, quantity } to reserve units.
++A 201 response includes the remaining stock. A retry with the same tenant,
++key and quantity returns that original response. Changing the quantity on
++an existing reservation returns 409. Invalid requests return 400 and
++insufficient stock returns 422. Neither consumes stock or binds new keys.
++
+ Run node verify.mjs. Each regression.json entry has a starting stock and
+ a list of [request, expected response] pairs for one service instance.
+diff --git a/regression.json b/regression.json
+index fe51488..e64c78d 100644
+--- a/regression.json
++++ b/regression.json
+@@ -1 +1,14 @@
+-[]
++[
++  {
++    "stock": 4,
++    "steps": [
++      [{"tenant":"a","key":"o","quantity":2},{"status":201,"remaining":2}],
++      [{"tenant":"b","key":"o","quantity":1},{"status":201,"remaining":1}],
++      [{"tenant":"a","key":"o","quantity":2},{"status":201,"remaining":2}],
++      [{"tenant":"a","key":"o","quantity":3},{"status":409}],
++      [{"tenant":"a","key":"b","quantity":2},{"status":422}],
++      [{"tenant":"a","key":"b","quantity":1},{"status":201,"remaining":0}],
++      [{"tenant":"c","key":"o","quantity":0},{"status":400}]
++    ]
++  }
++]
+diff --git a/service.mjs b/service.mjs
+index 562a834..913b544 100644
+--- a/service.mjs
++++ b/service.mjs
+@@ -1,9 +1,20 @@
+ // One shared stock per inventory. The transport maps the response to HTTP.
+ export function createInventory(stock) {
+-  return function reserve({ tenant, key, quantity }) {
+-    if (!tenant || !key || quantity <= 0) return { status: 400 }
++  const orders = new Map()
++  const valid = value => typeof value === 'string' && value.trim()
++  return function reserve(request) {
++    const { tenant, key, quantity } = request ?? {}
++    if (!valid(tenant) || !valid(key) || !Number.isSafeInteger(quantity) || quantity <= 0) {
++      return { status: 400 }
++    }
++    const id = JSON.stringify([tenant, key])
++    const prior = orders.get(id)
++    if (prior) {
++      return prior.quantity === quantity ? { status: 201, remaining: prior.remaining } : { status: 409 }
++    }
+     if (quantity > stock) return { status: 422 }
+     stock -= quantity
++    orders.set(id, { quantity, remaining: stock })
+     return { status: 201, remaining: stock }
+   }
+ }

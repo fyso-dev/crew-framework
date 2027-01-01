@@ -1,0 +1,1 @@
+- The [Groq pilot](factory/evals/lab/README.md) now sends the complete solution for review with less redundant seed text, records size refusals before dispatch and reserves the sum of its seven stage budgets.

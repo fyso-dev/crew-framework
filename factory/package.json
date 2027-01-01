@@ -24,6 +24,7 @@
     "audit:issues": "node scripts/audit-issues.mjs",
     "audit:schedule": "node scripts/schedule-audit.mjs",
     "evals": "node evals/run.mjs",
+    "lab": "node evals/lab.mjs",
     "evals:validate": "node evals/run.mjs --validate"
   }
 }

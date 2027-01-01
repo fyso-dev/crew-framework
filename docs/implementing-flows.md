@@ -1,6 +1,6 @@
 # Implementing a flow: guide for agents
 
-Read this when a person asks you to add a flow to a project, or to make the plan an agent wrote visible there. It gives the steps, what each term means and how to prove the result. [Task flows](flows.md) is the full contract. If the two disagree, `flows.md` wins.
+Read this when a person asks you to add a flow to a project, or to make the plan an agent wrote visible there. It gives the steps, what each term means and how to prove the result. [Task flows](flows.md) is the full contract. If the two disagree, `flows.md` wins. Read [good practices](good-practices.md) for what to write in the instructions.
 
 ## Choose how the plan is shown
 
@@ -106,7 +106,7 @@ A plan stage is an ordinary Claude stage marked `"plan": true`. It writes the pl
 {
   "delivery": [
     {"status": "planned", "agent": "planner", "plan": true, "instruction": "Read the request and the code. Plan the files to change, the acceptance criteria, the checks to run and the risks. Change nothing."},
-    {"status": "dev", "agent": "developer", "instruction": "Follow the plan on a branch, run its checks, commit, push and open the pull request. Do not merge. End with the repository, branch, commit, PR number and what you verified."},
+    {"status": "dev", "agent": "developer", "instruction": "Follow the plan on a branch, run only the tests of what you change, commit, push and open the pull request. Do not merge. End with the repository, branch, commit, PR number and what you verified."},
     {"status": "review", "agent": "reviewer", "onRejected": "dev", "instruction": "Review the pull request against the plan and the request. Do not change code. Reject with concrete findings."},
     {"status": "ship", "agent": "shipper", "onRejected": "dev", "maxReturns": 2, "instruction": "Wait for the check named CI on the head of the pull request. Reject if it fails or a valid review thread is open. Do not change code or merge."}
   ]
@@ -184,6 +184,8 @@ An ordinary stage finishes its output with exactly one of these lines:
 | `CREW_RESULT: REJECTED` | Return to `onRejected`, with concrete findings in the text |
 | `CREW_RESULT: BLOCKED` | Stop and tell the person what is missing |
 
+Without `flowPolicy.strict`, an answer given twice, such as after a background command ends, is accepted when every one of those lines is the same and the last one closes the output; what follows the one before is then the report. Different lines, one that does not close the output, or none block the stage.
+
 A plan stage that ends `OK` also gives its plan, between the lines `CREW_PLAN_BEGIN` and `CREW_PLAN_END`, before those last lines.
 
 A stage can also [wait for a GitHub check](flows.md#waiting-for-a-pull-request-check). With `flowPolicy.strict`, a `CREW_EVIDENCE:` line with the required fields goes right before `OK` or `REJECTED`. A Factory stage writes its own ending.
@@ -244,4 +246,4 @@ Read the reason before anything else. Do not start a second run to get past a bl
 
 ## What needs a person
 
-Approving or rejecting a plan, discarding a run, retrying a blocked stage, merging, publishing, widening `scope` and relaxing `flowPolicy`. Prepare the change, explain it in one or two sentences and ask.
+Approving or rejecting a plan, discarding a run, retrying a blocked stage, [stopping a flow and relaunching it](flows.md#stopping-and-relaunching-a-flow), merging, publishing, widening `scope` and relaxing `flowPolicy`. Prepare the change, explain it in one or two sentences and ask.

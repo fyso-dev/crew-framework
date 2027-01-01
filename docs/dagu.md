@@ -84,7 +84,7 @@ Every stage is a `human.task` checkpoint for an external result. Crew automatica
 
 A rejected result follows only the configured `onRejected` route, within the project's return budget. Dagu advances the iteration of the affected steps together. A late result for a previous iteration cannot authorize a new attempt.
 
-After a service outage, restore Dagu and resume the scheduler against the same project. Crew retries the saved intent with the original run ID and receipt. Check `dagu version`, the service owner's directory permissions and loopback access if the run stays pending. The automatic launcher backs off for one minute after failure. Avoid manually completing nodes, deleting private state or submitting the task again. A missing established run or an inconsistent checkpoint blocks progress. Crew never recreates a dispatched worker to infer its result.
+After a service outage, restore Dagu and resume the scheduler against the same project. Crew retries the saved intent with the original run ID and receipt. Check `dagu version`, the service owner's directory permissions and loopback access if the run stays pending. The automatic launcher backs off for one minute after failure. Avoid manually completing nodes, deleting private state or submitting the task again. A missing established run or an inconsistent checkpoint blocks progress. Dagu 2.25.2 can answer 404 for a moment while its queue resumes a run, so a run counts as missing only after the 404 persists through about two seconds of re-reads. The `blocked` event in the flow's timeline keeps the specific `cause`. Crew never recreates a dispatched worker to infer its result.
 
 ### Ending a discarded run
 

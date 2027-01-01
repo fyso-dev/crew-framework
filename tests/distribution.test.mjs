@@ -14,6 +14,7 @@ import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
 import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
 import { planned, worker } from './fixtures/queue-plan.mjs'
 import {dashboardSource} from '../crew-ui/dashboard-source.mjs'
+import { installedCrewFixture } from './fixtures/installed-crew.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -52,83 +53,67 @@ test('the documented release inventory check rejects defective manifests', t => 
   }
 })
 
-function installedCrew(t) {
-  const root = mkdtempSync(join(tmpdir(), 'crew-release-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const prefix = join(root, 'install')
-  const cli = join(prefix, 'bin/crew')
-  function npm(cwd, ...args) {
-    return execFileSync('npm', [...args, '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], {
-      cwd, encoding: 'utf8', env: { ...process.env, npm_config_cache: join(root, 'cache') }
-    })
+function validateReleasePack(pack, folder = source) {
+  assert.equal(pack.version, read(join(folder, 'VERSION')).trim())
+  const packed = new Set(pack.files.map(file => file.path))
+  for (const path of packed) {
+    assert.doesNotMatch(path, /(^|\/)\.crew\/|\.log$|\.sqlite(?:-(?:shm|wal|journal))?$/, path)
+    assert.doesNotMatch(path, /(^|\/)tests\/|\.test\.[^/]+$/, path)
   }
-  function install(folder) {
-    const [pack] = JSON.parse(npm(folder, 'pack', '--json', '--pack-destination', root))
-    assert.equal(pack.version, read(join(folder, 'VERSION')).trim())
-    const packed = new Set(pack.files.map(file => file.path))
-    for (const path of packed) {
-      assert.doesNotMatch(path, /(^|\/)\.crew\/|\.log$|\.sqlite(?:-(?:shm|wal|journal))?$/, path)
-      assert.doesNotMatch(path, /(^|\/)tests\/|\.test\.[^/]+$/, path)
-    }
-    // Unreleased entries live outside CHANGELOG.md until the release, so the package carries them too.
-    for (const name of readdirSync(join(folder, 'changes'))) assert.ok(packed.has('changes/' + name), `npm package is missing changes/${name}`)
-    for (const artifact of [
-      'templates/board-pm.md',
-      'docs/autopilot.md',
-      'docs/board-operations.md',
-      'docs/board-source.md',
-      'docs/delivery.md',
-      'docs/launch-adapters.md',
-      'docs/scheduled-tasks.md',
-      'docs/human-actions.md',
-      'docs/hosted.md',
-      'crew-ui/request-boundary.mjs',
-      ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
-        .map(part => `crew-ui/human-action${part || 's'}.mjs`),
-      'crew-ui/board-operations.mjs',
-      'crew-ui/board-source.mjs',
-      'crew-ui/board-policy.mjs',
-      'crew-ui/board-storage.mjs',
-      'crew-ui/board-mcp.mjs',
-      'crew-ui/delivery.mjs',
-      'crew-ui/delivery-evidence.mjs',
-      'crew-ui/repository-plan.mjs',
-      'crew-ui/task-inspection.mjs',
-      'crew-ui/scheduler.mjs',
-      'crew-ui/schedule-recurrence.mjs',
-      'crew-ui/dagu.mjs',
-      'crew-ui/dagu-local.mjs',
-      'crew-ui/dagu-external.mjs',
-      'crew-ui/dagu-requests.mjs',
-      'crew-ui/dagu-service.mjs',
-      'crew-ui/operator-runtime.mjs',
-      'crew-ui/flow-recovery.mjs',
-      'crew-ui/etendo-flow-proof.mjs',
-      'docs/dagu.md',
-      'docs/flows.md',
-      'docs/operator-chat.md',
-      'docs/roles.md',
-      'tools/roles-import.mjs',
-      'crew-ui/factory-stage.mjs',
-      'factory/bin/crew.js',
-      'factory/src/request-output.js',
-      'factory/package.json',
-      'factory/README.md',
-      'crew-ui/plan-diagrams.mjs',
-      'crew-ui/vendor/mermaid/mermaid.min.js',
-      'crew-ui/vendor/mermaid/THIRD-PARTY-LICENSES.txt',
-    ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
-    for (const artifact of packed) {
-      assert.doesNotMatch(artifact, /^factory\/(?:test|test-support|evals|scripts|addons|\.github)\//)
-    }
-    const tarball = join(root, pack.filename)
-    npm(root, 'install', '--global', '--prefix', prefix, tarball)
-    return tarball
+  // Unreleased entries live outside CHANGELOG.md until the release, so the package carries them too.
+  for (const name of readdirSync(join(folder, 'changes'))) assert.ok(packed.has('changes/' + name), `npm package is missing changes/${name}`)
+  for (const artifact of [
+    'templates/board-pm.md',
+    'docs/autopilot.md',
+    'docs/board-operations.md',
+    'docs/board-source.md',
+    'docs/delivery.md',
+    'docs/launch-adapters.md',
+    'docs/scheduled-tasks.md',
+    'docs/human-actions.md',
+    'docs/hosted.md',
+    'crew-ui/request-boundary.mjs',
+    ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
+    .map(part => `crew-ui/human-action${part || 's'}.mjs`),
+    'crew-ui/board-operations.mjs',
+    'crew-ui/board-source.mjs',
+    'crew-ui/board-policy.mjs',
+    'crew-ui/board-storage.mjs',
+    'crew-ui/board-mcp.mjs',
+    'crew-ui/delivery.mjs',
+    'crew-ui/delivery-evidence.mjs',
+    'crew-ui/repository-plan.mjs',
+    'crew-ui/task-inspection.mjs',
+    'crew-ui/scheduler.mjs',
+    'crew-ui/schedule-recurrence.mjs',
+    'crew-ui/dagu.mjs',
+    'crew-ui/dagu-local.mjs',
+    'crew-ui/dagu-external.mjs',
+    'crew-ui/dagu-requests.mjs',
+    'crew-ui/dagu-service.mjs',
+    'crew-ui/operator-runtime.mjs',
+    'crew-ui/flow-recovery.mjs',
+    'crew-ui/etendo-flow-proof.mjs',
+    'docs/dagu.md',
+    'docs/flows.md',
+    'docs/operator-chat.md',
+    'docs/roles.md',
+    'tools/roles-import.mjs',
+    'crew-ui/factory-stage.mjs',
+    'factory/bin/crew.js',
+    'factory/src/request-output.js',
+    'factory/package.json',
+    'factory/README.md',
+    'crew-ui/plan-diagrams.mjs',
+    'crew-ui/vendor/mermaid/mermaid.min.js',
+    'crew-ui/vendor/mermaid/THIRD-PARTY-LICENSES.txt',
+  ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
+  for (const artifact of packed) {
+    assert.doesNotMatch(artifact, /^factory\/(?:test|test-support|evals|scripts|addons|\.github)\//)
   }
-  const tarball = install(source)
-  const run = (cwd, ...args) => execFileSync(cli, args, { cwd, encoding: 'utf8', stdio: 'pipe' })
-  return { root, prefix, cli, run, install, npm, tarball }
 }
+
+const installedCrew = installedCrewFixture(source, validateReleasePack)
 
 test('the installed package provides both the Framework and bundled Factory commands', t => {
   const { root, prefix, run } = installedCrew(t)

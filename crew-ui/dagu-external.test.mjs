@@ -550,31 +550,43 @@ test('an exhausted return can be authorized and retried by processes without the
   assert.equal(p.dispatched.length,count+1)
 })
 
-async function dagu(t,home,port) {
-  const child = spawn('dagu',['start-all','--host','127.0.0.1','--port',String(port)],{
-    cwd:home,stdio:'ignore',
-    env:{PATH:process.env.PATH,HOME:home,DAGU_HOME:home,
-      DAGU_AUTH_MODE:'basic',DAGU_AUTH_BASIC_USERNAME:'owner',DAGU_AUTH_BASIC_PASSWORD:sentinel,
-      DAGU_SCHEDULER_PORT:'0',DAGU_COORDINATOR_ENABLED:'false',DAGU_CHECK_UPDATES:'false',DAGU_SKIP_EXAMPLES:'true'},
-  })
-  const closed = once(child,'close')
+async function dagu(t) {
+  const port = await freePort()
+  const home = await realpath(await mkdtemp(join(tmpdir(),'crew-dagu-owner-')))
+  let child, closed
   const stop = async () => {
+    if (!child) return
     child.kill('SIGTERM')
     const timer = setTimeout(() => child.kill('SIGKILL'),5000)
-    await closed
-    clearTimeout(timer)
+    try { await closed } finally { clearTimeout(timer); child = null }
   }
-  t.after(stop)
-  const url = 'http://127.0.0.1:'+port+'/api/v1/dag-runs?limit=1'
-  for (let wait = 0; wait < 150; wait++) {
-    const status = await fetch(url,{headers:{authorization:'Basic '+basic}}).then(r => r.status).catch(() => 0)
-    if (status === 200) {
-      assert.equal((await fetch(url)).status,401)
-      return stop
+  // A restarted Dagu keeps writing monitor state until it closes. Removing
+  // its home first can fail with ENOTEMPTY and strand the test process.
+  t.after(async () => {
+    try { await stop() } finally { await rm(home,{recursive:true,force:true}) }
+  })
+  const start = async () => {
+    child = spawn('dagu',['start-all','--host','127.0.0.1','--port',String(port)],{
+      cwd:home,stdio:'ignore',
+      env:{PATH:process.env.PATH,HOME:home,DAGU_HOME:home,
+        DAGU_AUTH_MODE:'basic',DAGU_AUTH_BASIC_USERNAME:'owner',DAGU_AUTH_BASIC_PASSWORD:sentinel,
+        DAGU_SCHEDULER_PORT:'0',DAGU_COORDINATOR_ENABLED:'false',DAGU_CHECK_UPDATES:'false',DAGU_SKIP_EXAMPLES:'true'},
+    })
+    closed = new Promise(resolve => child.once('close',resolve))
+    await once(child,'spawn')
+    const url = 'http://127.0.0.1:'+port+'/api/v1/dag-runs?limit=1'
+    for (let wait = 0; wait < 150; wait++) {
+      const status = await fetch(url,{headers:{authorization:'Basic '+basic}}).then(r => r.status).catch(() => 0)
+      if (status === 200) {
+        assert.equal((await fetch(url)).status,401)
+        return
+      }
+      await delay(100)
     }
-    await delay(100)
+    assert.fail('Disposable Dagu failed to start')
   }
-  assert.fail('Disposable Dagu failed to start')
+  await start()
+  return {home,port,stop,restart:start}
 }
 
 // Start, advance, rejection with push-back, an outage of the service and completion.
@@ -628,14 +640,13 @@ test('a real external Dagu starts, advances, returns, survives a restart and com
   skip:process.env.CREW_TEST_DAGU !== '1' && 'Set CREW_TEST_DAGU=1 to start an isolated external Dagu',
   timeout:90000,
 },async t => {
-  const home = await temporary(t,'crew-dagu-owner-')
-  const port = await freePort()
-  let stop = await dagu(t,home,port)
+  const service = await dagu(t)
+  const {home,port} = service
   const definitions = async () => (await readdir(join(home,'dags'),{recursive:true}).catch(() => [])).sort()
   const before = await definitions()
   const p = await project(t,[dev,review])
   Object.assign(process.env,settings('http://127.0.0.1:'+port))
-  await journey(p,{stop:() => stop(),restart:async () => { stop = await dagu(t,home,port) }})
+  await journey(p,service)
   assert.deepEqual(await definitions(),before)
   await notCreated(join(p.state,'scheduler','dagu'))
   await assertNoSecret(p.state)

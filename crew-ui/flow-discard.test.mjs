@@ -173,6 +173,16 @@ test('an unreachable Dagu keeps the flow, a run that is gone or finished does no
   globalThis.fetch = simulated
 })
 
+test('a run hidden for one read is still ended by a discard', async t => {
+  const p = await project(t)
+  await p.blocked()
+  const {dagu} = await p.run()
+  p.dagu.missingReads = 1
+  assert.equal((await p.discard()).status,'discarded')
+  assert.equal(p.dagu.missingReads,0)
+  assert.deepEqual(p.dagu.removed,[dagu.runId])
+})
+
 test('a flow blocked before its first job is discarded with no attempt', async t => {
   const p = await project(t)
   await p.start()

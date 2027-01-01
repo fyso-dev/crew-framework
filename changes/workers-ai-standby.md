@@ -1,0 +1,1 @@
+- The [Factory lab](factory/evals/lab/standby/README.md) adds a manual Workers AI connection check. It reads the catalog by default and keeps inference separate from Factory comparisons.

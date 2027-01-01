@@ -43,6 +43,7 @@
     "docs/hosted.md",
     "docs/flows.md",
     "docs/implementing-flows.md",
+    "docs/good-practices.md",
     "docs/operator-chat.md",
     "docs/roles.md",
     "docs/dagu.md",
@@ -55,6 +56,7 @@
   "scripts": {
     "dev": "node crew-ui/dev.mjs",
     "test": "npm run test:framework && npm run test:factory",
+    "test:changed": "node tests/changed.mjs",
     "test:framework": "node --test --test-concurrency=4 \"tests/**/*.test.mjs\" \"crew-ui/**/*.test.mjs\" \"tools/**/*.test.cjs\"",
     "test:factory": "npm --prefix factory test"
   }

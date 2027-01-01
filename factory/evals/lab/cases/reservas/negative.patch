@@ -1,0 +1,13 @@
+diff --git a/service.mjs b/service.mjs
+index 913b544..c0ad0d5 100644
+--- a/service.mjs
++++ b/service.mjs
+@@ -7,7 +7,7 @@ export function createInventory(stock) {
+     if (!valid(tenant) || !valid(key) || !Number.isSafeInteger(quantity) || quantity <= 0) {
+       return { status: 400 }
+     }
+-    const id = JSON.stringify([tenant, key])
++    const id = tenant + ':' + key
+     const prior = orders.get(id)
+     if (prior) {
+       return prior.quantity === quantity ? { status: 201, remaining: prior.remaining } : { status: 409 }
