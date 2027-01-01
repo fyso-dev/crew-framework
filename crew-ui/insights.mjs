@@ -15,10 +15,12 @@ const TERMINAL = new Set(['succeeded', 'blocked', 'rejected', 'failed', 'complet
 const PASS = new Set(['succeeded', 'completed'])
 // What formatBuild writes. A bare `unknown` names no build.
 const BUILD = /^(?:\d+\.\d+\.\d+[\w.+-]*|unknown\+[a-f0-9]{7,40}(?:-dirty|-unverified)?)$/
+// The writing stage sent back for a moved base, or a command that left its case to the stage's agent: the attempt
+// ended, but nothing was judged.
+const unjudged = outcome => outcome === 'base-refresh' || outcome === 'undecided'
 /** Outcome a timeline event settles, or null. A CI result settles a waiting-ci attempt: passed passes, failed fails, anything else (timeout) blocks. */
 function endOutcome(event) {
-  // The writing stage sent back for a moved base: its attempt ended, but nothing was judged.
-  if (TERMINAL.has(event.event) || event.event === 'base-refresh') return event.event
+  if (TERMINAL.has(event.event) || unjudged(event.event)) return event.event
   if (event.event !== 'ci-result') return null
   return event.reason === 'passed' ? 'succeeded' : event.reason === 'failed' ? 'failed' : 'blocked'
 }
@@ -163,6 +165,8 @@ export function buildAttempts(flows, window, rules) {
       attempt.sessionId ??= event.sessionId ?? null
       attempt.step ??= event.step ?? null
       attempt.local ||= doc.steps?.[event.step - 1]?.engine === 'local'
+      // The agent's attempt at a case the command left undecided.
+      attempt.fallback ||= event.event === 'queued' && event.fallback === true
       if (Array.isArray(event.base?.repositories)) attempt.base = event.base.repositories
       const writes = doc.steps?.findIndex?.(step => step.status === doc.policy?.baseSync?.stage) ?? -1
       if (writes >= 0 && attempt.step - 1 > writes) attempt.afterWriting = true
@@ -219,7 +223,7 @@ export function buildAttempts(flows, window, rules) {
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
       startMs: ms(startedAt) ?? 0, invalidTime,
       // A local stage ran no model: its usage is known to be zero, not missing.
-      ...(attempt.local ? {provider: 'local', model: 'local', models: ['local'], efforts: [], toolCalls: 0,
+      ...(attempt.local && !attempt.fallback ? {provider: 'local', model: 'local', models: ['local'], efforts: [], toolCalls: 0,
         tokens: {input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, total: 0},
         costUsd: 0, sessionCostUsd: 0, costShared: false} : {}),
     }
@@ -237,14 +241,14 @@ export function buildAttempts(flows, window, rules) {
     if (row.invalidTime) { row.tryIndex = null; continue }
     const key = `${row.ticket}|${row.stage}`
     row.tryIndex = ordinal.get(key) ?? 0
-    // A refreshed attempt is not a try of the stage: the one that follows takes its place in first-pass yield.
-    if (row.outcome !== 'base-refresh') ordinal.set(key, row.tryIndex + 1)
+    // An unjudged attempt is not a try of the stage: the one that follows takes its place in first-pass yield.
+    if (!unjudged(row.outcome)) ordinal.set(key, row.tryIndex + 1)
   }
   // Owner wait: how long a blocked attempt sat before the next one was queued (same stage); a rejection returns to the previous stage, so any stage counts.
   for (const row of attempts) {
     const minutes = (from, to) => ms(from) === null || ms(to) === null ? null : Math.max(0, (ms(to) - ms(from)) / 60000)
     row.queueMin = row.queuedAt && row.runningAt ? minutes(row.queuedAt, row.runningAt) : null
-    const agentEnd = row.handedAt ?? (TERMINAL.has(row.outcome) || row.outcome === 'base-refresh' ? row.endedAt : null)
+    const agentEnd = row.handedAt ?? (TERMINAL.has(row.outcome) || unjudged(row.outcome) ? row.endedAt : null)
     row.runMin = row.runningAt && agentEnd ? minutes(row.runningAt, agentEnd) : null
     row.ownerWaitMin = null
     if (row.invalidTime || !['blocked', 'rejected'].includes(row.outcome) || !row.endedAt) continue

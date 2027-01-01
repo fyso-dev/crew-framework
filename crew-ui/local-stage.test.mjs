@@ -10,7 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
-import {advanceFlows, flowViews, retryFlow, saveFlow, startFlow, stopFlow} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, flowViews, retryFlow, saveFlow, startFlow, stopFlow, templateVersion} from './flows.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -38,11 +38,11 @@ cd "$workspace/worktrees/$ticket"
 exec node "$CREW_REPO/crew.mjs" run --state-root "$workspace" --cwd "$PWD" "$@"
 `
 
-async function project(t,{steps = [sync,then],flowPolicy = {},commands,ticket} = {}) {
+async function project(t,{steps = [sync,then],flowPolicy = {},commands,ticket,claude} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-local-stage-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew')
   await mkdir(workspace)
-  const env = {...process.env,HOME:root,CLAUDE_CONFIG_DIR:join(root,'claude'),CREW_CLAUDE_BIN:join(root,'missing-claude')}
+  const env = {...process.env,HOME:root,CLAUDE_CONFIG_DIR:join(root,'claude'),CREW_CLAUDE_BIN:claude ?? join(root,'missing-claude')}
   delete env.CREW_LAUNCH_ADAPTERS
   execFileSync(process.execPath,[crewCli,'init','--state-root',workspace],{cwd:workspace,stdio:'pipe'})
   await mkdir(join(state,'agents'),{recursive:true})
@@ -177,6 +177,117 @@ test('stopping a local stage ends its command', async t => {
   await stopFlow({state:p.state,task,runId:run.dagu.runId ?? started.dagu.runId,source:'ui'})
   await p.until(() => !p.alive(pid),'the command to end')
   assert.equal((await p.view()).status,'stopped')
+})
+
+// A `claude` that records its arguments and answers what the test wrote in answer.json.
+async function fallbackProject(t) {
+  const claude = join(await realpath(await mkdtemp(join(tmpdir(),'crew-fake-claude-'))),'claude')
+  await writeFile(claude,`#!${process.execPath}
+const fs = require('node:fs'), dir = require('node:path').dirname(__filename)
+fs.appendFileSync(dir + '/calls',JSON.stringify([...process.argv.slice(2),fs.readFileSync(0,'utf8')]) + '\\n')
+const answer = fs.existsSync(dir + '/answer.json') ? JSON.parse(fs.readFileSync(dir + '/answer.json','utf8')) : 'Decided.\\nCREW_RESULT: OK'
+console.log(answer)
+`,{mode:0o755})
+  t.after(() => rm(join(claude,'..'),{recursive:true,force:true}))
+  const p = await project(t,{steps:[{...sync,fallback:true},then],claude})
+  return Object.assign(p,{
+    answer:text => writeFile(join(claude,'..','answer.json'),JSON.stringify(text)),
+    calls:() => readFile(join(claude,'..','calls'),'utf8').then(text => text.trim().split('\n').map(JSON.parse),
+      error => { if (error.code === 'ENOENT') return []; throw error }),
+  })
+}
+
+test('a command that decides launches no model, even when it prints the undecided line itself', async t => {
+  const p = await fallbackProject(t)
+  await p.plan('dev',{print:'CREW_RESULT: UNDECIDED'})
+  await p.start()
+  await p.stage()
+  assert.equal((await p.record()).step,2)
+  assert.deepEqual(await p.calls(),[])
+})
+
+test('an undecided command hands the stage to its agent, once, with its report', async t => {
+  const p = await fallbackProject(t)
+  await p.plan('dev',{exit:4,print:'Two rows claim the ticket.'})
+  await p.start()
+  await p.stage()
+  const undecided = await p.record()
+  assert.equal(undecided.step,1)
+  assert.equal(undecided.undecided.step,1)
+  await p.stage()
+  assert.equal((await p.record()).step,2)
+  assert.equal((await p.record()).undecided,undefined)
+  const calls = await p.calls()
+  assert.equal(calls.length,1)
+  const call = calls[0].join('\n')
+  assert.ok(calls[0].includes(undecided.routes[0].model),call)
+  assert.match(call,/Two rows claim the ticket\./)
+  assert.doesNotMatch(call,/Sync the state/)
+  assert.equal(await p.read('runs.log'),'dev local ' + task + '\n')
+})
+
+test('a blocked agent is retried through the command, and other failures launch no model', async t => {
+  const p = await fallbackProject(t)
+  await p.plan('dev',{exit:1})
+  await p.start()
+  const failed = await p.stage()
+  assert.equal(failed.status,'blocked')
+  assert.deepEqual(await p.calls(),[])
+  await p.plan('dev',{exit:4,print:'Unclear.'})
+  await retryFlow({state:p.state,task,attemptId:failed.attemptId})
+  await p.stage()
+  await p.answer('Cannot tell.\nCREW_RESULT: BLOCKED')
+  const blocked = await p.stage()
+  assert.equal(blocked.status,'blocked')
+  await retryFlow({state:p.state,task,attemptId:blocked.attemptId})
+  assert.equal((await p.record()).undecided,undefined)
+  await p.stage()
+  assert.equal((await p.calls()).length,1)
+  assert.equal(await p.read('runs.log'),('dev local ' + task + '\n').repeat(3))
+})
+
+test('a CI wait of the agent resumes its session, without running the command again', async t => {
+  const p = await fallbackProject(t)
+  const sha = 'a'.repeat(40)
+  await writeFile(join(p.workspace,'gh'),`#!${process.execPath}
+if (process.argv[2] === 'api') { console.log('{"total_count":0,"check_runs":[]}'); process.exit(0) }
+console.log(JSON.stringify({state:'OPEN',headRefOid:'${sha}',statusCheckRollup:[{name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}]}))
+`,{mode:0o700})
+  const path = process.env.PATH
+  process.env.PATH = p.workspace + ':' + path
+  t.after(() => { process.env.PATH = path })
+  await p.plan('dev',{exit:4,print:'Waiting on a check.'})
+  await p.start()
+  await p.stage()
+  await p.answer('CREW_WAIT_CI: ' + JSON.stringify({repo:'example/repo',pr:42,sha,check:'Tests',minutes:1}) +
+    '\nCREW_RESULT: WAIT_CI')
+  assert.equal((await p.stage()).status,'waiting-ci')
+  const waiting = await p.record()
+  await advanceCiWaits(p.state,{now:() => waiting.ciWait.nextCheckMs})
+  await p.answer('Passed.\nCREW_RESULT: OK')
+  await p.stage()
+  assert.equal((await p.record()).step,2)
+  const calls = await p.calls()
+  assert.equal(calls.length,2)
+  assert.ok(calls[1].includes('--resume') && calls[1].includes(waiting.sessionId),calls[1].join('\n'))
+  assert.equal(await p.read('runs.log'),'dev local ' + task + '\n')
+})
+
+test('exit 4 blocks a step without fallback', async t => {
+  const p = await project(t,{steps:[sync]})
+  await p.plan('dev',{exit:4})
+  await p.start()
+  assert.equal((await p.stage()).status,'blocked')
+  assert.match(await p.log(),/exited with 4\./)
+})
+
+test('fallback is a boolean of local stages only, and does not change other templates', async t => {
+  const p = await project(t)
+  for (const step of [{...sync,engine:'factory',fallback:true},{status:'dev',agent:'developer',fallback:false},{...sync,fallback:'yes'}])
+    await assert.rejects(saveFlow({workspace:p.workspace,state:p.state,flow:'other',mode:'create',steps:[step]}),
+      /Invalid flow definition/,JSON.stringify(step))
+  assert.equal(templateVersion([sync],[]),templateVersion([{...sync,fallback:undefined}],[]))
+  assert.notEqual(templateVersion([sync],[]),templateVersion([{...sync,fallback:true}],[]))
 })
 
 test('a local stage is refused without its command, with a model option or with a malformed list', async t => {

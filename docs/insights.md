@@ -70,7 +70,7 @@ All rates are rounded to 4 decimals, minutes to 2, cost to 6; percentiles are ne
 | Owner wait share | total wait / (total wait + run time + queue time) of the stage's attempts |
 | Reattempts / operator retries | attempts minus tickets; count of `retry` events |
 | Tokens per stage and per delivered ticket | sums of `tokens`; a delivered ticket has a flow with status `completed` |
-| Local attempts (`stages.<s>.localAttempts`) | attempts of the stage with provider `local`, which ran [without a model](flows.md#running-a-stage-without-a-model) |
+| Local attempts (`stages.<s>.localAttempts`) | attempts of the stage with provider `local`, which ran [without a model](flows.md#running-a-stage-without-a-model). The agent's attempt at a case the command [could not decide](flows.md#using-a-model-only-when-the-command-cannot-decide) is not local, and the command's attempt before it (outcome `undecided`) does not use up a try in first-pass yield |
 | Tokens per ticket (`stages.<s>.tokensPerTicket`: `n`, `mean`, `median`) | `tokens.total` of the stage's attempts summed per ticket; the median is nearest-rank, as the percentiles. A ticket with only local attempts counts as 0. A ticket with model attempts of which none has usage is left out of `n`, never counted as 0; one with usage for only some of them counts what is known |
 | Cost per delivered ticket | sum of each session's reported total, over tickets with a report |
 | Cache-write share | `cacheWrite / (input + cacheRead + cacheWrite)` |

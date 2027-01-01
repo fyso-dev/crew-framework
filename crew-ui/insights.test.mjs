@@ -458,6 +458,25 @@ test('a local stage attempt counts as zero usage and does not lower coverage', (
   assert.equal(local.recommendations.some(item => item.detector === 'telemetry-gap'), false)
 })
 
+test('the agent attempt of an undecided local stage counts its real usage, and only the command attempt is local', t => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'crew-fallback-'))
+  t.after(() => rmSync(root, {recursive: true, force: true}))
+  const crew = join(root, '.crew'), claude = join(root, '.claude', 'projects', '-p')
+  mkdirSync(join(crew, 'flows'), {recursive: true})
+  mkdirSync(claude, {recursive: true})
+  const command = '00000001-0000-4000-8000-000000000000', agent = '00000002-0000-4000-8000-000000000000'
+  const event = (minute, name, id, extra) => ({at: `2026-12-24T10:${minute}:00.000Z`, event: name, attemptId: id, sessionId: id, status: 'sync', step: 1, ...extra})
+  writeFileSync(join(crew, 'flows', 'ETP-1.json'), JSON.stringify({session: 'ETP-1', steps: [{status: 'sync', engine: 'local', fallback: true}],
+    timeline: [event('00', 'queued', command), event('01', 'undecided', command), event('02', 'queued', agent, {fallback: true}),
+      event('03', 'running', agent), event('05', 'succeeded', agent)]}))
+  writeFileSync(join(claude, `${agent}.jsonl`), JSON.stringify({type: 'assistant', timestamp: '2026-12-24T10:04:00.000Z',
+    message: {id: 'm1', model: 'claude-sonnet-5-6', usage: {input_tokens: 1, cache_read_input_tokens: 100, cache_creation_input_tokens: 10, output_tokens: 1}}}) + '\n')
+  const insights = computeInsights(crew, {home: root})
+  assert.deepEqual([insights.stages.sync.localAttempts, insights.stages.sync.tokensPerTicket.median], [1, 112])
+  const rows = Object.fromEntries(insights.attempts.map(row => [row.attemptId, [row.outcome, row.tryIndex, row.tokens.total]]))
+  assert.deepEqual(rows, {[command]: ['undecided', 0, 0], [agent]: ['succeeded', 0, 112]})
+})
+
 test('each stage reports its local attempts and its tokens per ticket, never counting unknown usage as zero', t => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'crew-per-ticket-'))
   t.after(() => rmSync(root, {recursive: true, force: true}))

@@ -141,7 +141,8 @@ In `.crew/flows.json`, each stage has:
 | `agent` | The role that does the work: a file in `.crew/agents/` |
 | `instruction` | What this stage must do, up to 500 characters. The agent reads it. It is never run as a command |
 | `model` | The model for this stage. Without it, the model chosen at launch. Not with `engine` |
-| `engine` | `"factory"` hands the stage to Crew Factory. Without it, a Claude session does the work |
+| `engine` | `"factory"` hands the stage to Crew Factory. `"local"` runs a [command of the project](flows.md#running-a-stage-without-a-model). Without it, a Claude session does the work |
+| `fallback` | `true` on an `"engine": "local"` stage hands the cases its command [cannot decide](flows.md#using-a-model-only-when-the-command-cannot-decide) (exit 4) to the agent |
 | `interactive` | `true` lets the stage ask a person and offer a plan. Not with `engine` |
 | `plan` | `true` makes this the [plan stage](#option-c-a-plan-stage). One per flow, before `dev`. Not with `interactive` or `engine` |
 | `onRejected` | The earlier stage that receives a rejection. Without it, a rejection stops the flow |
