@@ -106,3 +106,8 @@ function catalogView() {
 function projectStatusView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'project-status';
 }
+
+function factoryConfigurationView() {
+  return document.documentElement.dataset.observer === undefined &&
+    new URLSearchParams(location.hash.slice(1)).get('view') === 'factory-configuration';
+}

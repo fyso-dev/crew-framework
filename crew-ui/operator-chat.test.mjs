@@ -361,6 +361,9 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
   ctx.render = () => ctx.operatorSelectionChanged()
   for (const [name, view] of [['humanActionView', 'actions'], ['flowsView', 'flows'], ['improvementView', 'improve'],
     ['progressView', 'progress'], ['optimizationView', 'token-saver'], ['costsView', 'costs'], ['catalogView', 'crew']]) ctx[name] = () => ctx.view === view
+  // Factory uses the real navigation helper from state.js, including its observer guard.
+  ctx.location = {get hash() { return '#view=' + ctx.view }}
+  runInNewContext(pageFunction(page, 'factoryConfigurationView'), ctx)
   runInNewContext(body + '\nthis.setDestination = setDestination', ctx)
   // What load() does with the closed tickets of a read, taken from the page.
   runInNewContext(pageFunction(page, 'closeTickets'), ctx)
@@ -453,6 +456,45 @@ test('opening a ticket selects its chat, and the label beside the message box na
   page.ctx.view = 'progress'
   page.repaint()
   assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+})
+
+test('Factory configuration routes drafts to the global operator without sending or replacing other drafts', async () => {
+  const page = await operatorPage({jobs:twoThreads()})
+  const drawers = []
+  page.ctx.setDrawer = name => drawers.push(name)
+  page.draft.value = 'unsent task message'
+  page.ctx.view = 'factory-configuration'
+  page.repaint()
+  assert.equal(page.ctx.factoryConfigurationView(), true)
+  assert.equal(page.destination, 'global')
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(page.toTicket.disabled, true)
+  assert.equal(page.draft.value, '')
+
+  page.thread(0)
+  page.draft.value = 'unsent thread reply'
+  const draft = 'Prepare a Factory template change; do not send or save.'
+  assert.equal(page.ctx.crewFactoryConfigDraft(draft), true)
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(page.draft.value, draft)
+  assert.deepEqual(drawers, ['operator'])
+  assert.equal(page.requests.length, 0, 'opening a draft never sends a message')
+
+  assert.equal(page.ctx.crewFactoryConfigDraft('replacement'), false)
+  assert.equal(page.draft.value, draft)
+  page.thread(0)
+  assert.equal(page.draft.value, 'unsent thread reply')
+  assert.equal(page.ctx.crewFactoryConfigDraft('replacement while thread open'), false)
+  assert.equal(page.draft.value, 'unsent thread reply')
+  page.back()
+  assert.equal(page.draft.value, draft)
+  assert.equal(page.requests.length, 0)
+  assert.deepEqual(drawers, ['operator'])
+
+  page.ctx.view = ''
+  page.repaint()
+  page.toTicket.onclick()
+  assert.equal(page.draft.value, 'unsent task message')
 })
 
 test('drafts for the ticket and the global operator survive switching between them and changing ticket', async () => {
