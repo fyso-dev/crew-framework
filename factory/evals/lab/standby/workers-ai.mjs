@@ -22,7 +22,7 @@ export function checkDispatch(env, date) {
       env.LAB_QUOTA !== (env.LAB_CHECK === 'smoke' ? attestation(date) : '')) refuse('untrusted')
 }
 
-function client(account, token, send) {
+function client(account, token, send, maxBytes = 512 * 1024) {
   if (typeof account !== 'string' || !/^[a-f0-9]{32}$/.test(account) ||
       typeof token !== 'string' || !/^[A-Za-z0-9._-]{35,256}$/.test(token) ||
       /^[a-f0-9]{32,40}$/i.test(token)) refuse('credential-format')
@@ -49,7 +49,7 @@ function client(account, token, send) {
           res.on('error', reject)
           res.on('data', chunk => {
             length += chunk.length
-            if (length > 512 * 1024) {
+            if (length > maxBytes) {
               reject()
               res.destroy()
             } else chunks.push(chunk)
@@ -60,7 +60,7 @@ function client(account, token, send) {
         call.end(data)
       })
     } catch {
-      refuse(signal.aborted ? 'timeout' : length > 512 * 1024 ? 'size-limit' : 'transport')
+      refuse(signal.aborted ? 'timeout' : length > maxBytes ? 'size-limit' : 'transport')
     }
     if (signal.aborted) refuse('timeout')
     if (entry.http === 401 || entry.http === 403) refuse('access-denied')
@@ -76,6 +76,13 @@ function client(account, token, send) {
     if (value.success !== true) refuse('invalid-response')
     return value.result
   }
+}
+
+// Only the reviewed provider boundary supplies a transport. No configurable
+// origin, path, query string, proxy, redirect, secondary key or SDK retry.
+export function chatClient(account, token, send) {
+  const ask = client(account, token, send, 65536)
+  return (entry, body) => ask(entry, 'v1/chat/completions', body)
 }
 
 // Nested nullable response formats occur in the published Gemma schema.

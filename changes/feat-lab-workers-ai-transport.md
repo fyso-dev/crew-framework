@@ -1,0 +1,1 @@
+- Prepare a bounded [Workers AI transport](factory/evals/lab/standby/README.md) for the Factory lab. Current commands and workflows keep it inactive.
