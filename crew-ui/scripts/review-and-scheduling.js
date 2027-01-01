@@ -85,7 +85,7 @@ function renderTicketPlacement(repositoryPlan = false) {
         const result = await ticketAction('worktree', {ticket:selected});
         report(result.status === 'created' ? 'Worktree creado: ' + result.cwd : result.status === 'exists' ? 'El worktree ya existía y se conservó.'
           : result.note || ('Estado: ' + result.status), result.status === 'created' || result.status === 'exists' ? 'ok' : 'bad');
-        await reload().catch(() => {});
+        await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
       } catch (error) { report(error.message, 'bad'); }
     };
     if (repositoryPlan) {
@@ -110,7 +110,7 @@ function renderTicketPlacement(repositoryPlan = false) {
       try {
         const result = await ticketAction('clear-stale', {ticket:selected});
         report(result.status === 'released' ? 'Bloqueo liberado.' : result.status === 'no_lock' ? 'No había ningún bloqueo.' : 'No se liberó: ' + (result.locks.find(item => item.action !== 'released')?.reason ?? result.status), result.status === 'released' || result.status === 'no_lock' ? 'ok' : 'bad');
-        await reload().catch(() => {});
+        await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
       } catch (error) { report(error.message, 'bad'); }
     };
     row.append(release);
@@ -143,7 +143,7 @@ function renderTicketPlacement(repositoryPlan = false) {
         const result = await ticketAction('relocate', {ticket:selected, session:sessionId, apply:'1', agent:agent.value, model:model.value});
         report(result.status === 'done' ? 'Traslado completo. Nueva sesión ' + result.newSession.sessionId.slice(0, 8) + ' verificada en ' + result.newSession.cwd
           : (result.reason || 'Estado: ' + result.status) + (result.where ? ' Cambios en: ' + JSON.stringify(result.where) : ''), result.status === 'done' ? 'ok' : 'bad');
-        await reload().catch(() => {});
+        await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
       } catch (error) { report(error.message + (error.body?.recovery?.where ? ' Cambios en: ' + JSON.stringify(error.body.recovery.where) : ''), 'bad'); }
     };
     row.append(agent, model, plan, move, detail);
@@ -290,7 +290,7 @@ function renderReviewQueue() {
         if (!response.ok) throw Error();
         taskFeedback[task.ticket] = continuing ? 'Prioridad para el próximo turno.' :
           task.status === 'running' ? 'Se detendrá al terminar el turno.' : 'Tarea detenida.';
-        await reload().catch(() => {});
+        await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
       } catch { taskFeedback[task.ticket] = 'No se pudo actualizar la tarea.'; }
       finally { button.disabled = false; renderReviewQueue(); }
     };
@@ -306,7 +306,7 @@ function renderReviewQueue() {
           method:'POST', headers:{'X-Crew-Request':'review-queue'},
         });
         if (!response.ok) throw Error();
-        await reload().catch(() => {});
+        await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
       } catch {
         taskControls.append(element('small', 'No se pudo archivar la tarea.'));
       } finally { archive.disabled = false; }

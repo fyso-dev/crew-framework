@@ -674,8 +674,7 @@ const elsewhere = new Set([
   'Flow definitions too large', 'A supervisor and a reason are required', 'No eligible exhausted attempt',
   'Explicit task and attempt required', 'Stale flow attempt',
   // What a stage returns, and the CI check, read by the scheduler.
-  'Missing or ambiguous evidence', 'Missing required evidence', 'Inconsistent review verdict', 'Inconsistent test outcome',
-  'Invalid head format', 'Inconsistent commit', 'Unexpected request', 'Invalid human wait request',
+  'Missing or ambiguous evidence', 'Unexpected request', 'Invalid human wait request',
   'Could not recheck the CI pull request', 'Invalid CI resume reservation',
   // Recovery of a blocked stage, started by the operator.
   'Flow is not blocked', 'Unsupported blocked stage', 'Current flow template changed', 'Pending or claimed task execution',

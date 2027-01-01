@@ -16,4 +16,6 @@
 /board-evidence.json
 /board-state.md
 /.board-state.md.*.tmp
+/board-state-archive.md
+/.board-state-archive.md.*.tmp
 /agents/tool-maker.md

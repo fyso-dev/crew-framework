@@ -146,6 +146,7 @@ In `.crew/flows.json`, each stage has:
 | `plan` | `true` makes this the [plan stage](#option-c-a-plan-stage). One per flow, before `dev`. Not with `interactive` or `engine` |
 | `onRejected` | The earlier stage that receives a rejection. Without it, a rejection stops the flow |
 | `maxReturns` | How many times that return may happen in the whole run: 1 to 3, default 1 |
+| `smallFixes` | With `onRejected`: after the return limit, one last round for at most this many declared lint or static-analysis findings, 1 to 5. Off by default. See [flows](flows.md#one-last-round-for-small-findings) |
 | `retryable` | `false` removes the manual retry of a blocked stage |
 
 Beside the stages, `after` lists the roles that analyze the run once it completes. `[]` means none; leaving it out runs the two defaults.
@@ -185,6 +186,8 @@ An ordinary stage finishes its output with exactly one of these lines:
 | `CREW_RESULT: BLOCKED` | Stop and tell the person what is missing |
 
 Without `flowPolicy.strict`, an answer given twice, such as after a background command ends, is accepted when every one of those lines is the same and the last one closes the output; what follows the one before is then the report. Different lines, one that does not close the output, or none block the stage.
+
+A Claude stage is also told to submit its result with the [result tool](flows.md#the-result-tool-and-block-codes), which refuses an invalid one while the session can still correct it.
 
 A plan stage that ends `OK` also gives its plan, between the lines `CREW_PLAN_BEGIN` and `CREW_PLAN_END`, before those last lines.
 

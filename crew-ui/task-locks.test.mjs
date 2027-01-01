@@ -237,6 +237,26 @@ test('a proven stale lock never blocks a new launch, and the old holder cannot r
   } finally { await f.cleanup() }
 })
 
+test('a damaged stale record or lock sidecar is kept when a new one takes its place', async t => {
+  t.mock.method(console, 'error', () => {})
+  const f = await setup()
+  try {
+    const truncated = '{"status":"sta'
+    const records = join(area(f.state), 'stale-tasks')
+    await mkdir(records)
+    await writeFile(join(records, 'ETP-6.json'), truncated)
+    await put(f.state, 'ETP-6', deadPid())
+    await reconcileLocks(f.state, world({}))
+    const bad = (await readdir(records)).find(name => name.startsWith('ETP-6.json.bad-'))
+    assert.equal(await readFile(join(records, bad), 'utf8'), truncated)
+    assert.deepEqual((await staleRecords(f.state)).map(record => record.name), ['ETP-6'])
+    await writeFile(join(area(f.state), 'ETP-7.lockmeta.json'), truncated)
+    await (await acquireLock(f.state, 'ETP-7', 7001, 'ETP-7', {}, world({}))).release()
+    const sidecar = (await files(f.state)).find(name => name.startsWith('ETP-7.lockmeta.json.bad-'))
+    assert.equal(await readFile(join(area(f.state), sidecar), 'utf8'), truncated)
+  } finally { await f.cleanup() }
+})
+
 test('startup reconcile records only the shared stale locks and touches nothing else', async () => {
   const f = await setup()
   try {

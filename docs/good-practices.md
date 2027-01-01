@@ -49,7 +49,7 @@ If one fails, stop with one clear line that says what a person has to do.
 - **The reviewer is not the author.** Give it the request, the plan and the diff, not the author's conclusion.
 - **A correction is narrow.** Send back the finding with its file, line and expected result. The correction touches only that.
 - **An approval is for one commit.** A new commit needs the review and the checks again.
-- **Bring the base branch in before the review, not after it.** A merge is a new commit.
+- **Bring the base branch in before the review, not after it.** A merge is a new commit. Crew can [check it for you](flows.md#keeping-the-base-in-sync) with `flowPolicy.baseSync`.
 - **One answer per stage.** The answer ends the session and whatever it left in the background. Run the work in the foreground and answer once, at the end.
 - **Limit the returns**, and say what happens when they run out.
 

@@ -12,7 +12,9 @@ import { canonicalTask, readTaskLinks } from '../tools/task-links.mjs'
 
 export { canonicalTask }
 
-export const stageModel = run => run.steps[run.step - 1]?.model ?? run.model
+// A run pinned before routes existed has none: its stages keep the step's model or the launch model, without effort.
+export const stageModel = run => run.routes?.[run.step - 1]?.model ?? run.steps[run.step - 1]?.model ?? run.model
+export const stageEffort = run => run.routes?.[run.step - 1]?.effort
 
 const claimName = task => 'flow-claim-' + createHash('sha256').update(canonicalTask(task)).digest('hex')
 
@@ -46,6 +48,19 @@ export const validHumanResume = value => record(value) && Object.keys(value).len
 
 const sameHumanResume = (left,right) => validHumanResume(left) && validHumanResume(right) &&
   left.sessionId === right.sessionId && left.previousJobId === right.previousJobId && left.round === right.round
+
+// A review that returns to the work it rejected goes on in its conversation: the same two names as a CI resume.
+export const validRoundResume = validCiResume
+
+// The ways a reserved attempt may go on in an earlier conversation. A job and its run have at most one of them.
+export const continuations = {
+  ciResume:{valid:validCiResume, same:sameCiResume, label:'CI'},
+  humanResume:{valid:validHumanResume, same:sameHumanResume, label:'answer'},
+  roundResume:{valid:validRoundResume, same:sameCiResume, label:'review'},
+}
+export const continuationKinds = value => Object.keys(continuations).filter(kind => Object.hasOwn(value,kind))
+// By value, as an earlier attempt is read with the current run's continuation blanked out.
+export const continuationOf = value => Object.keys(continuations).map(kind => value[kind]).find(Boolean)
 
 // Each prefix is later written into a Claude Code Bash(<prefix>:*) rule, so it holds plain words only: nothing a rule or
 // a shell would read as a quote, wildcard, list or operator.
@@ -112,21 +127,33 @@ export async function taskCommands(state, session) {
     templates.map(command => command.replaceAll(taskMarker,task)) : []}
 }
 
+// The owner authorization a project requires before a stage: see authorizations.mjs.
+function validAuthorization(value, codes, strict, requiredEvidence) {
+  if (!record(value) || Object.keys(value).some(key => !['before','actions','repositoriesFrom'].includes(key))) return false
+  const {before, actions, repositoriesFrom} = value
+  return codes.includes(before) && Array.isArray(actions) && actions.length > 0 && new Set(actions).size === actions.length &&
+    actions.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(id)) &&
+    (repositoriesFrom === undefined || (strict && typeof repositoriesFrom === 'string' &&
+      Object.values(requiredEvidence).some(fields => fields.includes(repositoriesFrom))))
+}
+
 export function parseFlowPolicy(value = {}, codes) {
-  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands} = value
-  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands'].includes(key)) ||
+  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands, authorization, baseSync} = value
+  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands','authorization','baseSync'].includes(key)) ||
+      (baseSync !== undefined && (!record(baseSync) || Object.keys(baseSync).join() !== 'stage' || !codes.includes(baseSync.stage))) ||
       [strict,requireBoard,allowStandalone].some(flag => typeof flag !== 'boolean') ||
       !Array.isArray(approvalActions) || new Set(approvalActions).size !== approvalActions.length ||
       approvalActions.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) ||
       !record(requiredEvidence) || Object.entries(requiredEvidence).some(([key,fields]) =>
         !codes.includes(key) || !Array.isArray(fields) || fields.some(field => typeof field !== 'string' || !/^[\w-]{1,80}$/.test(field))) ||
       (allowedPaths !== undefined && (!Array.isArray(allowedPaths) || !allowedPaths.length || allowedPaths.some(path =>
-        !Array.isArray(path) || !path.length || path.some(code => !codes.includes(code))))))
+        !Array.isArray(path) || !path.length || path.some(code => !codes.includes(code))))) ||
+      (authorization !== undefined && !validAuthorization(authorization,codes,strict,requiredEvidence)))
     throw Error('Invalid flow policy')
   const commands = parseAgentCommands(agentCommands)
   // Left out when empty, so a run pinned before this setting existed still equals the same policy read now.
   return {strict,requireBoard,allowStandalone,requiredEvidence,approvalActions,allowedPaths,
-    ...(commands.length ? {agentCommands:commands} : {})}
+    ...(commands.length ? {agentCommands:commands} : {}), ...(authorization ? {authorization} : {}), ...(baseSync ? {baseSync:{stage:baseSync.stage}} : {})}
 }
 
 /** The command prefixes the agent of this reserved stage may run, from the policy its run pinned when it started. Never
@@ -159,11 +186,53 @@ export async function stageLink(state, job) {
   return job.completion ? null : {...link, stage:run.steps[run.step-1].status}
 }
 
-/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core. */
+/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core, 'local' for a command of the project. */
 export async function stageEngine(state, job) {
   if (job.flow !== true || job.completion) return undefined
   const run = await reservation(state,job.origin?.session)
   return run.steps[run.step-1].engine
+}
+
+/** Whether the current stage may submit its result: a design is decided by a person and Factory writes its own lines. */
+export const submitsResult = run => {
+  const stage = run?.steps?.[run.step-1]
+  return Boolean(stage) && !stage.interactive && stage.engine === undefined
+}
+
+/** The same for the stage a scheduler job reserved. */
+export async function resultToolStage(state, job) {
+  if (job.flow !== true || job.completion) return false
+  return submitsResult(await reservation(state,job.origin?.session))
+}
+
+/** Whether to list crew_submit_result to the session of this task. The call checks its caller itself. */
+export async function offersResultTool(state, task) {
+  try { return submitsResult(await reservation(state,task)) }
+  catch { return false }
+}
+
+/** The run of the stage attempt the verified caller is working on. Unlike a grant, a resumed launch counts: a CI wait
+ *  resumes the conversation. */
+export async function callerAttempt(state, ticket, currentCaller) {
+  const run = await reservation(state,ticket)
+  if (!['queued','running'].includes(run.status) || run.session !== ticket || !uuidPattern.test(run.jobId ?? ''))
+    deny(`This task has no running stage attempt`)
+  if (!submitsResult(run)) deny(`This stage reports its result in its final line only`)
+  const caller = await currentCaller()
+  if (caller?.kind !== 'claude-session' || caller.session !== ticket || caller.sessionId !== run.sessionId ||
+      caller.agent !== run.steps[run.step-1].agent || caller.adapter !== (run.adapter ?? 'generic'))
+    deny(`Only the session of the current stage attempt may submit its result`)
+  const job = await privateJson(join(state,'scheduler','done',run.jobId+'.json'))
+    .catch(error => { if (error.code === 'ENOENT') return null; throw error })
+  if (!job) deny(`Crew has not recorded the dispatch of this attempt yet. Submit again in a moment`)
+  const {readLaunchRecord} = await import('./operator.mjs')
+  const launch = await readLaunchRecord(state,ticket,run.sessionId)
+  if (job.id !== run.jobId || !job.flow || job.status !== 'dispatched' || job.origin?.session !== ticket ||
+      job.target?.session !== ticket || job.target.agent !== caller.agent || job.target.adapter !== run.adapter ||
+      job.result?.session !== ticket || job.result.sessionId !== caller.sessionId || !launch ||
+      launch.flowJobId !== run.jobId || launch.pid !== job.result.pid)
+    deny(`This session was not launched for the current stage attempt`)
+  return run
 }
 
 export async function policyFor(state) {
@@ -293,33 +362,34 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
   const run = await reservation(state,job.origin?.session)
   const requiresNativeId = usesDagu(run) || policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
   const {kind,agent,session,model,sessionId} = job.target
-  const ci = Object.hasOwn(job,'ciResume'), human = Object.hasOwn(job,'humanResume')
-  const resuming = ci || human
+  const [continued,...extra] = continuationKinds(job)
+  const resuming = Boolean(continued)
   if (!job.id || kind !== (resuming ? 'claude-session' : 'new-session') || (policy.requireBoard && !run.board)) deny('Invalid flow job')
-  const invalid = 'Invalid reserved ' + (human ? 'answer' : 'CI') + ' continuation'
-  if (resuming && ((ci && human) || job.flow !== true || Object.hasOwn(job,'completion') || Object.hasOwn(job,'recurrence') ||
+  const invalid = 'Invalid reserved ' + continuations[continued]?.label + ' continuation'
+  if (resuming && (extra.length || job.flow !== true || Object.hasOwn(job,'completion') || Object.hasOwn(job,'recurrence') ||
       Object.hasOwn(job,'onlyIfBoardChanged'))) deny(invalid)
   if (job.completion === true && !job.flow && run.status === 'completed' && daguComplete(run) && model === 'sonnet' &&
+      job.target.effort === undefined &&
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
   if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
       (requiresNativeId && !job.nativeId) || (job.nativeId !== undefined && run.sessionId !== job.nativeId) ||
-      stageModel(run) !== model || run.steps[run.step-1]?.agent !== agent)
+      stageModel(run) !== model || stageEffort(run) !== job.target.effort || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
   if (resuming) {
-    const [kind,other,sameResume] = human ? ['humanResume','ciResume',sameHumanResume] : ['ciResume','humanResume',sameCiResume]
-    const resume = job[kind]
-    if (!sameResume(resume,run[kind]) || Object.hasOwn(run,other) || !uuidPattern.test(job.id) ||
+    const resume = job[continued]
+    if (!continuations[continued].same(resume,run[continued]) || continuationKinds(run).length !== 1 || !uuidPattern.test(job.id) ||
         job.id === resume.previousJobId || job.id === job.nativeId || job.nativeId !== sessionId || job.nativeId !== resume.sessionId ||
         !waitingDagu(run) || run.grant || run.approval || job.prompt?.includes('CREW_APPROVAL_GRANT:') || agent === 'supervisor')
       deny(invalid)
     if (!checkpoint) return
-    const {verifyCiResume,verifyHumanResume} = await import('./flows.mjs')
-    const priorLaunch = await (human ? verifyHumanResume : verifyCiResume)(state,run,job)
+    const {verifyCiResume,verifyHumanResume,verifyRoundResume} = await import('./flows.mjs')
+    const verify = {ciResume:verifyCiResume, humanResume:verifyHumanResume, roundResume:verifyRoundResume}[continued]
+    const priorLaunch = await verify(state,run,job)
     await verifyFlowCheckpoint(state, run)
     return priorLaunch
   }
-  if (Object.hasOwn(run,'ciResume') || Object.hasOwn(run,'humanResume')) deny('Flow reservation changed')
+  if (continuationKinds(run).length) deny('Flow reservation changed')
   if (run.grant || job.prompt?.includes('CREW_APPROVAL_GRANT:')) {
     const {verifyApprovalGrant} = await import('./approvals.mjs')
     await verifyApprovalGrant(state,run,job)
@@ -330,17 +400,17 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
 // A continuation may start only from the scheduler's active claim. Matching
 // the flow snapshot alone cannot authorize an independently supplied prompt.
 export async function verifyClaimedResume(state,job) {
-  const human = Object.hasOwn(job,'humanResume')
-  const [kind,other,sameResume] = human ? ['humanResume','ciResume',sameHumanResume] : ['ciResume','humanResume',sameCiResume]
-  const missing = 'Missing matching scheduler claim for ' + (human ? 'answer' : 'CI') + ' continuation'
+  const [kind = 'ciResume'] = continuationKinds(job)
+  const {same:sameResume,label} = continuations[kind]
+  const missing = 'Missing matching scheduler claim for ' + label + ' continuation'
   if (!uuidPattern.test(job.id ?? '')) deny(missing)
   const {claimPath} = await import('./scheduler.mjs')
   const path = await claimPath(state,job.id)
   const claim = await privateJson(path).catch(error => { if (error.code === 'ENOENT') return null; throw error })
   if (!claim?.dispatchStartedAt || claim.id !== job.id || claim.flow !== true ||
       claim.origin?.session !== job.origin?.session || claim.nativeId !== job.nativeId || claim.prompt !== job.prompt ||
-      Object.hasOwn(claim,other) || Object.hasOwn(job,other) || !sameResume(claim[kind],job[kind]) ||
-      ['kind','agent','model','adapter','session','sessionId'].some(key => claim.target?.[key] !== job.target[key]))
+      continuationKinds(claim).length !== 1 || continuationKinds(job).length !== 1 || !sameResume(claim[kind],job[kind]) ||
+      ['kind','agent','model','effort','adapter','session','sessionId'].some(key => claim.target?.[key] !== job.target[key]))
     deny(missing)
 }
 

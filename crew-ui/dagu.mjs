@@ -78,7 +78,7 @@ async function request(connection, path, {body, allow = [], empty = false} = {})
     throw unavailable('Dagu API connection is unavailable')
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => {})
+    await response.body?.cancel().catch(() => { /* Discarding an unused response body. */ })
     if (allow.includes(response.status)) return allowedError
     if (response.status >= 500 || [408, 425, 429].includes(response.status))
       throw unavailable('Dagu API is temporarily unavailable')

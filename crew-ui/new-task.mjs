@@ -388,7 +388,8 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
     'right issue, the person confirms it on the Crew page. Its title: "' + redact(item.title) + '"'),
     {status:409, code:'unconfirmed_issue', issue:{key, title:redact(item.title)}})
   const template = await designFlow(state, flow ?? journal?.flow)
-  const chosen = model ?? journal?.model ?? 'sonnet'
+  // Left out when nobody chose one, so the flow's routing decides.
+  const chosen = model ?? journal?.model
   if ((await policyFor(state)).requireBoard)
     refuse('This project sets requireBoard, and a new task is not on the board yet. Crew cannot start it')
   await requireStages(workspace, state, template.steps)

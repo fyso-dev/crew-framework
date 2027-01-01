@@ -297,7 +297,7 @@ async function atomic(ctx,report,verify,name,value) {
     await verify()
     await rename(temporary,path)
     return value
-  } finally { await verify().then(() => unlink(temporary)).catch(() => {}) }
+  } finally { await verify().then(() => unlink(temporary)).catch(() => { /* Temporary file cleanup is best effort. */ }) }
 }
 
 export async function recordAudit({context:ctx},report,asOf) {

@@ -4,11 +4,13 @@
 
 Edit markup in `index.html`, behavior in the relevant file under `scripts/`, and styling in the relevant file under `styles/`. The loader lists the files in their assembly order. The main script pieces share one script scope, with startup in `scripts/start.js` at the end. Keep that order and the separate boot script positions when editing.
 
+A catch that lets work continue reports it with `log-once.mjs` (one stderr line per cause and process) or says inside why the failure is expected.
+
 To smoke-test CSS reload, run `CREW_SCHEDULER=0 CREW_UI_PORT=0 npm run dev -- /path/to/disposable-project` from a disposable copy of the package. Fetch the printed loopback URL with `curl -fsSL`. Add a temporary rule such as `:root { --crew-css-watch-probe: 31415; }` to `crew-ui/styles/base.css`. With the original dev command still running, fetch the newly printed URL and confirm the rule appears. Restore the file and confirm the rule disappears from the response after the next automatic reload, then stop the command.
 
 `request-boundary.mjs` decides which requests reach the dashboard and from which origin, both on loopback and in [hosted mode](../docs/hosted.md).
 
-The [flow contract](../docs/flows.md) connects `flows.mjs`, `flow-policy.mjs`, board checks and human approvals. `ci-wait.mjs` validates stage wait requests and reads checks from GitHub. `dagu.mjs` builds and inspects the graph. `dagu-local.mjs` resolves the private project connection. `dagu-service.mjs` owns the [local Dagu service](../docs/dagu.md). `dagu-external.mjs` holds the settings of an [external Dagu](../docs/dagu.md#external-dagu) and keeps them out of child processes. `dagu-requests.mjs` is the private file queue through which processes without those settings ask the server. `scheduler.mjs` claims and dispatches authorized work through the launch adapters. `owner-lock.mjs` holds the owner records that keep its admission lock and the operator-state mutex from being taken from a live process.
+The [flow contract](../docs/flows.md) connects `flows.mjs`, `flow-policy.mjs`, board checks and human approvals. `model-routing.mjs` resolves the [provider, model and effort](../docs/flows.md#model-and-effort) each stage is pinned with. `base-sync.mjs` measures [base drift](../docs/flows.md#keeping-the-base-in-sync) with local Git. `ci-wait.mjs` validates stage wait requests and reads checks from GitHub. `dagu.mjs` builds and inspects the graph. `dagu-local.mjs` resolves the private project connection. `dagu-service.mjs` owns the [local Dagu service](../docs/dagu.md). `dagu-external.mjs` holds the settings of an [external Dagu](../docs/dagu.md#external-dagu) and keeps them out of child processes. `dagu-requests.mjs` is the private file queue through which processes without those settings ask the server. `scheduler.mjs` claims and dispatches authorized work through the launch adapters. `owner-lock.mjs` holds the owner records that keep its admission lock and the operator-state mutex from being taken from a live process. `retention.mjs` [limits finished jobs and logs](../docs/scheduled-tasks.md#retention); `../tools/live-log.mjs` reads `live.log` across its rotation. `state-io.mjs` reads and writes JSON state and keeps a damaged file aside instead of replacing it. `authorizations.mjs` checks the [owner authorization](../docs/authorizations.md) a flow can require before a stage, and serves `crew authorizations`.
 
 In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarations and runtime receipts. `audit-stack.mjs` checks test and CI conventions, `audit-graph.mjs` follows review paths and `audit-standard.mjs` assigns verdicts. `audit-operations.mjs` counts project activity separately. `steward-audit.mjs` validates the saved projection before it reaches the dashboard or MCP.
 
@@ -16,11 +18,19 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 **Designed flows.** A flow can start from a requirement and talk with a person before any code exists. `flow-templates.mjs` holds the templates Crew ships and how a project extends them. `human-wait.mjs` records the questions and answers of an interactive stage, and `plan-approval.mjs` holds the plan file, its header and its approval. `issue-origin.mjs` reads the `issues` settings and publishes the plan through `issue-jira.mjs` or `issue-github.mjs`. `new-task.mjs` turns a requirement into an issue, a workspace and a design run, with a journal per request. `design-http.mjs` serves the page's routes for all of it and `design-messages.mjs` words their errors in Spanish. See [approving a design](../docs/flows.md#approving-a-design), [new tasks](../docs/launch-adapters.md#new-tasks) and the [dashboard guide](../docs/operator-chat.md#designs-and-new-tasks).
 
+`review-round.mjs` decides whether a returned [review](../docs/flows.md) continues its conversation: which attempt, and whether its cache is still warm.
+
 `stage-plan.mjs` holds the plan of a [plan stage](../docs/flows.md#a-plan-stage): how it is read from the answer, Crew's copy and what later stages receive. `scripts/stage-plan.js` shows it in the task.
+
+`flow-errors.mjs` decides which [errors of a flow](../docs/flows.md#errors-while-crew-checks-a-flow) are retried, and words their timeline cause and log line.
+
+`token-limits.mjs` pauses a flow over its [token limits](../docs/flows.md#token-limits) before the next agent starts.
+
+`stage-result.mjs` holds the [block codes](../docs/flows.md#the-result-tool-and-block-codes), the evidence rules and the result a stage submits through `crew_submit_result`.
 
 `autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules; `autopilot-merge.mjs` merges it when the owner allowed that, `autopilot-parts.mjs` finds a pull request that does only part of an issue, and `autopilot-enqueue.mjs` is the one-shot `crew autopilot enqueue`. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
 
-`factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
+`local-stage.mjs` is the process of a flow stage that runs [a command without a model](../docs/flows.md#running-a-stage-without-a-model). `factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
 
 `ticket-status.mjs` decides the one status shown for a ticket and how a flow closed each stage run; the page inlines it.
 
@@ -64,6 +74,7 @@ The selector and the tests read `crewSkins`, so a new skin is checked for contra
 
 - **Relanzar paso N** or **Revalidar salida** asks for confirmation. Neither is offered when the flow does not allow a retry, or while it is awaiting approval or CI. A blocked notice then adds the recorded explanation, if there is one. At the return limit it asks for a supervisor's authorization.
 - **Descartar flujo**, on a blocked flow, ends it after a confirmation: the task's files stay and its name becomes free. It is also on the run in **Flujos**. See [discarding a blocked flow](../docs/flows.md#discarding-a-blocked-flow).
+- A stage with `smallFixes` can get one last return, limited to declared lint or static-analysis findings, when its return limit is reached. `small-fix.mjs` reads the declaration and writes the prompt text; `flows.mjs` grants the round. See [flows](../docs/flows.md).
 - **Detener**, on an unfinished flow, stops it after one confirmation. A stopped flow offers **Relanzar con indicaciones** and **Descartar flujo**, under the task's notice and on the run in **Flujos**. `flow-stop.mjs` holds the agent stop and the instruction, `scripts/flow-stop.js` the controls. See [stopping and relaunching](../docs/flows.md#stopping-and-relaunching-a-flow).
 - A pending approval shows its action, target, commit, summary and risk, an optional comment, **Autorizar** and **Rechazar**.
 - **Ver conversación** opens the flow's own latest readable stage run, which wins over a newer run outside the flow; without one, it opens the ticket's latest readable run. **Ver flujo** opens the run in **Flujos**. Each appears only when there is one.

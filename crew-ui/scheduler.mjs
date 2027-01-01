@@ -10,21 +10,25 @@
 // Delivery is at most once: a claimer that died after starting a dispatch leaves "unknown", which is never retried.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { assertStandalone, guardsSession, policyFor, validCiResume, validHumanResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, continuationKinds, continuations, guardsSession, policyFor, validCiResume, validHumanResume, validRoundResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { daguUnavailable } from './dagu.mjs'
+import { efforts } from './model-routing.mjs'
 import { launchProjectSession, reservedAdapters } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
 } from './operator.mjs'
 import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
-import { processIdentity } from './processes.mjs'
+import { processIdentity, processSnapshot } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
+import { logError } from './flow-errors.mjs'
+import { applyRetention } from './retention.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
+import { peekJson, readJson, takeJson } from './state-io.mjs'
 
 export const maxPendingJobs = 50
 const busyLimitMs = 24 * 3600000
@@ -38,7 +42,6 @@ const pendingPath = (state, id) => join(directory(state, 'pending'), id + '.json
 const donePath = (state, id) => join(directory(state, 'done'), id + '.json')
 const cancellationPath = (state, id) => join(directory(state, 'cancelled-series'), id + '.json')
 const cancelled = (state, id) => stat(cancellationPath(state, id)).then(() => true).catch(error => { if (error.code === 'ENOENT') return false; throw error })
-const readJob = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null)
 const names = path => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error })
 let schedulerStart
 
@@ -117,8 +120,8 @@ const checkPrompt = prompt => {
   return prompt
 }
 
-async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, now = Date.now()}) {
-  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,recurrence,onlyIfBoardChanged,ciResume,humanResume,now})
+async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, roundResume, now = Date.now()}) {
+  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,recurrence,onlyIfBoardChanged,ciResume,humanResume,roundResume,now})
   if (beforeQueue || reserveCompletion || target.kind === 'claude-operator' || !await guardsSession(state,target.session,await policyFor(state)))
     return enqueue()
   return withTaskClaim(state,target.session,async () => {
@@ -127,7 +130,7 @@ async function create(state, {at, prompt, target, origin, beforeQueue, reserveCo
   })
 }
 
-async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, now}) {
+async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, roundResume, now}) {
   const dueMs = parseDueTime(at, now)
   checkPrompt(prompt)
   if (onlyIfBoardChanged !== undefined && typeof onlyIfBoardChanged !== 'boolean') throw Error('onlyIfBoardChanged must be a boolean')
@@ -140,10 +143,11 @@ async function publishJob(state, {at, prompt, target, origin, beforeQueue, reser
       ...(onlyIfBoardChanged ? {onlyIfBoardChanged:true} : {}), attempts:0}
     if (beforeQueue) {
       job.flow = true
-      // Only a reserved continuation, after CI or an answer, reuses a provider identity.
-      job.nativeId = (ciResume ?? humanResume)?.sessionId ?? randomUUID()
+      // Only a reserved continuation, after CI, an answer or a returned review, reuses a provider identity.
+      job.nativeId = (ciResume ?? humanResume ?? roundResume)?.sessionId ?? randomUUID()
       if (ciResume) job.ciResume = ciResume
       if (humanResume) job.humanResume = humanResume
+      if (roundResume) job.roundResume = roundResume
       await beforeQueue(job.id, job.nativeId)
     }
     if (reserveCompletion) {
@@ -195,10 +199,11 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
 }
 
 /** Starts a new conversation with a configured role, through the project launcher. */
-export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, now = Date.now()}) {
+export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, effort, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, roundResume, now = Date.now()}) {
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role for the new conversation (.crew/agents)')
   const chosen = model ?? caller?.model
   if (typeof chosen !== 'string' || !modelPattern.test(chosen)) throw Error('A Claude model is required: opus, sonnet, haiku, fable or a claude-* id')
+  if (effort !== undefined && !efforts.includes(effort)) throw Error('Invalid effort')
   const name = session ?? 'scheduled-' + randomUUID().slice(0, 8)
   if (typeof name !== 'string' || !identityPattern.test(name)) throw Error('Invalid session name')
   const owner = adapter ?? (caller?.session === name ? caller.adapter : undefined)
@@ -209,10 +214,14 @@ export async function scheduleNew({workspace, state, caller, at, agent, prompt, 
       reserveCompletion !== undefined || recurrence !== undefined || onlyIfBoardChanged !== undefined || caller ||
       origin?.session !== name || agent === 'supervisor'))
     throw Error('Only a reserved stage can resume after an answer')
-  const resume = ciResume ?? humanResume
-  const target = {kind:resume ? 'claude-session' : 'new-session', session:name, agent, model:chosen,
+  if (roundResume !== undefined && (!validRoundResume(roundResume) || ciResume !== undefined || humanResume !== undefined ||
+      typeof beforeQueue !== 'function' || reserveCompletion !== undefined || recurrence !== undefined ||
+      onlyIfBoardChanged !== undefined || caller || origin?.session !== name || agent === 'supervisor'))
+    throw Error('Only a reserved review can resume after a return')
+  const resume = ciResume ?? humanResume ?? roundResume
+  const target = {kind:resume ? 'claude-session' : 'new-session', session:name, agent, model:chosen, ...(effort ? {effort} : {}),
     ...(owner ? {adapter:owner} : {}), ...(resume ? {sessionId:resume.sessionId} : {})}
-  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, target,
+  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, humanResume, roundResume, target,
     origin:origin ?? (caller ? {session:caller.session ?? 'operator', ...(caller.agent ? {agent:caller.agent} : {})} : undefined)})
 }
 
@@ -223,7 +232,7 @@ async function readJobs(state, includeDone) {
   for (const [folder, status] of folders) {
     for (const name of await names(directory(state, folder))) {
       if (!name.endsWith('.json')) continue
-      const job = await readJob(join(directory(state, folder), name))
+      const job = await peekJson(join(directory(state, folder), name))
       if (!job?.id) continue
       const isCancelledSeries = status && job.recurrence && await cancelled(state, job.id)
       found.set(job.id, {...job, status:isCancelledSeries ? 'cancelled' : status ?? job.status})
@@ -274,12 +283,21 @@ async function requeue(state, claimed, job) {
   await withQueueLock(state, () => rename(claimed, pendingPath(state, job.id)))
 }
 
+/** Gives a claim back, so that a later pass can try it again. */
+const release = (state, claimed, id) => withQueueLock(state, () => rename(claimed, pendingPath(state, id)))
+
+/** The job of a claim this process holds. A damaged one is kept under pending/: any <id>.* in claimed/ reads as a dispatch. */
+const takeClaim = (state, claimed, id, onKept) => takeJson(claimed, {aside:pendingPath(state, id), onKept})
+
 export async function cancelJob(state, id) {
   if (!uuidPattern.test(id ?? '')) throw Error('Expected a scheduled task id')
   const claimed = await claimPath(state, id, processIdentity)
   const takePending = async () => {
     if (!await claim(state, pendingPath(state, id), claimed)) return
-    const job = await readJob(claimed)
+    let kept
+    const job = await takeClaim(state, claimed, id, path => { kept = basename(path) })
+      .catch(async error => { await release(state, claimed, id); throw error })
+    if (kept) throw Error(`Scheduled task ${id} was damaged and will not run; its file is kept as scheduler/pending/${kept}`)
     return finish(state, claimed, job, 'cancelled')
   }
   const pending = await takePending()
@@ -331,15 +349,29 @@ async function recover(state, identity) {
     if (await claimOwnerMayBeAlive(Number(pid), hash, identity)) continue
     const mine = await claimPath(state, id, identity)
     if (!await withQueueLock(state, () => claim(state, join(directory(state, 'claimed'), name), mine))) continue
-    const job = await readJob(mine)
-    if (await readJob(donePath(state, id)) || !job) await rm(mine, {force:true})
-    else {
-      const outcome = job.recurrence && await readJob(donePath(state, outcomeId(job)))
-      if (outcome) await continueSeries(state, mine, job, outcome)
-      else if (job.dispatchStartedAt) {
-        await completeOccurrence(state, mine, job, 'unknown', {error:'The scheduler stopped during dispatch; it may or may not have run and is not retried'})
-      } else await requeue(state, mine, job)
+    // A damaged receipt still means there was an outcome, so its job is never run again.
+    let job, done, outcome, lostDone, lostOutcome
+    try {
+      job = await takeClaim(state, mine, id)
+      if (!job) continue
+      done = await takeJson(donePath(state, id), {onKept:() => { lostDone = true }})
+      if (!done && !lostDone && job.recurrence)
+        outcome = await takeJson(donePath(state, outcomeId(job)), {onKept:() => { lostOutcome = true }})
+    } catch {
+      // Unreadable, not damaged: give the claim its dead owner's name back and try again on a later pass.
+      const original = join(directory(state, 'claimed'), name)
+      await rename(mine, original)
+      await peekJson(original)
+      continue
     }
+    if (done) await rm(mine, {force:true})
+    else if (lostDone) await finish(state, mine, job, 'unknown', {error:'The outcome of this task was damaged; it is not retried'})
+    else if (outcome) await continueSeries(state, mine, job, outcome)
+    else if (lostOutcome)
+      await completeOccurrence(state, mine, job, 'unknown', {error:'The outcome of this occurrence was damaged; it is not retried'})
+    else if (job.dispatchStartedAt) {
+      await completeOccurrence(state, mine, job, 'unknown', {error:'The scheduler stopped during dispatch; it may or may not have run and is not retried'})
+    } else await requeue(state, mine, job)
   }
 }
 
@@ -348,8 +380,8 @@ const checkBoard = async options => (await import('./board-operations.mjs')).boa
 async function dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate}) {
   const claimed = await claimPath(state, id, identity)
   if (!await claim(state, pendingPath(state, id), claimed)) return
-  let job = await readJob(claimed)
-  if (!job) return void await withQueueLock(state, () => rename(claimed, pendingPath(state, id)))
+  let job = await takeClaim(state, claimed, id).catch(() => release(state, claimed, id))
+  if (!job) return
   const time = now()
   if (!await ready(state, job, time)) return requeue(state, claimed, job)
   if (job.recurrence) {
@@ -375,7 +407,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
   let result
   try {
     if (job.id !== id) throw Error('Scheduled job identity changed')
-    if (job.flow || job.completion || Object.hasOwn(job,'ciResume') || Object.hasOwn(job,'humanResume')) {
+    if (job.flow || job.completion || continuationKinds(job).length) {
       await verifyReservedJob(state,job,{checkpoint:false})
       if (job.flow) await verifyFlowJob(state,job)
     } else if (job.target.kind === 'new-session' || job.target.kind === 'claude-session') {
@@ -419,20 +451,37 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
-export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard, ensureDagu}) {
-  const waits = advanceCiWaits(state,{now,ensureDagu}).catch(() => console.error('Crew: unable to inspect CI waits'))
-  try { await runScheduledJobs({state,workspace,dispatch,now,identity,boardGate,ensureDagu}) }
+export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, flowIdentity, boardGate = checkBoard, ensureDagu, scanned}) {
+  const waits = advanceCiWaits(state,{now,ensureDagu}).catch(error => logError('unable to inspect CI waits',error))
+  try { await runScheduledJobs({state,workspace,dispatch,now,identity,flowIdentity,boardGate,ensureDagu,scanned}) }
   finally { await waits }
 }
 
-async function runScheduledJobs({state, workspace, dispatch, now, identity, boardGate, ensureDagu}) {
+/** Recovers dead claims, advances flows and returns the ids of the due jobs. */
+async function scanJobs({state, now, identity, flowIdentity, ensureDagu}) {
   await recover(state, identity)
-  await advanceFlows(state,ensureDagu).catch(() => console.error('Crew: unable to inspect flows'))
+  await advanceFlows(state,ensureDagu,{identity:flowIdentity}).catch(error => logError('unable to inspect flows',error))
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)
-    if (match && await ready(state, await readJob(join(directory(state, 'pending'), name)), now())) ids.push(match[1])
+    if (!match) continue
+    const path = join(directory(state, 'pending'), name)
+    // A damaged job is claimed like a due one, so that only its claimer moves it aside.
+    let damaged = false
+    const job = await readJson(path).catch(error => {
+      damaged = error.code === 'corrupt_state'
+      return damaged ? null : peekJson(path)
+    })
+    if (damaged || await ready(state, job, now())) ids.push(match[1])
   }
+  return ids
+}
+
+async function runScheduledJobs({state, workspace, dispatch, now, identity, flowIdentity, boardGate, ensureDagu, scanned}) {
+  let ids
+  // `scanned` runs when the scan ends, also when it throws, and before any dispatch is awaited.
+  try { ids = await scanJobs({state,now,identity,flowIdentity,ensureDagu}) }
+  finally { scanned?.() }
   await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate})))
 }
 
@@ -440,11 +489,11 @@ async function runScheduledJobs({state, workspace, dispatch, now, identity, boar
 export function createDispatcher({workspace, state, env = process.env, etendo = false, operator = true, adapters, kinds = {}}) {
   const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
   const launch = async (job, resume) => {
-    const {session, agent, model, sessionId, adapter} = job.target
+    const {session, agent, model, effort, sessionId, adapter} = job.target
     const registry = await reservedAdapters({adapter,etendo,adapters,env})
     if (adapter && registry.resolve(session).id !== adapter) throw unavailable(`Launch adapter "${adapter}" is not loaded in this server`)
     const result = await launchProjectSession({adapters:registry, workspace, state, flowJob:job, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
-      agent, model, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
+      agent, model, effort, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
     return {session, sessionId:result.sessionId, pid:result.pid}
   }
   const handlers = {
@@ -466,9 +515,10 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     ...kinds,
   }
   return async job => {
-    if (Object.hasOwn(job,'ciResume') || Object.hasOwn(job,'humanResume')) {
+    const [continued] = continuationKinds(job)
+    if (continued) {
       if (job.flow !== true || job.target?.kind !== 'claude-session')
-        throw Error('Invalid reserved ' + (Object.hasOwn(job,'humanResume') ? 'answer' : 'CI') + ' continuation')
+        throw Error('Invalid reserved ' + continuations[continued].label + ' continuation')
       return launch(job, true)
     }
     const handler = Object.hasOwn(handlers, job.target?.kind) ? handlers[job.target.kind] : null
@@ -477,23 +527,38 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
   }
 }
 
-export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate, dagu}) {
+export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate, dagu,
+  retention = applyRetention, retentionMs = 3600_000}) {
   const running = new Set()
-  let reported = false
+  // Housekeeping runs apart from the tick: its failure never stops dispatch.
+  const retain = () => {
+    const pass = Promise.resolve().then(() => retention(state,{now}))
+      .catch(error => console.error(`Crew retention: ${error.message}`)).finally(() => running.delete(pass))
+    running.add(pass)
+  }
+  let reported = false, scanning
   const tick = () => {
-    const pass = runDue({state, workspace, dispatch, now, boardGate, ensureDagu:dagu?.ensure}).catch(error => {
+    if (scanning) return scanning
+    // Called only after the scan has awaited, so always after `scanning` is set below.
+    const scanned = () => { scanning = undefined }
+    const identity = processSnapshot()
+    const pass = runDue({state, workspace, dispatch, now, boardGate, identity, flowIdentity:identity, ensureDagu:dagu?.ensure, scanned}).catch(error => {
       if (!reported) console.error(`Crew scheduler: ${error.message}`)
       reported = true
     }).finally(() => running.delete(pass))
     running.add(pass)
-    return pass
+    return scanning = pass
   }
+  retain()
   tick()
-  // Passes may overlap (an operator turn takes minutes); atomic claims keep them from sharing a job.
+  // Scans never overlap. Dispatches may (an operator turn takes minutes); atomic claims keep them from sharing a job.
   const timer = setInterval(tick, intervalMs)
   timer.unref()
+  const housekeeping = setInterval(retain, retentionMs)
+  housekeeping.unref()
   return {tick, stop:async () => {
     clearInterval(timer)
+    clearInterval(housekeeping)
     await Promise.all(running)
     await dagu?.stop()
   }}
@@ -518,7 +583,7 @@ const isCodex = command => command.split(' ', 2).some(part => /(?:^|\/)codex(?:\
 export async function resolveCaller({state, pid = process.pid, table, identity = processIdentity}) {
   const records = []
   for (const folder of [join(state, 'operator-chat', 'launches'), callerDirectory(state)]) {
-    for (const name of await names(folder)) if (name.endsWith('.json')) records.push(await readJob(join(folder, name)))
+    for (const name of await names(folder)) if (name.endsWith('.json')) records.push(await peekJson(join(folder, name)))
   }
   if (!records.length) return null
   table ??= await processTable()

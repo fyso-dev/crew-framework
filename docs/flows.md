@@ -15,17 +15,81 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 }
 ```
 
-Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
+Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Do not repeat role or Crew rules in an instruction: every stage already gets them, and a copy is paid for again on every attempt. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
 
-Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. A stage can specify its own `model`, including in an extended template override. Crew pins that choice with the stage, including for retries and continuations. Stages without a model use the flow launch model. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (see [model and effort](#model-and-effort)). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+
+## Model and effort
+
+A project chooses how each stage runs in `.crew/workflow.json`:
+
+```json
+{
+  "routing": {"model": "sonnet", "effort": "medium"},
+  "roles": {
+    "dev": {"agent": "developer", "provider": "claude", "model": "sonnet", "effort": "high"},
+    "review": "reviewer"
+  }
+}
+```
+
+`roles` is keyed by workflow status. A string is the role of that status. An object requires `agent` and accepts `provider`, `model` and `effort`. `routing` is the project default and accepts the same three. A step of a template, also in an extended template override, accepts `model` and `effort`.
+
+Model and effort are resolved separately, the first one found wins:
+
+1. the step of the template
+2. the role entry of the status
+3. the `model` given when the flow is started (there is no launch effort)
+4. `model` and `effort` in the frontmatter of the agent's role file
+5. `routing`
+6. the built-in default: `sonnet`, and no effort, so no `--effort` argument
+
+`effort` is `low`, `medium`, `high` or `xhigh`. `provider` accepts only `claude`. Another value in `workflow.json` or in a step is refused with a message naming the field, and no flow starts. A value Crew does not support in frontmatter, such as `model: inherit`, is skipped, because other tools read those files too.
+
+Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then. A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
+
+## Running a flow
 
 The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.
+
+A review that returns to the work it rejected continues its conversation while the provider's cache is still warm. This applies to a `review` stage with `onRejected`, without an engine, not interactive and not run by the supervisor, when its latest attempt since any relaunch ended in the agent's own `CREW_RESULT: REJECTED` with the same role and model. Crew reads the last cache write in the Claude transcript when it queues the stage: a one-hour write allows 55 minutes since the last request, a five-minute write 4. The resumed review is not sent the task request again. It is asked to check its findings and what changed since the revision it reviewed, or the whole difference if that revision is not an ancestor of the head, and to report evidence for the current head. It still receives the stage instruction, the plan, the owner's instructions and the previous handoff. Anything else starts a new conversation: an expired cache, a missing or unverifiable record, a retry, a relaunch, or a new attempt after an approval. If the resume cannot start or exits with an error, the stage blocks and its retry uses a new conversation.
 
 The worker receives the task, its stage instruction, the plan of a [plan stage](#a-plan-stage) that ran before it and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
 
 Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
+
+## Keeping the base in sync
+
+A base that moves during a flow means a merge after the review, and a new commit has to be reviewed again. `flowPolicy.baseSync` names the stage that writes, and Crew checks the drift when it ends:
+
+```json
+{
+  "flowPolicy": {
+    "baseSync": { "stage": "dev" }
+  }
+}
+```
+
+It is off by default, pinned with the run like the rest of the policy, and ignored by a flow without that stage. A launch is refused when the stage is the last one of the flow, or is `interactive`, the plan stage or one with an `engine`.
+
+The stage is asked to merge the base into the task branch when it starts and again before it finishes, and to print one line per changed repository for OK, before any evidence line:
+
+```text
+CREW_BASE: {"path":"/absolute/worktree","base":"main"}
+```
+
+One to five lines, each naming a different Git top level. Missing or invalid lines block the stage, and it can be retried. Crew fetches `origin/<base>` in each checkout and compares it with `HEAD` using local Git, so the branch does not need to be pushed:
+
+- The base has nothing new, or nothing that touches the files the branch changed: the flow goes on.
+- The base changed some of those files: the same stage runs again, told the repository, the base and up to 10 files. This uses no rejection return, and allows nothing: not merging a pull request, not publishing.
+- After two such refreshes since the last start or relaunch, or when the stage acted under an approval grant, the drift is only recorded.
+- Git or the network cannot answer: recorded as `unread`, and the flow goes on. This saves review rounds; it is not a safety gate.
+
+The `succeeded`, `rejected` and `base-refresh` events of the timeline carry `base`, with `headSha`, `baseSha`, `mergeBase`, `behind` (commits of the base missing from the branch), `overlap` (files changed on both sides) and `patchId` for each repository. Later stages are measured the same way when they end, and never held back by it. Entries name the repository, never its local path; `id`, a digest of the origin URL without credentials, tells apart repositories that share a name. [Usage insights](insights.md#base-drift) counts the re-runs caused by a moved base alone.
+
+The checkout is one the agent names, and its Git configuration can run programs as the user running Crew. Crew disables hooks, `fsmonitor` and terminal prompts for these commands, but that is not a security boundary.
 
 ## Commands a stage may run
 
@@ -72,6 +136,34 @@ Entries follow the rules of [`agentCommands`](#commands-a-stage-may-run): at mos
 Crew cannot tell whether a command only reads: that is for the project to ensure. Further arguments are allowed, so choose a command whose arguments cannot change anything or reach a task that matters. Authentication is the command's own and does not change.
 
 While the setting is present, the file editing tools of launched sessions cannot change `.crew/workflow.json`, `.crew/flows.json`, `.crew/flows/` and the other files that decide what a session may run.
+
+## Running a stage without a model
+
+A step that needs no judgment, such as copying state to a tracker or checking that a file exists, can run a command of the project instead of a Claude session. `.crew/flows.json` selects the engine and `.crew/workflow.json` holds the command of that status:
+
+```json
+{"status":"sync","agent":"workflow","engine":"local","onRejected":"dev"}
+```
+
+```json
+{"localStages": {"sync": ["node", "scripts/sync-state.mjs"]}}
+```
+
+`localStages` maps a status to an argument array of 1 to 20 non-empty strings, each up to 200 characters and without control characters. It runs without a shell, in the stage directory, with the environment a Claude stage would get and `CREW_MODEL=local`. It receives no input and no prompt; `CREW_SESSION` names the task. Only the file defines it: `crew_save_flow` can set `"engine":"local"` but cannot supply a command, and while `localStages` is present the file editing tools of launched sessions cannot change `.crew/workflow.json` or `.crew/flows.json`.
+
+A flow whose local stage has no command does not start. The run pins the commands when it starts, so retries, returns and relaunches use those even if the file changes. `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
+
+| Command ends with | Stage result |
+|---|---|
+| Exit 0 | `OK` |
+| Exit 3 | `REJECTED`, which follows `onRejected` |
+| Any other exit, a signal, or it cannot start | `BLOCKED` |
+
+The end of its standard output and error (16384 characters each) is the stage's handoff or blocked report. Lines starting with `CREW_` are quoted, so the command cannot write its own result. With a strict policy, an `OK` or `REJECTED` command must print the evidence as the last line of its standard output: `CREW_EVIDENCE: {"summary":"..."}` with the fields the stage requires.
+
+There is no fallback to a model. For a case the command cannot decide, block so a person looks, or reject to a model stage. Retries and returns run the command again, so it must be safe to repeat, and it holds its agent slot while it runs, so it should not wait on anything for long.
+
+The command runs with your user account. An earlier stage can change a script of the checkout that the command runs, as with [`agentCommands`](#commands-a-stage-may-run): keep it outside what agents edit if that matters. **Costos** shows these attempts as model `local` with zero tokens and cost.
 
 ## Running a stage with Crew Factory
 
@@ -313,6 +405,86 @@ Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native p
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 
+### One last round for small findings
+
+A flow that has only a few lint or static-analysis findings left should not need a relaunch. A stage with `onRejected` may set `smallFixes` to the most findings (1–5) such a round may have:
+
+```json
+{"status":"review","agent":"reviewer","onRejected":"dev","maxReturns":1,"smallFixes":3}
+```
+
+Below the return limit nothing changes. Once `maxReturns`, or the project's `retry.limit`, is used up, the rejecting stage may declare what is left on one line, directly before `CREW_EVIDENCE` (if any) and `CREW_RESULT: REJECTED`:
+
+```text
+CREW_SMALL_FIX: [{"rule":"no-unused-vars","file":"src/app.js","fix":"Remove the unused import"}]
+```
+
+Each finding has exactly these three strings: `rule` up to 80 characters, `file` up to 200 and `fix` up to 160. The line has at most 1200 bytes. With a valid line the work returns to `onRejected` once more. Every stage up to the rejecting one receives the findings as quoted data and is told to change nothing else, and later stages, checks, evidence and approvals run as usual. The round happens once per run, and once more after a person's relaunch. The flow stops with `Return limit reached` as before when the line is missing, repeated, invalid, has more findings than allowed or does not fit the next prompt, and when the owner is who rejects. A Factory stage cannot declare findings.
+
+Crew cannot prove that a finding is mechanical: the rejecting agent declares it. The stage's opt-in, the count, the single round and the full re-check bound the effect. Projects add `smallFixes` to their own templates, and only new runs use it.
+
+### The result tool and block codes
+
+The agent of a flow stage submits its result with `crew_submit_result`: `result` (`OK`, `BLOCKED` or `REJECTED`), `blockCode` for `BLOCKED`, and under a strict policy the `evidence` of `OK` or `REJECTED`, with the same rules as the `CREW_EVIDENCE` line. An invalid call returns an error that names what is wrong, writes nothing, and can be corrected in the same session. A later valid call replaces the earlier one. Only the verified session of the current attempt may call it. Interactive and Factory stages do not get it, and a [check wait](#waiting-for-a-pull-request-check) is written as lines only.
+
+A valid submission stands when the final line is missing or malformed, and its evidence replaces the `CREW_EVIDENCE` line. An answer that writes another verdict, a check wait, or an approval request beside a result other than `BLOCKED` blocks the stage. That attempt can be retried only when neither side says `REJECTED`. The submission is a claim, never a permission: status, approval, remote head, plan and return limit checks still apply. Without one, the final line works as above. Crew cannot force an agent to call the tool.
+
+Every `blocked` event of the timeline has a `blockCode` and a `blockedOn`, which Crew derives from the code. Older events have neither.
+
+| `blockCode` | `blockedOn` | Set by |
+|---|---|---|
+| `owner-authorization` | `owner` | agent, Crew |
+| `design-decision` | `owner` | agent, Crew |
+| `base-drift` | `agent` | agent |
+| `ci` | `ci` | agent, Crew |
+| `external-access` | `external` | agent |
+| `quality-gate` | `agent` | agent, Crew |
+| `framework` | `framework` | agent, Crew |
+| `no-result` | `agent` | Crew: no result line and nothing submitted |
+| `invalid-result` | `agent` | Crew: invalid or contradictory answer |
+| `unspecified` | `agent` | Crew: `BLOCKED` written without a submitted code |
+
+### Errors while Crew checks a flow
+
+An error while Crew checks or advances a flow can be passing: too many open files, a busy resource, a `ps` or `git` command that did not answer in time. Crew leaves the flow as it is and tries again after 5, 15, 30, 60 and 120 seconds. If the error is still there, or is of any other kind, the flow blocks with `Could not verify stage or transition`, and the timeline entry carries the error message as `cause`, redacted and without a stack. **Historial** shows it. The server log gets the message and stack of each failure. The retry count is kept in memory, so a server restart starts it again. A retry reads the state on disk and never repeats a reserved attempt: a stage that fails while it is being published blocks at once.
+
+## Token limits
+
+A project can cap the context of a session and the tokens of a ticket with the optional `limits` key of `.crew/workflow.json`. Every setting is off until you add it. Upgrade Crew first: an older version rejects the unknown key and disables status editing.
+
+```json
+{"limits": {"sessionInputTokens": 400000, "ticketTokens": 20000000, "ticketMedianRatio": 2, "commandOutputChars": 12000}}
+```
+
+| Key | Meaning |
+|---|---|
+| `sessionInputTokens` | Largest input of a single request (input, cache read and cache write) in the ticket's previous stage attempt |
+| `ticketTokens` | Total tokens of the ticket, archived and discarded runs included: input, cache read, cache write and output |
+| `ticketMedianRatio` | Budget as a multiple of the median of delivered tickets, read from the stored `.crew/optimization/insights.json`. It applies from 5 delivered tickets with tokens |
+| `commandOutputChars` | Characters of a successful command's output that stay in the context, from 4000 to 128000. Claude Code saves longer output to a file and gives the session its path and a preview |
+
+A ticket includes all its rounds: `<key>`, `<key>-r2`, `<key>-r3` count together, share what a person accepted and have one split proposal.
+
+With both ticket settings, the lower budget applies. Limits are read at each launch, so a change applies to open flows.
+
+The caps are checked between agents. A running session is never interrupted, so one long session can end well over a limit before the flow pauses. A missing or oversized transcript counts as unknown and never blocks by itself. An answer to a design is never held back.
+
+A flow over a limit is `blocked` before its next agent starts, and shows the tokens used and allowed. A person continues it with the retry button or `crew_retry_flow`:
+
+- **Session cap:** accepts that attempt. The stage starts in a new conversation with the handoff, also after a CI wait.
+- **Ticket budget:** allows one more budget from what the ticket has used, then pauses again. The first pause also files a `manual` human action to split the remaining work.
+
+The autopilot never continues such a flow: it asks the owner.
+
+### Inside a Claude session
+
+New and resumed Claude Code sessions also get these settings. Factory and Codex sessions do not.
+
+- **Compaction:** with `sessionInputTokens`, Crew sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to 90% of the cap, between 100000 and 400000, so a long session compacts before it reaches the cap. A value already in the environment is kept. It wins over `autoCompactWindow` in personal settings; to use a lower window, set the variable. Compaction drops detail from the conversation.
+- **Command output:** `commandOutputChars` sets the `bashOutputMaxChars` setting. It needs Claude Code 2.1.261 or later. Without it, Claude Code already saves output over about 30000 characters to a file.
+
+Claude Code cannot compact below a window of 100000, so with a cap near or under that, the pause between agents is the safeguard. Compaction that a person turned off stays off. A failed command's output and MCP or file read results keep the limits of Claude Code. An old session resumed in a subdirectory, which already has its own settings file, does not get the command output size.
+
 ## Stopping and relaunching a flow
 
 A person can stop any unfinished flow: **Detener** in the task or on the run in **Flujos**, after one confirmation, or by telling the [operator](../crew-ui/INDEX.md). It works while the flow is starting, queued, running, waiting for CI, for an answer or for an approval, advancing or blocked.
@@ -449,6 +621,10 @@ Use `CREW_RESULT: BLOCKED` when checks or evidence are missing. Never invent an 
 When the configured rejection return limit is exhausted, inspect the blocked attempt in Flows. If `canAuthorizeRetry` is true and the owner explicitly requests an exception, launch the configured `supervisor` role manually through the project's session dialog, using its own session name. Supply the exact task, current `attemptId`, owner decision and reason. The supervisor must verify the project goal and evidence before calling `crew_authorize_flow_retry` with `task`, `attemptId` and a 10–500 character `reason`. Crew verifies the caller against the launched supervisor process. The operator and stage workers cannot grant this authorization.
 
 The exception permits one retry of the same stage. It preserves the return count, CI requirements and evidence rules. It does not enqueue a job. Check the `retry-authorized` timeline event and the current attempt before separately confirming the retry in Flows or through `crew_retry_flow`. The owner may decline to proceed.
+
+## Owner authorization before a stage
+
+`flowPolicy.authorization` stops a flow before a stage until the owner has authorized the task and its repositories. See [authorizations](authorizations.md).
 
 ## Human approval for one action
 

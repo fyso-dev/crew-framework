@@ -64,7 +64,9 @@ async function connect(t,p,env = {}) {
 }
 
 const start = (client,task,extra = {}) => client.call('crew_start_flow',{flow:'delivery',task,prompt:'Do '+sentinel,...extra})
-const flowFiles = p => readdir(join(p.state,'flows')).catch(error => { if (error.code === 'ENOENT') return []; throw error })
+// The scheduler's index of open runs is not a flow record.
+const flowFiles = p => readdir(join(p.state,'flows')).then(names => names.filter(name => name !== 'active'),
+  error => { if (error.code === 'ENOENT') return []; throw error })
 const queued = p => readdir(join(p.state,'scheduler','pending')).catch(error => { if (error.code === 'ENOENT') return []; throw error })
 
 test('it initializes and lists exactly two tools, whatever the environment says',async t => {

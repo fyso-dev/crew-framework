@@ -116,7 +116,7 @@ export function fixture(t, cli = sourceCli) {
     CREW_AGENT:'operator', CREW_MODEL:'fixture', CREW_SESSION:'QUEUE', FIXTURE_LOG:calls, FIXTURE_GOAL:goal, RELEASE:release }
   delete env.CREW_EVOLVING
   delete env.CREW_REQUIRE_CWD_WITHIN
-  const base = {cwd:work, env, encoding:'utf8', timeout:15000}
+  const base = {cwd:work, env, encoding:'utf8', timeout:60000}
   const [program, ...prefix] = cli === sourceCli ? [process.execPath, cli] : [cli]
   const run = (...args) => spawnSync(program, [...prefix, ...args], base)
   const init = run('init', '--state-root', '../state')

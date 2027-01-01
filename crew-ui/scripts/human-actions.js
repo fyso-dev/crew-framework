@@ -7,7 +7,7 @@ const humanQuestionDrafts = new Map(), humanQuestionsSending = new Set();
 // Per card: the optional comment, what the last click could not do, and which ones were decided or seen running here.
 const humanComments = new Map(), humanNotices = new Map(), humanNoticeNodes = new Map(), humanWatched = new Set();
 const humanDismissed = new Set(), humanDismissedKey = 'crew-dismissed-actions';
-try { for (const id of JSON.parse(localStorage.getItem(humanDismissedKey) ?? '[]')) humanDismissed.add(id); } catch {}
+try { for (const id of JSON.parse(localStorage.getItem(humanDismissedKey) ?? '[]')) humanDismissed.add(id); } catch { /* Browser storage may be blocked; the page works without it. */ }
 // A handed-off action keeps its buttons off for as long as the server refuses a second terminal for it.
 const humanActionOpened = new Map(), humanActionPause = 15000;
 const humanActionStatus = {proposed:['Pendiente','warn'],approved:['Aprobada','warn'],running:['En ejecución','warn'],done:['Hecha','ok'],
@@ -441,7 +441,7 @@ function humanActionFollowUp(action, state) {
     if (state === 'failed' && !humanDismissed.has(action.id)) buttons.push(humanActionButton('Descartar',event => {
       if (!event.isTrusted) return;
       humanDismissed.add(action.id);
-      try { localStorage.setItem(humanDismissedKey,JSON.stringify([...humanDismissed].slice(-200))); } catch {}
+      try { localStorage.setItem(humanDismissedKey,JSON.stringify([...humanDismissed].slice(-200))); } catch { /* Browser storage may be blocked; the page works without it. */ }
       humanWatched.delete(action.id);
       humanActionSignature = undefined;
       renderHumanActions();

@@ -131,6 +131,16 @@ test('a blocked ticket shows its status, its cause and the next actions', () => 
   assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title', 'notice-feedback'])
 })
 
+test('the history shows the cause of an event as text', () => {
+  const ctx = {element:(tag, text, className) => Object.assign(new FakeNode(tag, text ?? ''), className && {className}),
+    flowDate:() => '22/12/26', flowReason, completionStates:{}, completionNames:{}, JSON}
+  runInNewContext(section('function flowAudit', 'function flowRunRow'), ctx)
+  const history = ctx.flowAudit({task:ticket, timeline:[{event:'blocked', step:1, agent:'dev',
+    reason:'Could not verify stage or transition', cause:'EMFILE: <b>too many</b> open files'}]})
+  const lines = history.all().filter(node => node.tag === 'p').map(node => node.textContent)
+  assert.deepEqual(lines, ['No se pudo verificar el paso ni la transición.', 'Causa · EMFILE: <b>too many</b> open files'])
+})
+
 test('a ticket whose approved plan changed offers the way to its design', () => {
   const page = fixture(flow({canRestorePlan:true}))
   let shown = 0
@@ -619,6 +629,17 @@ test('a running stage, a pending one and repeated attempts have their own marks 
   assert.equal(current.children.find(child => child.className === 'stage-attempts').textContent, '×3')
   assert.equal(mark(pending).textContent, '○')
   assert.equal(spoken(pending), 'Publicación, Pendiente')
+})
+
+test('a stage names the route pinned for it, and a run without routes names none', () => {
+  const page = stagePage('blocked', {edit:sample => {
+    sample.flows[0].routes = [{provider:'claude',model:'opus',effort:'high'},null,{provider:'claude',model:'sonnet'}]
+  }})
+  const titles = page.steps().map(step => step.title)
+  assert.match(titles[0], / · claude · opus · high$/)
+  assert.doesNotMatch(titles[1], /claude/)
+  assert.match(titles[2], / · claude · sonnet$/)
+  assert.ok(stagePage('blocked').steps().every(step => !step.title.includes('claude')))
 })
 
 test('a stage with a readable conversation links to it, and one without is plain text', () => {

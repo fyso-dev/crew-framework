@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { daguServiceProblem, daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
@@ -11,11 +11,17 @@ import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
-import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { agentRoute, builtin, efforts, resolveRoute } from './model-routing.mjs'
+import { continuationKinds, continuationOf, continuations, daguComplete, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { cacheWarm, previousRound, roundPrompt, roundStage } from './review-round.mjs'
+import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readSubmission } from './stage-result.mjs'
 import { redact } from './redact.mjs'
+import { errorCause, logError, transientError } from './flow-errors.mjs'
+import { authorizationMissing, captureRepositories, checkRun, gateApplies, requestAuthorization } from './authorizations.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
-import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
+import { readWorkflow, returnLimitReached, setTaskStatus, taskStatusOf, taskView } from './task-status.mjs'
 import { readTaskLinks } from '../tools/task-links.mjs'
+import { smallFixOffer, smallFixRefused, smallFixSection, smallFixUsed, takeSmallFix } from './small-fix.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
@@ -25,6 +31,7 @@ import { answerFile, besidePlan, conversationFile, hasApprovedPlan, humanRecord,
   writeTaskFile } from './human-wait.mjs'
 import { issueConfig, issueOrigin } from './issue-origin.mjs'
 import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePlan, readPlan, recoverIssueText, restorePlan } from './plan-approval.mjs'
+import { launchInArchive, readLiveSince, readLiveText } from '../tools/live-log.mjs'
 import { defaultPlan, interactiveProblem, isExtension, planFor, planStageProblem, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, planStageInstruction,
   pointedStagePlan, restoreStagePlan, saveStagePlan, splitStagePlan, stagePlanIntact, unsavedStagePlan } from './stage-plan.mjs'
@@ -32,6 +39,10 @@ import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
+import {fallback} from './log-once.mjs'
+import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
+import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
+  splitBaseLines, syncsBase } from './base-sync.mjs'
 
 const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
@@ -49,8 +60,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model, engine, plan}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(engine === undefined ? {} : {engine}), ...(plan ? {plan:true} : {})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, smallFixes, interactive, model, effort, engine, plan}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(smallFixes === undefined ? {} : {smallFixes}),...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(effort === undefined ? {} : {effort}), ...(engine === undefined ? {} : {engine}), ...(plan ? {plan:true} : {})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -100,7 +111,7 @@ async function refusedBeforeLaunch(state, run) {
     const job = JSON.parse(await localText(state,join('scheduler','done',jobId + '.json'),65536))
     if (job?.id !== jobId || job.flow !== true || job.nativeId !== sessionId || job.origin?.session !== task ||
         job.target?.kind !== 'new-session' || job.target.session !== session || job.target.agent !== stage.agent ||
-        job.target.model !== stageModel(run) || job.status !== 'failed' ||
+        job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) || job.status !== 'failed' ||
         !(job.error === 'Task status changed before launch' || (job.error === 'Board synchronization refused before launch' &&
           ['blocked','unknown'].includes(run.board?.status))) ||
         Object.hasOwn(job,'result')) return false
@@ -122,7 +133,8 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
     return 'Dagu workflow state conflicts with Crew.'
   if (!eligible || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
-  if (run.steps[run.step-1].retryable === false) return 'Manual retry disabled'
+  // A limit stopped the stage before it launched, so continuing it repeats nothing.
+  if (run.steps[run.step-1].retryable === false && !limitReasons.includes(run.reason)) return 'Manual retry disabled'
   if (run.version !== runVersion(run)) return 'Pinned template changed'
   if (current !== run.steps[run.step-1].status) return 'Task status changed'
   if (!authorizing && exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId)
@@ -160,10 +172,13 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     ...(run.issue ? {issue:{key:run.issue.key,url:run.issue.url,created:run.issue.created}} : {}),
     ...(status === 'waiting-human' && run.publishError ? {publishError:publishFailure(run)} : {}),
     ...(status === 'blocked' && reason === planChanged ? {canRestorePlan:true} : {}),
+    ...(status === 'blocked' && limitReasons.includes(reason) && run.limit ?
+      {limit:{kind:run.limit.kind,used:run.limit.used,cap:run.limit.cap}} : {}),
     ...(run.stagePlan ? {stagePlan:{stage:run.stagePlan.status,at:run.stagePlan.at,attemptId:run.stagePlan.attemptId}} : {}), status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
     returnLimitReached:exhausted(run), retryAuthorization:run.retryAuthorization,
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
+    ...(run.routes ? {routes:run.routes} : {}),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
     runId:runKey(run), canStop:stoppableStates.includes(status),
     ...(halted(run) && run.stop ? {stop:{at:run.stop.at,source:run.stop.source,...(run.stop.by ? {by:run.stop.by} : {})}} : {}),
@@ -178,9 +193,13 @@ function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','engine','plan'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','smallFixes','interactive','model','effort','engine','plan'].includes(k)) ||
+        (s.smallFixes !== undefined && (!Number.isInteger(s.smallFixes) || s.smallFixes < 1 || s.smallFixes > 5 ||
+          s.onRejected === undefined)) ||
         // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
-        (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.agent === 'supervisor')) ||
+        // A local stage runs a command, with no model at all.
+        (s.engine !== undefined && (!['factory','local'].includes(s.engine) || s.interactive || s.plan || s.model !== undefined || s.effort !== undefined || s.agent === 'supervisor')) ||
+        (s.effort !== undefined && !efforts.includes(s.effort)) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.plan !== undefined && typeof s.plan !== 'boolean') ||
         (s.model !== undefined && (typeof s.model !== 'string' || !modelPattern.test(s.model))) ||
@@ -318,6 +337,67 @@ const tasks = async state => ((await readdir(folder(state)).catch(missing)) ?? [
 
 const runs = async state => Promise.all((await tasks(state)).map(task => read(file(state, task))))
 
+// The scheduler reads only the runs marked in flows/active, so its tick does not grow with the flows that finished.
+const activeFolder = state => join(folder(state), 'active')
+const activeMark = (state, task) => join(activeFolder(state), task)
+// Anything else can still change by itself or by a person, so it stays indexed.
+const openRun = run => run.status !== 'completed' || Boolean(run.completionJobs?.some(waiting)) ||
+  run.dagu?.service === unassigned
+
+// Written in place, with no temporary file beside it: every name in this folder is read as a task.
+async function markOpen(state, task) {
+  await mkdir(activeFolder(state),{recursive:true,mode:0o700})
+  await writeFile(activeMark(state,task),'{}',{mode:0o600})
+}
+
+// The only writer of flows/<task>.json. The mark comes first: a crash between the two leaves a mark to drop, never a lost run.
+async function writeRun(state, run) {
+  if (openRun(run)) await markOpen(state,run.task)
+  await writeJson(file(state,run.task),run)
+}
+
+// Marks can be missing in a project from before the index, after a lost write, or while an older Crew still writes runs.
+const reindexEvery = 10 * 60_000
+const reindexed = new Map()
+async function reindex(state) {
+  for (const task of await tasks(state)) {
+    // A run that cannot be read stays indexed, so the tick keeps reporting it.
+    const open = await read(file(state,task)).then(run => Boolean(run) && openRun(run), () => true)
+    if (open) await markOpen(state,task)
+  }
+}
+
+async function activeTasks(state) {
+  if (!(Date.now() < reindexed.get(state))) {
+    await reindex(state)
+    reindexed.set(state,Date.now() + reindexEvery)
+  }
+  return ((await readdir(activeFolder(state)).catch(missing)) ?? []).filter(name)
+}
+
+async function dropMark(state, task) {
+  await withTaskClaim(state, task, async () => {
+    const run = await read(file(state,task))
+    if (!run || !openRun(run)) await rm(activeMark(state,task),{force:true})
+  }).catch(error => { if (error.code !== 'busy') throw error })
+}
+
+/** Every run that is still open, from a full scan. Throws when one cannot be read: retention then deletes nothing. */
+export async function openFlowRuns(state) {
+  return (await runs(state)).filter(run => run && openRun(run))
+}
+
+/** Whether rotating live.log again would delete the records of a stage that is still being judged. */
+export async function liveLogHeld(state) {
+  for (const run of await openFlowRuns(state)) {
+    if (['blocked','stopped','completed'].includes(run.status)) continue
+    const launch = await flowLaunch(state,run.session,run.sessionId,run.jobId)
+    // A queued continuation still proves itself from the launch before it, which is the record found here.
+    if (launch && await launchInArchive(state,launch)) return true
+  }
+  return false
+}
+
 // Older runs have no timeline. Only trust timestamps from their exact job.
 async function legacyMetadata(state, run) {
   if (run.createdAt !== undefined || !name(run.jobId)) return
@@ -414,23 +494,20 @@ async function requireFree(state, run) {
   }
 }
 
-async function stop(state, run, reason, retryAllowed = false, cause) {
+async function stop(state, run, reason, retryAllowed = false, cause, blockCode = blockCodeFor(reason)) {
   delete run.grant
   delete run.approval
   run.retryAllowed = retryAllowed
   record(run, 'blocked', reason)
   if (cause) run.timeline.at(-1).cause = cause
+  Object.assign(run.timeline.at(-1),{blockCode,blockedOn:blockCodes[blockCode]})
   run.status = 'blocked'
   run.reason = reason
-  await writeJson(file(state, run.task), run)
+  await writeRun(state,run)
   return view(run)
 }
 
-export function evidenceFields(run) {
-  const status = run.steps[run.step-1].status
-  return [...new Set(['summary', ...(run.board?.type === 'PullRequest' ? ['head'] : []),
-    ...(run.policy?.requiredEvidence?.[status] ?? [])])]
-}
+export { evidenceFields }
 
 function evidenceExample(run) {
   const values = {tests:'passed',verdict:'approved'}
@@ -444,23 +521,7 @@ function parseEvidence(run, lines, accepted) {
   const records = lines.filter(line => line.trimStart().startsWith('CREW_EVIDENCE:'))
   if (records.length !== 1 || records[0] !== lines.at(-1) || !records[0].startsWith('CREW_EVIDENCE: ') ||
       records[0].length > 8000) throw Error('Missing or ambiguous evidence')
-  const data = JSON.parse(records[0].slice('CREW_EVIDENCE: '.length))
-  const fields = evidenceFields(run)
-  if (!data || Array.isArray(data) || typeof data !== 'object' ||
-      Object.keys(data).some(key => !fields.includes(key)) || fields.some(key =>
-        !Object.hasOwn(data,key) || typeof data[key] !== 'string' || !data[key].trim() ||
-        /^<[^<>\n]+>$/.test(data[key].trim()) || data[key].length > 1000))
-    throw Error('Missing required evidence')
-  if (Object.hasOwn(data,'verdict') && data.verdict !== (accepted ? 'approved' : 'rejected'))
-    throw Error('Inconsistent review verdict')
-  if (Object.hasOwn(data,'tests') && data.tests !== 'passed' && (accepted || data.tests !== 'failed'))
-    throw Error('Inconsistent test outcome')
-  if (run.board?.type === 'PullRequest' && !/^[a-f0-9]{40}$/.test(data.head))
-    throw Error('Invalid head format')
-  if (Object.hasOwn(data,'commit') && (!/^[a-f0-9]{40}$/.test(data.commit) ||
-      (run.board?.type === 'PullRequest' && data.commit !== data.head)))
-    throw Error('Inconsistent commit')
-  return data
+  return checkEvidence(run, JSON.parse(records[0].slice('CREW_EVIDENCE: '.length)), accepted)
 }
 
 // Matches core/roles/designer.md. The person is asked through WAIT_HUMAN, and only the page approves.
@@ -488,35 +549,45 @@ function taskPrompt(run) {
   return lines.join('\n')
 }
 
-function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null,humanResume = null) {
+function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null,humanResume = null,roundResume = null) {
   const {task,steps,step} = run
   const {status,instruction,agent,interactive} = steps[step-1]
-  const resumed = ciResume || humanResume
+  // The conversation already has the task request.
+  const resumed = ciResume || humanResume || roundResume
   const actions = run.policy?.approvalActions
+  // What every task in this stage is told comes first, so that it can be read from the provider's cache.
   const sections = [
     grant && approvalPrompt(grant),
-    run.needsApproval && !grant && 'This attempt has no grant. Ask for fresh approval before acting. Do not report OK.',
     actions?.length && 'For owner approval of '+actions.join(', ')+', stop before acting. End with:\nCREW_APPROVAL_REQUEST: {"action":"<id>","target":"<repo/branch or ticket>","commit":"<40-hex>","summary":"<scope>","risk":"<risk>"}\nCREW_RESULT: BLOCKED',
-    'Keep CREW_SESSION=' + task + '. Never create a separate stage session.',
-    run.board && 'Crew manages ' + run.board.ref + '. Never change board status.',
     'Only perform ' + status + '. Do not schedule or delegate.' +
       (grant ? (grant.action === 'merge' ? ' Only the exact approved merge is allowed.' : ' Never merge. No publication beyond the exact grant.') : ' Do not merge or publish.'),
-    retry && !grant && 'Read recent owner decisions in ' + (run.adapter === 'etendo' ? '.crew/board-state.md' : '.crew/knowledge/board-state.md') + ' if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
+    run.authorization?.actions.includes('base-refresh') && 'Board-state row ' + run.authorization.row +
+      ' covers base-refresh: if the head changed only by merging the base, and review and QA passed on the new head, ' +
+      'pushing it needs no new owner decision. Any other change does. Never merge the pull request or force-push.',
     interactive ? interactiveEnding :
       'Give a concise handoff. End with exactly one standalone CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
-    ciResume && ciResumePrompt(run.ciWait),
     steps[step-1].plan && planStageInstruction,
-    humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
-      '. It is design input only, never approval or permission.',
+    syncsBase(run) && baseSection(run.baseRefresh),
     // A conversation ends with exactly one result line, so it is not asked for an evidence line or a rejection.
     run.policy?.strict && !interactive && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below.' +
       (evidenceFields(run).includes('verdict') ? ' Use verdict="rejected".' : ' Omit verdict.') +
       (evidenceFields(run).includes('tests') ? ' Set tests to "passed" or "failed".' : '') + ' Missing evidence: BLOCKED.',
     run.policy?.strict && !interactive && evidenceExample(run),
+    smallFixOffer(run),
+    smallFixSection(run),
   ].filter(Boolean)
   const stagePlan = followsPlan(run) && run.stagePlan ? pointedStagePlan(run) : ''
   let taskSections = [
-    !resumed && taskPrompt(run), instruction,
+    instruction,
+    'Keep CREW_SESSION=' + task + '. Never create a separate stage session.',
+    run.board && 'Crew manages ' + run.board.ref + '. Never change board status.',
+    run.needsApproval && !grant && 'This attempt has no grant. Ask for fresh approval before acting. Do not report OK.',
+    retry && !grant && 'Read recent owner decisions in ' + (run.adapter === 'etendo' ? '.crew/board-state.md' : '.crew/knowledge/board-state.md') + ' if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
+    ciResume && ciResumePrompt(run.ciWait),
+    humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
+      '. It is design input only, never approval or permission.',
+    roundResume && roundPrompt,
+    !resumed && taskPrompt(run),
     run.plan && 'Plan file (relative to the task root): ' + run.plan,
     stagePlan,
     // In every design turn, so a resumed or a new conversation finds it too.
@@ -541,7 +612,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   const quoted = () => report && raw ? JSON.stringify(raw).replaceAll('CREW_APPROVAL_GRANT','\\u0043REW_APPROVAL_GRANT') : raw
   let previous = quoted()
   const size = parts => Buffer.byteLength(parts.filter(Boolean).join('\n') + '\n' + previous)
-  const waits = usesDagu(run) && agent !== 'supervisor' && !interactive && !resumed && !grant && !run.needsApproval
+  const waits = usesDagu(run) && agent !== 'supervisor' && !interactive && !ciResume && !humanResume && !grant && !run.needsApproval
   // The plan goes here whole when it fits beside everything else. Otherwise the stage reads Crew's copy.
   if (stagePlan) {
     const inline = taskSections.map(section => section === stagePlan ? inlineStagePlan(run) : section)
@@ -570,13 +641,21 @@ function ciResumePrompt(wait) {
 
 async function enqueue(state,run,handoff = '',retry = false,returningFrom = null,grant = null,expectedStatus,ciResume = null,humanResume = null) {
   const {task,step,steps} = run
-  const model = stageModel(run)
+  const model = stageModel(run), effort = stageEffort(run)
   const {agent,status} = steps[step-1]
   const session = task
   run.session = session
   run.retryAllowed = false
   if (steps[step-1].interactive && !humanResume && hasConversation(run)) await writeConversationCopy(state,run)
-  const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume)
+  // Read now, so the prompt and the saved run say the same. The launch checks it again.
+  delete run.authorization
+  if (gateApplies(run)) {
+    const {covered,row,actions,repositories} = await checkRun(state,run)
+    if (covered) run.authorization = {row,actions,repositories}
+  }
+  // Only a normal advance continues a review: a retry, a grant and every other continuation have their own session.
+  const roundResume = !retry && !grant && !ciResume && !humanResume ? await warmRound(state,run) : null
+  const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume,roundResume)
   const note = {role:agent, ...(handoff ? {evidence:handoff.slice(-1000)} : {})}
   // What each stage was handed, for a relaunch that starts from it.
   if (handoff) run.received = {...run.received, [step]:handoff.slice(-1000)}
@@ -587,8 +666,8 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   const now = Date.now()
   try {
     const {scheduleNew} = await import('./scheduler.mjs')
-    await scheduleNew({workspace:dirname(state), state, session, agent, model, adapter:run.adapter, now, origin:{session:task}, at:new Date(now+1).toISOString(), prompt,
-      ...(ciResume ? {ciResume} : {}), ...(humanResume ? {humanResume} : {}),
+    await scheduleNew({workspace:dirname(state), state, session, agent, model, effort, adapter:run.adapter, now, origin:{session:task}, at:new Date(now+1).toISOString(), prompt,
+      ...(ciResume ? {ciResume} : {}), ...(humanResume ? {humanResume} : {}), ...(roundResume ? {roundResume} : {}),
       beforeQueue:async (jobId,sessionId) => {
         // Reserve before publishing. A crash in between blocks instead of resubmitting.
         if (returningFrom) record(returningFrom, 'returned', status)
@@ -597,30 +676,38 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         delete run.grant
         // A publication error belongs to the wait it happened in.
         delete run.publishError
+        delete run.limit
         delete run.ciResume
         if (ciResume) run.ciResume = ciResume
         else delete run.ciWait
         delete run.humanResume
         if (humanResume) run.humanResume = humanResume
         else delete run.humanWait
+        delete run.roundResume
+        if (roundResume) run.roundResume = roundResume
         if (grant) run.grant = {...grant,jobId,sessionId,step}
         stageBoard(run, status, retry)
         record(run, 'queued')
-        await writeJson(file(state, task), run)
+        await writeRun(state,run)
       }})
     // The task claim prevents verification and launch until publication and
     // the conditional local transition have both succeeded.
     if (!retry) {
-      const result = await setTaskStatus(state,task,status,note,{flowTask:task,attemptId:run.jobId,expectedStatus:current})
+      // The one return of a small-fix round is recorded and counted like any other, but not escalated.
+      const smallFix = returningFrom?.smallFix && returningFrom.smallFix.attemptId === returningFrom.jobId
+      const result = await setTaskStatus(state,task,status,note,
+        {flowTask:task,attemptId:run.jobId,expectedStatus:current,...(smallFix ? {smallFix:true} : {})})
       if (result.status !== status) return stop(state,run,'Workflow redirected the stage')
     }
   } catch (error) {
     if (oldId === run.jobId) throw error
     // A queued job with a rejected transition is invalidated before releasing
     // ownership. Cancellation is best effort: a concurrent claimer rechecks it.
-    const blocked = await stop(state,run,'Could not publish the stage and its status')
+    // Not retried, even when transient: the attempt is reserved and repeating it could launch twice.
+    logError('could not publish a stage of ' + task,error)
+    const blocked = await stop(state,run,'Could not publish the stage and its status',false,errorCause(error,dirname(state)))
     const {cancelJob} = await import('./scheduler.mjs')
-    await cancelJob(state,run.jobId).catch(() => {})
+    await cancelJob(state,run.jobId).catch(fallback('blocked flow job cancel'))
     return blocked
   }
   return view(run)
@@ -670,7 +757,7 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
   await validate(workspace, state, flow, steps)
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
-      typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
+      (model !== undefined && (typeof model !== 'string' || !modelPattern.test(model)))) throw Error('Invalid flow launch')
   if (pullRequest !== undefined) {
     if (!Number.isSafeInteger(pullRequest) || pullRequest < 1) throw Error('Invalid pull request number')
     // Any other stage runs on the task's directory, without the pull request, and could publish from it. A design
@@ -683,13 +770,26 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
   if (issue === undefined && steps.some(step => step.interactive) && await issueConfig(state))
     refuse('A design of this project is published to its issue, so this flow starts from a requirement: ' +
       'use Nueva tarea on the Crew page or crew_new_task')
-  return {spec, steps, after}
+  // The run keeps these commands, so editing workflow.json never changes what a started flow runs.
+  const {localStages:commands = {}} = await readWorkflow(state)
+  const local = steps.filter(step => step.engine === 'local').map(step => step.status)
+  const uncommanded = local.find(status => !Object.hasOwn(commands,status))
+  if (uncommanded) throw Error('The local stage ' + uncommanded + ' has no command: add localStages.' + uncommanded + ' to .crew/workflow.json')
+  const localStages = local.length ? Object.fromEntries(local.map(status => [status,commands[status]])) : undefined
+  return {spec, steps, after, localStages}
 }
 
 async function launchPolicy(state, steps, binding) {
   const policy = await policyFor(state)
   if (policy.requireBoard && binding === undefined) throw Error('This project requires a verified board item')
   validateFlowPath(steps,policy)
+  // The repositories the gate asks for must be reported before it.
+  const {before, repositoriesFrom} = policy.authorization ?? {}
+  const gate = steps.findIndex(step => step.status === before)
+  if (repositoriesFrom && gate > 0 &&
+      !steps.slice(0,gate).some(step => policy.requiredEvidence[step.status]?.includes(repositoriesFrom)))
+    throw Error('No stage before ' + before + ' is required to report "' + repositoriesFrom + '"')
+  checkBaseSync(steps,policy)
   return policy
 }
 
@@ -701,8 +801,16 @@ export function validateFlowPath(steps, policy) {
     throw Error('Management roles cannot execute strict stages')
 }
 
+// Resolved once, so every later attempt uses the same route whatever the project's files say by then.
+// A Factory stage chooses its own models and has no route.
+async function stageRoutes(state, steps, launchModel) {
+  const {taskRoutes = {}, taskRouting} = await readWorkflow(state)
+  return Promise.all(steps.map(async step => step.engine ? null : resolveRoute({step, role:taskRoutes[step.status], launchModel,
+    frontmatter:await agentRoute(dirname(state), step.agent), routing:taskRouting})))
+}
+
 // The run a launch would pin, once the task's current status allows its first stage.
-async function draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside, pullRequest}) {
+async function draftRun(state, {spec, steps, after, localStages, policy, board},{flow, task, prompt, model, etendo, issue, outside, pullRequest}) {
   const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
   const current = taskStatuses[task]
   const first = steps[0].status
@@ -710,11 +818,13 @@ async function draftRun(state, {spec, steps, after, policy, board}, {flow, task,
     throw Error('Transición no permitida por el proyecto' + (steps[0].interactive ? ': ' + current + ' → ' + first : '') + '.')
   if (current !== first && taskRequireEvidence.includes(first))
     throw Error('Esta etapa requiere evidencia mediante el operador.')
-  const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
+  const run = {task, flow, board, policy, steps, after, model:model ?? builtin.model, routes:await stageRoutes(state,steps,model),
+    prompt, step:1, session:task, status:'starting',engine:'dagu',
     ...(etendo ? {adapter:'etendo'} : {}),
     ...(outside ? {source:outsideSource} : {}),
     ...(issue ? {issue:{...issue}} : {}),
     ...(pullRequest ? {pullRequest} : {}),
+    ...(localStages ? {localStages} : {}),
     ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
     ...(spec.plan ? {planPattern:spec.plan} : {}),
     ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
@@ -729,11 +839,14 @@ function checkPrompts(state, run, spec) {
   // A plan that will not fit is named by the path of its copy, which has to fit too.
   const planner = run.steps.find(step => step.plan)
   const expected = planner && {status:planner.status,bytes:maxStagePlan,path:planCopy(state,run.task),text:'x'.repeat(maxText)}
+  // The line a base-refresh authorization adds has to fit too.
+  const authorized = run.policy?.authorization && {authorization:{row:99999999,actions:['base-refresh']}}
   for (const [index,{interactive}] of run.steps.entries()) {
-    const staged = {...run,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {}),
+    const staged = {...run,...authorized,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {}),
       ...(expected ? {stagePlan:expected} : {})}
-    if (spec.extends || interactive || planner) stagePrompt(staged,'handoff',true)
+    if (spec.extends || interactive || planner || authorized) stagePrompt(staged,'handoff',true)
     if (interactive) stagePrompt(staged,'',false,null,null,{round:999})
+    if (syncsBase(staged)) stagePrompt({...staged,baseRefresh:'x'.repeat(maxText)},'handoff',true)
   }
 }
 
@@ -755,7 +868,7 @@ async function archiveCompleted(state,run) {
 }
 
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
-export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
+export async function checkStart({workspace, state, flow, task, prompt, model, etendo = false, issue,
   board, expectedVersion, factoryRepository, pullRequest, replaceCompleted = false}) {
   const input = {flow, task, prompt, model, etendo, issue, expectedVersion, pullRequest}
   const launch = await launchable(workspace, state, input)
@@ -777,11 +890,11 @@ function checkNativeFactoryEvidence(steps,policy,board) {
   }
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
+export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
   alone = false, guard}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
-  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
+  const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
   if (nativeFactory) {
     if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
@@ -807,7 +920,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
           'A new one is accepted when one of them completes, or when a person discards a blocked one on the Crew page.')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
-      const {run, current} = await draftRun(state, {spec, steps, after, policy, board},
+      const {run, current} = await draftRun(state, {spec, steps, after, localStages, policy, board},
         {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
       requireOwnSession(state,run)
@@ -818,7 +931,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       // Only now that nothing can refuse the new run. The write below takes the old one's place.
       if (replaced) await archiveCompleted(state,replaced)
       if (run.planPattern) await writeJson(pinnedMark(state,task),{})
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
       return run
     })
     return outside ? view(run) : reconcileDagu(state, run)
@@ -844,7 +957,7 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
     record(run,'retry-authorized',redact(reason.trim()),source)
     run.timeline.at(-1).supervisor = supervisor
     run.retryAuthorization = {attemptId,reason:redact(reason.trim()),supervisor,at:run.updatedAt}
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return view(run,current)
   })
 }
@@ -863,6 +976,9 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     const {recovery,eligible} = await retryProof(state,run)
     const problem = retryProblem(run, current, eligible)
     if (problem) throw Error(problem)
+    // Only a person accepts spending over a limit: never the autopilot or an unnamed caller.
+    const overLimit = limitReasons.includes(run.reason)
+    if (overLimit && !['ui','operator','mcp'].includes(source)) throw Error(run.reason)
     await validate(dirname(state), state, run.flow, run.steps)
     await requireIdle(state,run)
     await verifyFlowCheckpoint(state,run)
@@ -882,6 +998,10 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     else run.ownerNote = ownerNote
     record(run, 'retry', run.reason, actor)
     if (attended) run.timeline.at(-1).attended = true
+    if (overLimit) {
+      const accepted = acceptLimit(run)
+      if (accepted) record(run,'limit-accepted',accepted,actor)
+    }
     // The person was told the copy was lost. Their retry writes it again from the record.
     if (run.reason === lostStagePlan) {
       if (!await restoreStagePlan(state,run)) throw Error(lostStagePlan)
@@ -913,7 +1033,7 @@ export async function decideFactory({state,task,attemptId,id,digest,decision,com
     // History first: the stage never acts on a decision nobody can trace.
     record(run,'factory-' + decision,note,'local-ui')
     if (person) run.timeline.at(-1).person = person
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
     return {task,decision}
   })
@@ -972,8 +1092,9 @@ export async function decideApproval({state,task,requestId,attemptId,decision,co
 export async function verifyFlowJob(state, job) {
   const task = job.origin?.session
   if (!name(task)) throw Error('Invalid flow owner')
-  const snapshot = (job.ciResume || job.humanResume) && await read(file(state,task))
+  const snapshot = continuationOf(job) && await read(file(state,task))
   if (snapshot && job.humanResume) await verifyHumanResume(state,snapshot,job)
+  else if (snapshot && job.roundResume) await verifyRoundResume(state,snapshot,job)
   else if (snapshot) {
     await verifyCiResume(state,snapshot,job)
     const head = await verifyCiHead(snapshot.ciWait)
@@ -993,11 +1114,11 @@ async function verifyClaimedJob(state, job, snapshot) {
   const task = job.origin?.session
   const run = name(task) && await read(file(state, task))
   if (!run || (run.version && run.version !== runVersion(run)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
-      run.session !== job.target.session || stageModel(run) !== job.target.model || run.adapter !== job.target.adapter ||
-      !sessionNames(run).has(run.session) || job.target.kind !== (run.ciResume || run.humanResume ? 'claude-session' : 'new-session') ||
+      run.session !== job.target.session || stageModel(run) !== job.target.model || stageEffort(run) !== job.target.effort || run.adapter !== job.target.adapter ||
+      !sessionNames(run).has(run.session) || job.target.kind !== (continuationOf(run) ? 'claude-session' : 'new-session') ||
       (job.nativeId !== undefined && (!uuidPattern.test(job.nativeId) || job.nativeId !== run.sessionId)) ||
       run.steps[run.step-1].agent !== job.target.agent ||
-      ((run.ciResume || run.humanResume) && (!snapshot || JSON.stringify(snapshot) !== JSON.stringify(run))))
+      (continuationOf(run) && (!snapshot || JSON.stringify(snapshot) !== JSON.stringify(run))))
     throw Error('Flow reservation changed')
   await validate(dirname(state), state, run.flow, run.steps)
   if ((await taskView(state, [task])).taskStatuses[task] !== run.steps[run.step-1].status)
@@ -1007,8 +1128,19 @@ async function verifyClaimedJob(state, job, snapshot) {
   const afterDesign = design >= 0 && run.step > design + 1
   if (afterDesign && !await hasApprovedPlan(state,run)) throw Error(planChanged)
   if (followsPlan(run) && !await stagePlanIntact(state,run)) throw Error(lostStagePlan)
+  const breach = await currentBreach(state,run)
+  if (breach) throw Error(breach.kind === 'session' ? sessionCapReason : ticketBudgetReason)
   await requireIdle(state,run)
   await verifyReservedJob(state,job)
+  if (gateApplies(run)) {
+    const authorization = await checkRun(state,run)
+    if (!authorization.covered) throw Error(authorizationMissing + authorization.reason)
+    // The queued prompt already names a base-refresh row. It must still be the one that covers the stage.
+    if (run.authorization?.actions.includes('base-refresh') &&
+        (authorization.row !== run.authorization.row || !authorization.actions.includes('base-refresh')))
+      throw Error(authorizationMissing + 'base-refresh on board-state row ' + run.authorization.row +
+        ' changed after this stage was queued. Retry the stage.')
+  }
   if (afterDesign) await writeIssueBack(state,run)
   if (run.board && !run.ciResume && !run.humanResume) {
     // The scheduler holds the sole claim. Never hold a short-lived filesystem
@@ -1019,12 +1151,32 @@ async function verifyClaimedJob(state, job, snapshot) {
       if (run.board.status === 'syncing' &&
           (await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
         throw Error('Task status changed before launch')
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
     })
     if ((await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
       throw Error('Task status changed before launch')
     await verifyFlowCheckpoint(state,run)
   }
+}
+
+// Limits are read at each launch, not pinned, so a change applies to open flows. Measuring never blocks a flow by failing.
+async function currentBreach(state, run) {
+  const limits = (await readWorkflow(state)).taskLimits
+  if (!limits) return null
+  try { return limitBreach(state,run,limits) }
+  catch {
+    console.error('Crew: token limits could not be measured')
+    return null
+  }
+}
+
+async function stopOverLimit(state, run, reason) {
+  const breach = await currentBreach(state,run)
+  if (breach) run.limit = breach
+  const stopped = await stop(state,run,reason,true)
+  // The flow stays paused even when the proposal cannot be stored.
+  if (breach?.kind === 'ticket') await proposeSplit(state,run).catch(() => console.error('Crew: could not propose splitting the ticket'))
+  return stopped
 }
 
 // Review and QA judge against issue.md, which every agent of the task can write, so it is written again from Crew's
@@ -1046,7 +1198,13 @@ async function writeIssueBack(state, run) {
   }
 }
 
-async function check(state, run) {
+const pidExists = pid => {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try { process.kill(pid,0); return true }
+  catch (error) { return error.code === 'EPERM' }
+}
+
+async function check(state, run, identity = processIdentity) {
   const {task, jobId, steps} = run
   if (run.version && run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
   if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
@@ -1062,6 +1220,13 @@ async function check(state, run) {
     return stop(state,run,planChanged)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === lostStagePlan)
     return stop(state,run,lostStagePlan,true)
+  if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && limitReasons.includes(job.error))
+    return stopOverLimit(state,run,job.error)
+  // Nothing was launched. The owner accepts the filed action and retries the stage.
+  if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error?.startsWith(authorizationMissing)) {
+    delete run.authorization
+    return stop(state,run,job.error + await requestAuthorization(state,run),true)
+  }
   // Nothing was launched. The person removes what is in the way, or puts the copy back, and retries the stage.
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
       (job.error === issueUnwritable || job.error?.startsWith(issueCopyLost + '. Restore '))) return stop(state,run,job.error,true)
@@ -1074,7 +1239,7 @@ async function check(state, run) {
   if (run.grant?.jobId === jobId && job?.id === jobId && job.status === 'failed' &&
       job.error === staleHead && !Object.hasOwn(job,'result') && job.nativeId === run.sessionId &&
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
-      !await readLaunchRecord(state,run.session,run.sessionId))
+      !await readLaunchRecord(state,run.session,run.sessionId,{strict:true}))
     return stop(state,run,staleHead,true)
   let receipt = await stageReceipt(state,run,job)
   if (receipt.error) return stop(state,run,receipt.error)
@@ -1083,13 +1248,16 @@ async function check(state, run) {
   if (run.status !== 'running') {
     run.status = 'running'
     record(run, 'running')
-    await writeJson(file(state,task), run)
+    await writeRun(state,run)
   }
   if (!exit || exit.status === 'running') {
-    const live = await processIdentity(launch.pid)
+    const live = await identity(launch.pid, found => !launch.started || found.started === launch.started)
     if (live && (!launch.started || live.started === launch.started)) return
-    // No identity for a pid that exists means ps failed: unknown until the next pass.
-    if (!live && pidExists(launch.pid)) return
+    // `ps` answers null also when it fails. A pid that is still there is not proof that the stage ended.
+    if (!live && pidExists(launch.pid)) {
+      logError('stage process inspection deferred for ' + task, Error('Could not read the stage process ' + launch.pid))
+      return
+    }
     // The stage can log its exit and end after the log was read.
     receipt = await stageReceipt(state,run,job)
     if (receipt.error) return stop(state,run,receipt.error)
@@ -1098,16 +1266,11 @@ async function check(state, run) {
   return acceptOutput(state,run,receipt)
 }
 
-// Signal 0 only asks whether the pid exists. EPERM means it does, under another user.
-function pidExists(pid) {
-  try { return pid > 1 && process.kill(pid,0) }
-  catch (error) { return error.code === 'EPERM' }
-}
-
 const offset = value => Number.isSafeInteger(value) && value >= 0
 
 async function flowLaunch(state,session,id,jobId) {
-  return (await readFlowLaunchRecord(state,session,jobId)) ?? readLaunchRecord(state,session,id)
+  return (await readFlowLaunchRecord(state,session,jobId,{strict:true})) ??
+    readLaunchRecord(state,session,id,{strict:true})
 }
 
 async function stageReceipt(state,run,job) {
@@ -1116,15 +1279,17 @@ async function stageReceipt(state,run,job) {
   if (job.id !== jobId || job.target?.session !== session || job.status !== 'dispatched' || !job.flow || job.result?.session !== session)
     return {error:'Stage was not dispatched successfully'}
   const id = job.result.sessionId
-  const [kind,other] = run.humanResume ? ['humanResume','ciResume'] : ['ciResume','humanResume']
+  // By value: an earlier attempt is this run with the current continuation blanked out.
+  const kind = Object.keys(continuations).find(key => run[key])
   const resume = run[kind]
   if (!uuidPattern.test(id) || (run.sessionId && run.sessionId !== id) || (job.nativeId && job.nativeId !== id) ||
       job.origin?.session !== task || job.target.adapter !== run.adapter || job.target.agent !== steps[step-1].agent ||
-      job.target.model !== stageModel(run) ||
+      job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) ||
       (resume ? job.target.kind !== 'claude-session' || job.target.sessionId !== id || job.nativeId !== id ||
-        run[other] || Object.hasOwn(job,other) || resume.sessionId !== id || resume.round !== job[kind]?.round ||
+        continuationKinds(job).join() !== kind || Object.keys(continuations).some(key => key !== kind && run[key]) ||
+        resume.sessionId !== id || resume.round !== job[kind]?.round ||
         resume.previousJobId !== job[kind]?.previousJobId || job[kind]?.sessionId !== id :
-        job.target.kind !== 'new-session' || Object.hasOwn(job,'ciResume') || Object.hasOwn(job,'humanResume')))
+        job.target.kind !== 'new-session' || continuationKinds(job).length > 0))
     return {error:'Mismatched stage execution'}
   const launch = await flowLaunch(state,session,id,jobId)
   const {agent} = steps[step-1]
@@ -1133,7 +1298,7 @@ async function stageReceipt(state,run,job) {
       (Object.hasOwn(launch,'flowJobId') && launch.flowJobId !== job.id) ||
       (resume && (launch.flowJobId !== jobId || !offset(launch.outputOffset) || !offset(launch.liveLogOffset))))
     return {error:'Unconfirmed launch identity'}
-  const live = resume ? await localText(state,'live.log',Infinity,launch.liveLogOffset) : await readFile(join(state,'live.log'),'utf8')
+  const live = resume ? await readLiveSince(state,launch) : await readLiveText(state)
   if (live === null) return {error:'Unconfirmed launch identity'}
   const events = live.split(/\r?\n/)
     .map(line => line.split('  '))
@@ -1151,6 +1316,8 @@ async function stageReceipt(state,run,job) {
 }
 
 const badResult = 'Missing or ambiguous result'
+const contradictedResult = 'The final answer contradicts the submitted result'
+const verdictLines = ['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED']
 const badEvidence = 'Missing or invalid structured evidence'
 const unverifiedExit = 'No verified successful stage exit'
 const invalidCiWait = 'Invalid CI wait request'
@@ -1183,7 +1350,8 @@ function validCiWait(run, attemptId) {
 
 async function stageOutput(state,run,launch,protectedRead = false) {
   const path = join('operator-chat',run.session+'-'+run.sessionId+'.log')
-  const resumed = run.ciResume || run.humanResume
+  // A resumed conversation appends to its log, so an earlier round's result is never read as this one's.
+  const resumed = continuationOf(run)
   if (protectedRead || resumed)
     return localText(state,path,2097152,resumed ? launch.outputOffset : 0)
   return readFile(join(state,path),'utf8')
@@ -1195,9 +1363,13 @@ async function ciWaitReceipt(state,run,attemptId) {
   const wait = run.ciWait
   const job = await read(join(state,'scheduler','done',attemptId+'.json'))
   if (!job || job.nativeId !== run.sessionId) throw Error(invalidCiWait)
-  const proof = await stageReceipt(state,{...run,ciResume:undefined,jobId:attemptId},job)
+  // The attempt that asked to wait may itself be a continued review.
+  const own = job.roundResume
+  if (own !== undefined && (!validRoundResume(own) || own.sessionId !== run.sessionId)) throw Error(invalidCiWait)
+  const attempt = {...run,ciResume:undefined,roundResume:own,jobId:attemptId}
+  const proof = await stageReceipt(state,attempt,job)
   if (proof.exit?.status !== 'success') throw Error(invalidCiWait)
-  const text = await stageOutput(state,{...run,ciResume:undefined},proof.launch,true)
+  const text = await stageOutput(state,attempt,proof.launch,true)
   if (text === null) throw Error(invalidCiWait)
   const lines = outputLines(text)
   if (lines.pop() !== 'CREW_RESULT: WAIT_CI') throw Error(invalidCiWait)
@@ -1215,7 +1387,7 @@ export async function verifyCiResume(state,run,job) {
       !uuidPattern.test(job.id) || job.id === prior || !validCiWait(run,prior) ||
       job.flow !== true || job.target?.kind !== 'claude-session' || job.target.session !== run.session ||
       job.target.adapter !== run.adapter || job.target.agent !== run.steps[run.step-1].agent ||
-      job.target.model !== stageModel(run) || job.nativeId !== run.sessionId ||
+      job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) || job.nativeId !== run.sessionId ||
       job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId ||
       job.ciResume?.sessionId !== resume.sessionId || job.ciResume?.previousJobId !== prior ||
       !ciResumeResults.includes(wait.result?.status) ||
@@ -1224,6 +1396,47 @@ export async function verifyCiResume(state,run,job) {
       !sameStageEvent(run,run.timeline.at(-1),job.id) || run.timeline.at(-1).event !== 'queued')
     throw Error('Invalid CI resume reservation')
   return ciWaitReceipt(state,run,prior)
+}
+
+// The launch of a rejecting attempt, once its job, launch record and successful exit verify like any other's.
+async function roundReceipt(state,run,{sessionId,previousJobId}) {
+  try {
+    const job = await read(join(state,'scheduler','done',previousJobId+'.json'))
+    if (!job || job.nativeId !== sessionId) return null
+    const [kind] = continuationKinds(job)
+    const attempt = {...run,ciResume:undefined,humanResume:undefined,roundResume:undefined,
+      ...(kind ? {[kind]:job[kind]} : {}),jobId:previousJobId,sessionId}
+    const proof = await stageReceipt(state,attempt,job)
+    return !proof.error && proof.exit?.status === 'success' ? proof.launch : null
+  } catch { return null }
+}
+
+// Decided once, when the stage is queued: whether the cache is still warm then. Anything unproven means a new session.
+async function warmRound(state,run) {
+  if (!usesDagu(run) || !roundStage(run.steps[run.step-1]) || run.needsApproval || run.approval) return null
+  const previous = previousRound(run)
+  if (!previous || !await roundReceipt(state,run,previous) ||
+      !await cacheWarm(claudeProjectsRoot(),previous.sessionId)) return null
+  return previous
+}
+
+// Called on dispatch and at the launcher boundary, like verifyCiResume. The time is not looked at again.
+export async function verifyRoundResume(state,run,job) {
+  const resume = run.roundResume
+  const previous = validRoundResume(resume) && previousRound(run,job.id)
+  if (run.status !== 'queued' || run.jobId !== job.id || run.task !== job.origin?.session || !previous ||
+      continuationKinds(run).join() !== 'roundResume' || continuationKinds(job).join() !== 'roundResume' ||
+      !uuidPattern.test(job.id) || job.flow !== true || job.target?.kind !== 'claude-session' ||
+      job.target.session !== run.session || job.target.adapter !== run.adapter ||
+      job.target.agent !== run.steps[run.step-1].agent || job.target.model !== stageModel(run) ||
+      job.nativeId !== run.sessionId || job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId ||
+      !same(previous,resume) || !same(job.roundResume,resume) || !roundStage(run.steps[run.step-1]) ||
+      job.prompt !== stagePrompt(run,run.handoff,false,null,null,null,resume) ||
+      !sameStageEvent(run,run.timeline.at(-1),job.id) || run.timeline.at(-1).event !== 'queued')
+    throw Error('Invalid review resume reservation')
+  const launch = await roundReceipt(state,run,resume)
+  if (!launch) throw Error('Invalid review resume reservation')
+  return launch
 }
 
 // The event Crew wrote for one round of the conversation. A round belongs to exactly one attempt.
@@ -1280,7 +1493,7 @@ async function humanWaitReceipt(state,run,attemptId) {
       throw Error(invalidHumanWait)
     await verifyHumanChain(state,run,own)
   }
-  const attempt = {...run,ciResume:undefined,humanResume:own,jobId:attemptId}
+  const attempt = {...run,ciResume:undefined,roundResume:undefined,humanResume:own,jobId:attemptId}
   const proof = await stageReceipt(state,attempt,job)
   if (proof.exit?.status !== 'success') throw Error(invalidHumanWait)
   const text = await stageOutput(state,attempt,proof.launch,true)
@@ -1300,7 +1513,7 @@ export async function verifyHumanResume(state,run,job) {
       Object.hasOwn(job,'ciResume') || !uuidPattern.test(job.id) || job.id === prior || !validHumanWait(run,prior) ||
       job.flow !== true || job.target?.kind !== 'claude-session' || job.target.session !== run.session ||
       job.target.adapter !== run.adapter || job.target.agent !== run.steps[run.step-1].agent ||
-      job.target.model !== stageModel(run) || job.nativeId !== run.sessionId ||
+      job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) || job.nativeId !== run.sessionId ||
       job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId || resume.round !== wait.round ||
       !same(job.humanResume,resume) || job.prompt !== stagePrompt(run,'',false,null,null,resume) ||
       !roundEvent(run,'human-answer',prior,wait.round) || run.timeline.at(-2)?.event !== 'human-answer' ||
@@ -1339,9 +1552,11 @@ const unstartedReasons = ['Stage was not dispatched successfully','Dispatch unce
 // job left to dispatch and no dispatch of unknown outcome, no agent ever started for this answer, so a fresh
 // designer can take it without a second one reading it too.
 async function resumeNeverStarted(state,run) {
-  const {task,session,sessionId,jobId,humanResume:resume} = run
+  const {task,session,sessionId,jobId} = run
+  const resume = run.humanResume ?? run.roundResume
+  const valid = run.humanResume ? validHumanResume : validRoundResume
   if (run.status !== 'blocked' || !unstartedReasons.includes(run.reason) || !name(task) || session !== task ||
-      !uuidPattern.test(jobId) || !validHumanResume(resume) || resume.sessionId !== sessionId ||
+      !uuidPattern.test(jobId) || !valid(resume) || resume.sessionId !== sessionId ||
       run.timeline?.some(event => event.jobId === jobId && event.event === 'running')) return false
   const present = path => lstat(join(state,path)).catch(missing)
   try {
@@ -1358,10 +1573,11 @@ async function resumeNeverStarted(state,run) {
 }
 
 // A conversation that cannot be continued, such as a rejected --resume or one too long to load, ends its process
-// with an error. A fresh designer takes the answer once that attempt is proven over: its failure exit is
+// with an error. A fresh agent takes the stage once that attempt is proven over: its failure exit is
 // recorded, its process is gone and no session lock is held.
 async function resumeFailed(state,run) {
-  if (run.status !== 'blocked' || run.reason !== unverifiedExit || !validHumanResume(run.humanResume) ||
+  if (run.status !== 'blocked' || run.reason !== unverifiedExit ||
+      !(validHumanResume(run.humanResume) || validRoundResume(run.roundResume)) ||
       !name(run.session) || !uuidPattern.test(run.jobId) || !uuidPattern.test(run.sessionId)) return false
   try {
     const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
@@ -1388,7 +1604,7 @@ async function verifiedRetry(state,run) {
       last.agent !== run.steps[run.step-1].agent) return
   try {
     const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
-    if (job?.nativeId !== run.sessionId || job.target?.model !== stageModel(run)) return
+    if (job?.nativeId !== run.sessionId || job.target?.model !== stageModel(run) || job.target.effort !== stageEffort(run)) return
     const {exit,launch} = await stageReceipt(state,run,job)
     if (exit?.status !== 'success' || !(Date.parse(exit.endedAt) <= Date.parse(last.at))) return
     const text = await stageOutput(state,run,launch,true)
@@ -1413,34 +1629,56 @@ async function blockOnInvalidBoardEvidence(state,run,evidence,accepted) {
 async function acceptOutput(state,run,receipt) {
   const {session,task,sessionId:id,steps,step} = run
   const {status} = steps[step-1]
-  const launch = receipt?.launch ?? ((run.ciResume || run.humanResume) && await flowLaunch(state,session,id,run.jobId))
+  const launch = receipt?.launch ?? (continuationOf(run) && await flowLaunch(state,session,id,run.jobId))
   const text = await stageOutput(state,run,launch)
   if (text === null) return stop(state,run,'Could not read the stage output')
   // A report belongs to the last answer: this one replaces it.
   delete run.blockedReport
   let output = outputLines(text)
-  const last = output.pop()
+  let last = output.pop()
   // Its pull requests were merged while this stage ran: the flow ends here, unless the stage asks a person.
   if (run.mergedOutside && ![...output,last].some(line => humanRecord.test(line) || /^\s*CREW_APPROVAL_REQUEST\b/.test(line)))
     return endMerged(state,run)
+  // A submitted result stands in for a final line that is missing or malformed.
+  const submitted = await readSubmission(state,run)
+  const written = verdictLines.includes(last)
+  if (submitted && !written) {
+    output.push(last)
+    last = 'CREW_RESULT: ' + submitted.result
+  }
   // The plan block is data: nothing in it is read as a line of the protocol, and it is not part of the handoff.
   const planned = steps[step-1].plan && last === 'CREW_RESULT: OK' ? splitStagePlan(output) : null
   if (planned?.rest) output = planned.rest
+  if (submitted) {
+    const lines = [...output,last]
+    if (contradicts(submitted,lines)) return stop(state,run,contradictedResult,
+      submitted.result !== 'REJECTED' && formatRetryable(run,lines),undefined,'invalid-result')
+    // The submitted evidence replaces the written line. A stage that stops keeps what it wrote.
+    output = output.filter(line => (submitted.result === 'BLOCKED' || !/^\s*CREW_EVIDENCE\s*:/.test(line)) &&
+      (written || !line.trimStart().startsWith('CREW_RESULT:')))
+  }
   if (last === 'CREW_RESULT: WAIT_CI' || [...output,last].some(line => ciRecord.test(line)))
     return registerCiWait(state,run,output,last,launch,receipt?.exit)
   // Elsewhere WAIT_HUMAN is just an unknown result.
   const {interactive} = steps[step-1]
   if (interactive && [...output,last].some(line => humanRecord.test(line)))
     return registerHumanWait(state,run,output,last,launch,receipt?.exit)
-  if (!['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED'].includes(last) ||
-      output.some(line => line.trimStart().startsWith('CREW_RESULT:') && (run.policy?.strict || line !== last)))
+  if (!submitted && (!written ||
+      output.some(line => line.trimStart().startsWith('CREW_RESULT:') && (run.policy?.strict || line !== last))))
     return stop(state,run,badResult,formatRetryable(run,[...output,last]))
   // An agent may answer twice in one stage, such as when a background command ends after its report: without the
   // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
   output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
     .findLast(report => report.some(part => part.trim())) ?? []
+  // Where the writing stage worked stays in the private record: not in the handoff, the timeline or the task note.
+  let records = []
+  if (syncsBase(run)) ({rest:output,records} = splitBaseLines(output))
+  // A declared small-fix line is read here and is never part of the handoff or the evidence.
+  const {smallFixes} = steps[step-1]
+  const declared = smallFixes && last === 'CREW_RESULT: REJECTED' ? takeSmallFix(output,smallFixes) : null
+  if (declared) output = declared.output
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
-  if (planned?.problem) return stop(state,run,planned.problem,true)
+  if (planned?.problem) return stop(state,run,planned.problem,true,undefined,'invalid-result')
   const grant = run.grant
   delete run.grant
   if (output.some(line => /^\s*CREW_APPROVAL_REQUEST\b/.test(line))) {
@@ -1454,10 +1692,11 @@ async function acceptOutput(state,run,receipt) {
       run.retryAllowed = false
       record(run,'approval-requested',request.action)
     } catch (error) {
+      if (transientError(error)) throw error
       if (error.code === 'approval_head') return stop(state,run,staleHead,true)
       return stop(state,run,'Invalid approval request')
     }
-    return writeJson(file(state,task),run)
+    return writeRun(state,run)
   }
   // Once a step asks for permission, a new attempt without its own grant
   // cannot claim success, even after a format retry or a changed checkout.
@@ -1468,6 +1707,7 @@ async function acceptOutput(state,run,receipt) {
       const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
       await verifyApprovalGrant(state,{...run,grant},job)
     } catch (error) {
+      if (transientError(error)) throw error
       if (error.code === 'approval_head') return stop(state,run,staleHead,true)
       return stop(state,run,'Invalid approval grant')
     }
@@ -1488,7 +1728,7 @@ async function acceptOutput(state,run,receipt) {
     // The handoff keeps the end of the answer; agents say what blocks them first.
     const report = redact(output.join('\n').trim().slice(0,8000)).slice(0,2000)
     if (report) run.blockedReport = report
-    return stop(state, run, last, true)
+    return stop(state, run, last, true, undefined, submitted?.blockCode)
   }
   if (approved) {
     // Crew knows what was approved, so the designer is not asked for evidence.
@@ -1500,20 +1740,57 @@ async function acceptOutput(state,run,receipt) {
     }
   } else if (run.policy?.strict) {
     let evidence
-    try { evidence = parseEvidence(run,output,last === 'CREW_RESULT: OK') }
+    try { evidence = submitted?.evidence ?? parseEvidence(run,output,last === 'CREW_RESULT: OK') }
     catch { return stop(state,run,badEvidence,last !== 'CREW_RESULT: REJECTED' && formatRetryable(run,output)) }
     const blocked = await blockOnInvalidBoardEvidence(state,run,evidence,last === 'CREW_RESULT: OK')
     if (blocked) return blocked
     rememberFlowDelivery(run,evidence,last === 'CREW_RESULT: OK')
+    if (last === 'CREW_RESULT: OK') captureRepositories(run,evidence)
     run.evidence = evidence
     run.handoff = evidence.summary
+  }
+  let measured
+  if (syncsBase(run) && last === 'CREW_RESULT: OK') {
+    let repositories
+    try { repositories = await readBaseRecords(records) }
+    catch { return stop(state,run,badBaseLines,true) }
+    run.base = {repositories}
+    measured = await measureBases(repositories)
+    // A stage that acted under a grant does not run again: it would need a new one.
+    if (measured.stale.length && !grant && !run.needsApproval && await refreshBase(state,run,measured)) return view(run)
+  } else if (followsBaseSync(run) && run.base && last !== 'CREW_RESULT: BLOCKED') {
+    measured = await measureBases(run.base.repositories)
   }
   // Last, so a stage that is refused leaves the earlier plan as it was.
   if (planned) {
     try { run.stagePlan = await saveStagePlan(state,run,planned.plan) }
-    catch { return stop(state,run,unsavedStagePlan,true) }
+    catch (error) {
+      if (transientError(error)) throw error
+      return stop(state,run,unsavedStagePlan,true)
+    }
   }
-  return finishStage(state,run,last)
+  return finishStage(state,run,last,false,measured?.base,declared)
+}
+
+// Sends the writing stage back to bring in the base, on the same open checkpoint as a manual retry. False once the
+// refreshes since the last start or relaunch are used up, so a busy base cannot loop forever.
+async function refreshBase(state,run,{base,stale}) {
+  if (sinceRelaunch(run).filter(event => event.event === 'base-refresh').length >= maxRefreshes) return false
+  try { stagePrompt({...run,baseRefresh:stale},run.handoff,true) }
+  catch (error) { if (error.code !== 'prompt_size') throw error; return false }
+  try {
+    if (usesDagu(run)) await verifyFlowCheckpoint(state,run)
+    run.baseRefresh = stale
+    record(run,'base-refresh',stale.map(item => item.repository + ' ' + item.base + ': ' + item.files.join(', ')).join('; ').slice(0,1000))
+    run.timeline.at(-1).base = base
+    await enqueue(state,run,run.handoff,true)
+  } catch (error) {
+    // Nothing is saved yet, so the stage stays as it was and the next pass reads the same output again.
+    if (['unavailable','queue-full'].includes(error.code)) return true
+    if (error.code !== 'dagu_conflict') throw error
+    await daguConflict(state,run,error.message)
+  }
+  return true
 }
 
 async function registerCiWait(state,run,output,last,launch,exit) {
@@ -1530,7 +1807,10 @@ async function registerCiWait(state,run,output,last,launch,exit) {
     const log = await stageOutput(state,run,launch,true)
     if (log === null || outputLines(log).join('\n') !== [...output,last].join('\n')) throw Error(invalidCiWait)
     wait = parseCiWait(output,run.board,Date.parse(exit.endedAt),ciOptions(run))
-  } catch { return stop(state,run,invalidCiWait) }
+  } catch (error) {
+    if (transientError(error)) throw error
+    return stop(state,run,invalidCiWait)
+  }
   if ((await taskView(state,[task])).taskStatuses[task] !== steps[step-1].status) return stop(state,run,'Task status changed')
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
@@ -1541,7 +1821,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
   run.ciWait = {...wait,attemptId:run.jobId}
   Object.assign(run,{status:'waiting-ci',reason:'',retryAllowed:false})
   record(run,'waiting-ci')
-  await writeJson(file(state,task),run)
+  await writeRun(state,run)
 }
 
 // The stage stays open in Dagu with no job and no deadline until the person answers.
@@ -1556,7 +1836,10 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
     const log = await stageOutput(state,run,launch,true)
     if (log === null || outputLines(log).join('\n') !== [...output,last].join('\n')) throw Error(invalidHumanWait)
     wait = parseHumanWait(output)
-  } catch { return stop(state,run,invalidHumanWait,formatRetryable(run,[...output,last])) }
+  } catch (error) {
+    if (transientError(error)) throw error
+    return stop(state,run,invalidHumanWait,formatRetryable(run,[...output,last]))
+  }
   if ((await taskView(state,[task])).taskStatuses[task] !== steps[step-1].status) return stop(state,run,'Task status changed')
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
@@ -1571,7 +1854,7 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
   Object.assign(run,{status:'waiting-human',reason:'',retryAllowed:false})
   record(run,'waiting-human')
   run.timeline.at(-1).round = round
-  await writeJson(file(state,task),run)
+  await writeRun(state,run)
 }
 
 const refuse = (message,status = 409) => { throw Object.assign(Error(message),{status}) }
@@ -1653,7 +1936,7 @@ export async function answerDesign({state,task,attemptId,text,person,claudeRoot 
     if (run.planApproval?.attemptId === attemptId) {
       delete run.planApproval
       delete run.publishError
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
     }
     await writeTaskFile(state,run,answerFile(round),text)
     await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString(),...signedBy(person)})
@@ -1797,7 +2080,7 @@ async function publishPlan(state,run,origin) {
     if (first && issue.before === undefined) issue.before = (await tracker.read(key)).body
     // Saved before the call: after a crash the next publication knows this one may have reached the tracker.
     issue.publishAttempted = true
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     const published = await tracker.publish(key,
       {issue:plan.issue, body:plan.body, created, expected, attempted, before:issue.before})
     const text = '# ' + published.title + '\n\nIssue ' + published.key + ': ' + published.url +
@@ -1808,7 +2091,7 @@ async function publishPlan(state,run,origin) {
     if (published.url) issue.url = published.url
     delete run.publishError
     record(run,'plan-published')
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return true
   } catch (error) {
     // The origin proves that this first attempt sent nothing, so there is no earlier write to protect.
@@ -1821,7 +2104,7 @@ async function publishPlan(state,run,origin) {
     run.updatedAt = new Date().toISOString()
     // The current issue has to be shown and approved again.
     if (error.code === 'changed') await rm(shownPath(state,task),{force:true})
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return false
   }
 }
@@ -1873,7 +2156,7 @@ export async function approveDesign({state,task,attemptId,sha256,issueDigest,ori
     delete run.publishError
     record(run,'plan-approved',undefined,'local-ui')
     Object.assign(run.timeline.at(-1),{sha256},signedBy(person))
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return advanceApproved(state,run,origin)
   })
 }
@@ -1937,7 +2220,7 @@ export async function restoreDesign({state,task,attemptId,person}) {
     record(run,'plan-restored',undefined,'local-ui')
     Object.assign(run.timeline.at(-1),signedBy(person))
     if (stopped) return enqueue(state,run,run.handoff,true,null,null,status)
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return view(run)
   })
 }
@@ -2024,7 +2307,7 @@ async function discardRun({state,task,attemptId,runId,person,source,attended},{i
     await rm(shownPath(state,task),{force:true})
     await rm(file(state,task))
     // A mark without a run is ignored.
-    await rm(pinnedMark(state,task),{force:true}).catch(() => {})
+    await rm(pinnedMark(state,task),{force:true}).catch(() => { /* A mark without a run is ignored. */ })
     return view(run)
   })
 }
@@ -2086,19 +2369,19 @@ async function settleStop(state,run,limits) {
   if (problem) {
     if (run.reason !== problem) {
       Object.assign(run,{reason:problem,updatedAt:new Date().toISOString()})
-      await writeJson(file(state,run.task),run)
+      await writeRun(state,run)
     }
     return view(run)
   }
-  for (const field of ['approval','grant','needsApproval','ciWait','ciResume','humanWait','humanResume','retryAuthorization',
-    'publishError']) delete run[field]
+  for (const field of ['approval','grant','needsApproval','ciWait','ciResume','humanWait','humanResume','roundResume',
+    'retryAuthorization','publishError']) delete run[field]
   if (run.dagu) {
     run.dagu = {...run.dagu,status:'stopped'}
     delete run.dagu.pending
   }
   Object.assign(run,{status:'stopped',reason:'',retryAllowed:false})
   record(run,'stopped',undefined,run.stop?.source)
-  await writeJson(file(state,run.task),run)
+  await writeRun(state,run)
   return view(run)
 }
 
@@ -2121,7 +2404,7 @@ export async function stopFlow({state,task,runId,source,person,reason = '',atten
       Object.assign(run,{status:'stopping',reason:''})
       record(run,'stop-requested',redact(reason.trim()) || undefined,source)
       Object.assign(run.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
     }
     return settleStop(state,run,limits)
   }))
@@ -2172,9 +2455,11 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
       refuse('The project does not allow the task to move to that stage')
     const next = {...run,step:from,handoff,reason:'',retryAllowed:false}
     // mergedOutside (#168) would end the flow after one stage.
-    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside'])
+    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','smallFix'])
       delete next[field]
     if (from < run.step) delete next.evidence
+    delete next.baseRefresh
+    if (from - 1 <= run.steps.findIndex(step => step.status === run.policy?.baseSync?.stage)) delete next.base
     const planned = run.steps.findIndex(step => step.plan)
     // From the plan stage or before it, the plan is made again. After it, the earlier plan goes on with the instructions.
     if (planned >= 0 && from - 1 <= planned) delete next.stagePlan
@@ -2210,36 +2495,77 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
     next.timeline = [...run.timeline]
     record(next,'relaunched',text,source)
     Object.assign(next.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
-    await writeJson(file(state,task),next)
+    await writeRun(state,next)
     return reconcileDagu(state,next)
   }))
 }
 
-async function finishStage(state,run,last,ownerRejected = false) {
+// Every stage of the round must be able to receive the findings.
+function smallFixFits(run,from,to) {
+  return run.steps.slice(from - 1,to).every((stage,index) => {
+    const staged = {...run,step:from + index}
+    // Crew Factory takes at most 4000 characters of request (factory-stage.mjs).
+    if (stage.engine === 'factory' &&
+        [run.prompt,stage.instruction,instructionSection(run),smallFixSection(staged)].filter(Boolean).join('\n\n').length > 4000)
+      return false
+    try { stagePrompt(staged,run.handoff) }
+    catch (error) {
+      if (error.code !== 'prompt_size') throw error
+      return false
+    }
+    return true
+  })
+}
+
+// Grants the one last return of #98. It marks the rejection just recorded, which is also what spends the round.
+function grantSmallFix(run,next,findings) {
+  if (!findings || !run.handoff || smallFixUsed(run)) return false
+  const rejection = run.timeline.at(-1)
+  run.smallFix = {attemptId:run.jobId,step:run.step,findings}
+  rejection.smallFix = findings.length
+  if (smallFixFits(run,next,run.step)) return true
+  delete run.smallFix
+  delete rejection.smallFix
+  return false
+}
+
+async function finishStage(state,run,last,ownerRejected = false,base,declared = null) {
   const {task,steps,step} = run
   delete run.needsApproval
   delete run.blockedReport
+  delete run.baseRefresh
   if (!ownerRejected) delete run.ownerFeedback
   const stage = steps[step-1]
   let next = step + 1
   if (last === 'CREW_RESULT: REJECTED') {
     record(run, 'rejected', last)
+    if (base) run.timeline.at(-1).base = base
     if (!stage.onRejected) return stop(state, run, ownerRejected ? 'Approval rejected' : last, !ownerRejected)
     // A project may share one rejection budget across several stages. Stop
     // before reserving the return so the supervisor can retry the rejected step.
     const rule = run.returnRule
+    let exhausted = false
     if (rule && rule.from.includes(stage.status) && stage.onRejected === rule.to) {
       const rejected = sinceRelaunch(run).filter(event => event.event === 'rejected' &&
         rule.from.includes(steps[event.step-1]?.status) && steps[event.step-1]?.onRejected === rule.to)
-      if (rejected.length >= rule.limit) return stop(state,run,'Return limit reached',true)
+      exhausted = rejected.length >= rule.limit
     }
     const returns = sinceRelaunch(run).filter(e => e.event === 'returned' && e.step === step).length
-    if (returns >= (stage.maxReturns ?? 1)) return stop(state, run, 'Return limit reached', true)
-    if (!run.handoff) return stop(state, run, 'Missing rejection evidence', true)
+    exhausted ||= returns >= (stage.maxReturns ?? 1)
     next = steps.findIndex(s => s.status === stage.onRejected) + 1
+    // The project's own `retry.limit` counts the task history and would escalate the return.
+    const escalates = !exhausted && stage.smallFixes &&
+      await returnLimitReached(state,task,stage.status,stage.onRejected)
+    const granted = (exhausted || escalates) && !ownerRejected && next > 0 && next < step &&
+      grantSmallFix(run,next,declared?.findings)
+    if (exhausted && !granted)
+      return stop(state,run,'Return limit reached',true,declared?.given ? smallFixRefused : undefined)
+    if (!run.handoff) return stop(state, run, 'Missing rejection evidence', true)
     if (!next || next >= step) return stop(state, run, 'Invalid return target')
   } else {
     record(run, 'succeeded')
+    if (base) run.timeline.at(-1).base = base
+    if (run.smallFix?.step === step) delete run.smallFix
   }
   if (usesDagu(run)) {
     await validate(dirname(state),state,run.flow,steps)
@@ -2261,7 +2587,7 @@ async function finishStage(state,run,last,ownerRejected = false) {
       jobId:run.jobId,expectedStatus:stage.status}
     // Persist the verified receipt and its intent together. Reconciliation
     // can resume without re-reading the worker output or repeating approval.
-    await writeJson(file(state,task),run)
+    await writeRun(state,run)
     return reconcileDagu(state,run,{freshEvidence:last === 'CREW_RESULT: OK'})
   }
   if (next > steps.length) return completeRun(state,run)
@@ -2277,9 +2603,9 @@ async function completeRun(state,run) {
   run.completionJobs = run.after.map(agent => ({agent,session:agent}))
   for (const item of run.completionJobs) noteCompletion(run,item,'pending')
   Object.assign(run,{status:'completed',reason:''})
-  await writeJson(file(state,run.task),run)
+  await writeRun(state,run)
   // The run is already completed on disk. A mark that stays is ignored for completed runs.
-  await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
+  await rm(pinnedMark(state,run.task),{force:true}).catch(() => { /* A mark that stays is ignored for completed runs. */ })
   return view(run)
 }
 
@@ -2303,9 +2629,9 @@ async function endMerged(state,run) {
   }
   record(run,'completed',mergedOutsideReason)
   Object.assign(run,{status:'completed',reason:mergedOutsideReason,retryAllowed:false,completionJobs:[]})
-  delete run.needsApproval; delete run.ciResume; delete run.humanResume
-  await writeJson(file(state,run.task),run)
-  await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
+  delete run.needsApproval; delete run.ciResume; delete run.humanResume; delete run.roundResume
+  await writeRun(state,run)
+  await rm(pinnedMark(state,run.task),{force:true}).catch(() => { /* A mark that stays is ignored for completed runs. */ })
   return view(run)
 }
 
@@ -2329,7 +2655,7 @@ export async function closeMergedFlow({state,task,attemptId,relaunched}) {
       // An agent works, or may still: it is not touched, and the flow ends with its stage.
       if (run.mergedOutside) return false
       run.mergedOutside = true
-      await writeJson(file(state,task),run)
+      await writeRun(state,run)
       return 'marked'
     }
     return (await endMerged(state,run)).status === 'completed' ? 'closed' : 'kept'
@@ -2339,7 +2665,7 @@ export async function closeMergedFlow({state,task,attemptId,relaunched}) {
 async function deferDagu(state,run,reason) {
   if (run.reason !== reason) {
     Object.assign(run,{reason,updatedAt:new Date().toISOString()})
-    await writeJson(file(state,run.task),run)
+    await writeRun(state,run)
   }
   return view(run)
 }
@@ -2371,6 +2697,8 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'dagu_service') return stop(state,run,error.message)
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
+    // A machine short of something is no conflict: the pending transition is reconciled again.
+    if (transientError(error)) throw error
     // Any other error may carry paths or response text, so only a conflict's own message is kept.
     if (error.code !== 'dagu_conflict') return daguConflict(state,run)
     return error.reconcilable ? disagreement(error.message) : daguConflict(state,run,error.message)
@@ -2456,7 +2784,7 @@ async function replaceDaguRun(state,run,cause = 'Dagu returned an unexpected che
   run.reason = ''
   await writeJson(file(state,run.task),run)
   // Nothing waits for the old run. What cannot be ended stays in Dagu, where it executes nothing.
-  await endDagu(state,{dagu:old,jobId}).catch(() => {})
+  await endDagu(state,{dagu:old,jobId}).catch(fallback('retired Dagu run cleanup'))
 }
 
 function noteCompletion(run, item, status, reason) {
@@ -2487,7 +2815,7 @@ async function reconcile(state, run, item) {
         at:new Date(now+1).toISOString(), origin:{session:run.task}, prompt,
         reserveCompletion:async id => {
           item.jobId = id
-          await writeJson(file(state,run.task), run)
+          await writeRun(state,run)
         }})
     } catch (error) {
       if (error.code === 'queue-full') return noteCompletion(run,item,'pending','Queue full')
@@ -2519,7 +2847,8 @@ async function ciWaitingRun(state,task) {
     await stop(state,run,invalidCiWait)
     return
   }
-  if ((await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status) {
+  // Looked at on every tick while it waits, so it must not read the other flows.
+  if (await taskStatusOf(state,task) !== run.steps[run.step-1].status) {
     await stop(state,run,'Task status changed')
     return
   }
@@ -2549,7 +2878,7 @@ async function advanceCiWait(state,task,now,ensureDagu) {
     // restart can reclaim an expired lease, even at the wait deadline.
     const token = randomUUID()
     wait.poll = {token,expiresMs:Math.min(wait.deadlineMs,current + 20_000)}
-    await writeJson(path,run)
+    await writeRun(state,run)
     return run
   })
   if (!claimed) return
@@ -2583,7 +2912,7 @@ async function advanceCiWait(state,task,now,ensureDagu) {
         run.ciWait.result = result
         record(run,'ci-result',result.status)
       }
-      await writeJson(path, run)
+      await writeRun(state,run)
       return run
     })
     if (!recorded?.ciWait.result) return
@@ -2637,7 +2966,7 @@ const ciPasses = new Map()
 export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
   if (ciPasses.has(state)) return ciPasses.get(state)
   const pass = (async () => {
-    const list = await tasks(state)
+    const list = await activeTasks(state)
     const pending = list.values()
     await Promise.all(Array.from({length:Math.min(4,list.length)},async () => {
       for (const task of pending) await advanceCiWait(state,task,now,ensureDagu).catch(error => {
@@ -2649,7 +2978,12 @@ export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
   try { await pass } finally { ciPasses.delete(state) }
 }
 
-export async function advanceFlows(state, ensureDagu) {
+// The waits before each retry of a transient error. Once they are used up the flow blocks. Tests shorten them.
+export const retryWaits = [5000, 15000, 30000, 60000, 120000]
+// Kept in memory: saving it would need the disk that may be failing, and a restart only retries a few times more.
+const retries = new Map()
+
+export async function advanceFlows(state, ensureDagu, {identity = processIdentity} = {}) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
@@ -2658,14 +2992,18 @@ export async function advanceFlows(state, ensureDagu) {
     ['approval','waiting-ci','waiting-human'].includes(run.status))
   const foreign = run => unfinished(run) && daguServiceProblem(state,run.dagu)
   const resumed = run => unfinished(run) && !foreign(run) && run.reason?.startsWith('This run belongs to ')
-  for (const task of await tasks(state)) {
+  for (const task of await activeTasks(state)) {
     let snapshot = await read(file(state,task))
-    if (snapshot?.dagu?.service === unassigned) {
+    if (!snapshot || !openRun(snapshot)) {
+      await dropMark(state,task)
+      continue
+    }
+    if (snapshot.dagu?.service === unassigned) {
       await withTaskClaim(state, task, async () => {
         const run = await read(file(state,task))
         if (run?.dagu?.service !== unassigned) return
         run.dagu.service = daguKind(state)
-        await writeJson(file(state,task),run)
+        await writeRun(state,run)
       }).catch(error => { if (error.code !== 'busy') throw error })
       snapshot = await read(file(state,task))
       // Still claimed elsewhere: the next pass assigns it, before anything judges which service it belongs to.
@@ -2690,7 +3028,7 @@ export async function advanceFlows(state, ensureDagu) {
       await withTaskClaim(state, task, async () => {
         const run = await read(file(state,task))
         if (run?.status === 'stopping') await settleStop(state,run)
-      }).catch(error => { if (error.code !== 'busy') console.error('Crew: stop reconciliation deferred') })
+      }).catch(error => { if (error.code !== 'busy') logError('stop reconciliation deferred for ' + task,error) })
       continue
     }
     // After a restart even an approval or a manual retry needs the original
@@ -2705,19 +3043,33 @@ export async function advanceFlows(state, ensureDagu) {
     await withTaskClaim(state, task, async () => {
       let run = await read(file(state, task))
       if (active(run) || transitioning(run)) {
+        const key = state + ':' + task
+        // Queued and running are the same work: only another job or a transition starts the count again.
+        const attempt = run.jobId + ':' + (active(run) ? 'active' : run.status)
+        if (retries.get(key)?.attempt !== attempt) retries.delete(key)
+        else if (Date.now() < retries.get(key).until) return
         try {
           if (transitioning(run)) await reconcileDagu(state,run)
           else {
             await legacyMetadata(state,run)
-            await check(state, run)
+            await check(state, run, identity)
           }
-        } catch {
+        } catch (error) {
+          logError('could not check or advance ' + task,error)
+          const count = retries.get(key)?.count ?? 0
+          if (transientError(error) && count < retryWaits.length) {
+            // The run on disk is left as it is. The next pass reads it and tries again.
+            retries.set(key,{attempt,count:count + 1,until:Date.now() + retryWaits[count]})
+            return
+          }
           // A partially published reservation takes precedence over the
           // outgoing attempt. Never restore an old receipt for processing.
           run = await read(file(state,task))
-          await stop(state,run,'Could not verify stage or transition')
+          await stop(state,run,'Could not verify stage or transition',false,errorCause(error,dirname(state)))
+          retries.delete(key)
           return
         }
+        retries.delete(key)
         run = await read(file(state,task))
       }
       if (!following(run)) return
@@ -2725,10 +3077,10 @@ export async function advanceFlows(state, ensureDagu) {
         const count = run.timeline.length
         try {
           await reconcile(state,run,item)
-          if (run.timeline.length !== count) await writeJson(file(state,task), run)
-        } catch {
+          if (run.timeline.length !== count) await writeRun(state,run)
+        } catch (error) {
           // Never downgrade a completed flow or reuse uncommitted IDs.
-          console.error('Crew: completion job reconciliation deferred')
+          logError('completion job reconciliation deferred for ' + task,error)
           return
         }
       }
@@ -2775,7 +3127,7 @@ async function matchingJob(state, task, event, sessionId) {
   for (const id of ids) {
     if (!uuidPattern.test(id)) continue
     const job = await localText(state, join('scheduler','done',id + '.json'), 65536).then(JSON.parse).catch(() => null)
-    const continuation = job?.ciResume ?? job?.humanResume
+    const continuation = job && continuationOf(job)
     const resume = job?.target?.kind === 'claude-session' && continuation?.sessionId === sessionId &&
       job.target.sessionId === sessionId && job.nativeId === sessionId && uuidPattern.test(continuation.previousJobId) &&
       continuation.previousJobId !== id && known === id

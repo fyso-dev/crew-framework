@@ -6,7 +6,7 @@ The [Steward audit](audit.md) shows configuration verdicts, project criteria, pl
 
 The [autopilot](autopilot.md) takes one board task at a time to a pull request that is ready, merges it where you allow it, and asks for a person when it cannot.
 
-[Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes. [Hosted mode](hosted.md) covers serving the dashboard behind a login proxy.
+[Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes. [Authorizations](authorizations.md) covers the owner authorization a flow can require before a stage, and the command for its rows. [Hosted mode](hosted.md) covers serving the dashboard behind a login proxy.
 
 [Self-management and learning](self-management.md) traces decisions from planning to review, recovery and lesson retirement. It includes setup instructions and a reproducible comparison of five reuse policies.
 

@@ -34,7 +34,7 @@ Projects may add these fields to a workflow with the built-in labels.
 }
 ```
 
-Both target stages must be reachable from every listed source. The third and subsequent requests to return this task to development record the requested destination and route it to the escalation stage. Counts use the shared task's local history, including manual changes. Repeating the current status does not count. Roles describe responsibility and grant no permissions.
+Both target stages must be reachable from every listed source. The third and subsequent requests to return this task to development record the requested destination and route it to the escalation stage. Counts use the shared task's local history, including manual changes. Repeating the current status does not count. The one exception to the limit is the [last round for small findings](flows.md#one-last-round-for-small-findings) of a flow stage that sets `smallFixes`: that return is recorded and counted, but not escalated. Roles describe responsibility and grant no permissions.
 
 ## Operator handoff
 

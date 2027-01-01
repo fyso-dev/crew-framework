@@ -3,7 +3,7 @@
 import {isDeepStrictEqual as same} from 'node:util'
 import {join} from 'node:path'
 import {uuidPattern} from './operator.mjs'
-import {stageModel} from './flow-policy.mjs'
+import {stageEffort, stageModel} from './flow-policy.mjs'
 import {processIdentity} from './processes.mjs'
 
 const path = ['context','dev','review','qa','push']
@@ -63,12 +63,12 @@ export function checkRecoveryRoute(run, workflow) {
 
 export async function verifiedBounds(state, attempt, job, receipt, interrupted, readJson) {
   const {task,sessionId,step,timeline} = attempt
-  const model = stageModel(attempt)
+  const model = stageModel(attempt), effort = stageEffort(attempt)
   const {exit,launch,events} = receipt
   const cwd = join(state,'..','worktrees',task)
   if (!exit || job.flow !== true || job.error || job.completion || job.nativeId !== sessionId ||
-      job.target.model !== model || job.prompt?.includes('CREW_APPROVAL_') ||
-      !job.prompt?.includes(attempt.prompt) || launch.adapter !== 'etendo' || launch.model !== model ||
+      job.target.model !== model || job.target.effort !== effort || job.prompt?.includes('CREW_APPROVAL_') ||
+      !job.prompt?.includes(attempt.prompt) || launch.adapter !== 'etendo' || launch.model !== model || launch.effort !== effort ||
       launch.cwd !== cwd || launch.worktree !== cwd || launch.resume !== false || !launch.started ||
       !Number.isSafeInteger(launch.pid) || launch.pid <= 1 || !uuidPattern.test(exit.execution) ||
       exit.status !== (interrupted ? 'failed' : 'success') || (await processIdentity(launch.pid))?.started === launch.started)

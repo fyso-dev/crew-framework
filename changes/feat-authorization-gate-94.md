@@ -1,0 +1,1 @@
+- A project can require an owner authorization row before a flow stage: without one the stage does not start and a human action is filed. `crew authorizations` lists, checks, adds and closes rows, and archives the closed ones. See [authorizations](docs/authorizations.md).

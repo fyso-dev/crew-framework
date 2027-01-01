@@ -17,6 +17,7 @@ import { createHandler } from './mcp-crew.mjs'
 import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeLaunchRecord, writeUiState } from './operator.mjs'
 import { boardScheduleGate, refreshBoardReport } from './board-operations.mjs'
 import { createDispatcher, listJobs, runDue, scheduleNew } from './scheduler.mjs'
+import { launchProjectSession } from './launch.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
@@ -48,7 +49,7 @@ case "$action" in
 esac
 `
 
-async function project({etendo = false, adapters = '', boardReview = false, audit = false, source} = {}) {
+async function project({etendo = false, adapters = '', boardReview = false, audit = false, source, compactWindow} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'launch-generic-')))
   const workspace = join(root, 'ws')
   await mkdir(join(workspace, '.crew', 'agents'), {recursive:true})
@@ -113,7 +114,7 @@ async function review(configPath, file) {
 let input = ''
 process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   fs.appendFileSync(log, JSON.stringify({argv:process.argv.slice(2), cwd:fs.realpathSync(process.cwd()), stdin:input, session:process.env.CREW_SESSION, agent:process.env.CREW_AGENT, model:process.env.CREW_MODEL,
-    within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, task:process.env.CREW_TASK ?? null, stage:process.env.CREW_STAGE ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
+    within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, task:process.env.CREW_TASK ?? null, stage:process.env.CREW_STAGE ?? null, compactWindow:process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
   const configPath = process.argv[process.argv.indexOf('--mcp-config') + 1]
   if (process.env.FAKE_AUDIT_LOG && configPath?.endsWith('mcp-steward.json'))
     await review(configPath,process.env.FAKE_AUDIT_LOG)
@@ -130,6 +131,8 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
     CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret',
     ...(audit ? {FAKE_AUDIT_LOG:logs.audit} : {}), ...(boardReview ? {FAKE_BOARD_REVIEW_LOG:logs.review} : {})}
   delete env.CREW_MCP_MODE
+  delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  if (compactWindow) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = compactWindow
   const child = spawn(process.execPath, [mcpScript], {env,cwd:source, stdio:['pipe', 'pipe', 'inherit']})
   const pending = new Map()
   let buffer = '', next = 1
@@ -317,6 +320,27 @@ test('a session without a task does not inherit the parent\'s, and Etendo projec
     await plain.close()
     await etendo.close()
   }
+})
+
+test('an effort reaches the CLI and the launch record on start and resume', async () => {
+  const p = await project()
+  try {
+    const {workspace,state,env} = p
+    const adapters = createAdapterRegistry({etendo:false, adapters:[]})
+    const launchAs = args => launchProjectSession({adapters, workspace, state, env, session:'app-3', agent:'token-saver', model:'sonnet', prompt:'x', chatIds:[], effort:'high', ...args})
+    const {sessionId} = await launchAs({})
+    const [first] = await until(p.claude)
+    assert.deepEqual(first.argv.slice(0, 6), ['-p', '--model', 'sonnet', '--effort', 'high', '--permission-mode'])
+    const record = await readLaunchRecord(state, 'app-3', sessionId)
+    assert.deepEqual([record.provider, record.effort], ['claude', 'high'])
+    await p.release('start','app-3')
+    await until(async () => !existsSync(lockPath(p,'session-app-3')))
+    await launchAs({resume:true, sessionId})
+    const resumed = await until(async () => (await p.claude()).find(call => call.argv.includes('--resume')))
+    assert.equal(resumed.argv[resumed.argv.indexOf('--effort') + 1], 'high')
+    await p.release('resume','app-3')
+    await assert.rejects(launchAs({effort:'max'}), /Invalid effort/)
+  } finally { await p.close() }
 })
 
 test('one call waits for a session to end, without stopping it or holding back other calls, and only for its own name', async () => {
@@ -994,6 +1018,51 @@ test('verified scheduled board PM submits one advisory via its own MCP even when
     else process.env.CREW_UI_PORT = priorUiPort
     await p.close()
   }
+})
+
+test('token limits set the compaction window and command output size of new and resumed Claude sessions', async () => {
+  const p = await project()
+  try {
+    const limits = value => writeFile(join(p.state,'workflow.json'),JSON.stringify({limits:value}))
+    const launched = (session, resume = false) => until(async () => (await p.claude()).find(call => call.session === session && call.argv.includes('--resume') === resume))
+    const settings = call => call.argv.flatMap((item,index) => item === '--settings' ? [JSON.parse(call.argv[index + 1])] : [])
+    const run = async session => {
+      const started = await start(p,{session})
+      assert.equal(started.error,false,started.body)
+      return {sessionId:started.data.sessionId, call:await launched(session)}
+    }
+    const before = await run('plain')
+    assert.deepEqual([before.call.compactWindow,settings(before.call)],[null,[]],'no limits, no change')
+    await p.release('start','plain')
+    await until(async () => !existsSync(lockPath(p,'session-plain')))
+
+    await limits({sessionInputTokens:200000,commandOutputChars:8000})
+    const {call} = await run('capped')
+    assert.deepEqual([call.compactWindow,settings(call)],['180000',[{bashOutputMaxChars:8000}]])
+    const steward = (await run('crew-steward')).call
+    assert.equal(steward.compactWindow,'180000')
+    assert.equal(settings(steward).length,1)
+    assert.equal(settings(steward)[0].bashOutputMaxChars,8000)
+    assert.equal(settings(steward)[0].permissions.allow.length,22,'the steward keeps its permissions')
+
+    const resumed = await p.call('crew_continue_project_session',{session:'plain',agent:'token-saver',model:'sonnet',session_id:before.sessionId,prompt:'go on'})
+    assert.equal(resumed.error,false,resumed.body)
+    const again = await launched('plain',true)
+    assert.deepEqual([again.compactWindow,settings(again)],['180000',[{bashOutputMaxChars:8000}]])
+
+    await limits({commandOutputChars:1})
+    assert.equal((await start(p,{session:'broken'})).error,true,'an invalid limit starts nothing, like any invalid setting')
+  } finally { await p.close() }
+})
+
+test('a compaction window from the environment is kept', async () => {
+  const p = await project({compactWindow:'150000'})
+  try {
+    await writeFile(join(p.state,'workflow.json'),JSON.stringify({limits:{sessionInputTokens:800000}}))
+    assert.equal((await start(p)).error,false)
+    const [call] = await until(p.claude)
+    assert.equal(call.compactWindow,'150000')
+  } finally { await p.close() }
 })
 
 test('a session reads its own task with the declared commands, also when resumed', async () => {

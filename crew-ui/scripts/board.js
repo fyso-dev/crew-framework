@@ -51,7 +51,7 @@ function boardLink(value, label) {
       link.rel = 'noopener noreferrer';
       return link;
     }
-  } catch {}
+  } catch { /* Not a valid URL: show the label as plain text. */ }
   return element('span',label);
 }
 function updateBoardTaskLink(link) {
@@ -450,7 +450,7 @@ boardNode('board-confirm-submit').onclick = async event => {
         const report = await boardRequest('board-report').catch(() => null);
         if (report) applyBoardReport(report);
       }
-      await reload().catch(() => {});
+      await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
       boardNode('board-feedback').textContent = 'Cambió el estado del tablero. Revisa el informe antes de confirmar otra decisión.';
     } else boardNode('board-feedback').textContent = error.message;
   } finally {

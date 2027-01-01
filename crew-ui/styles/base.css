@@ -69,6 +69,9 @@ small { color:var(--fy-mute); font-size:12px; }
 .mascot { flex:none; display:block; }
 
 /* Top bar */
+#crew-build { color:var(--fy-mute); font-size:12px; overflow-wrap:anywhere; }
+#crew-build summary { cursor:pointer; }
+#crew-build p { margin:6px 0 0; }
 #runner-version { flex-basis:100%; padding:4px 8px; border-radius:var(--fy-r1); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; overflow-wrap:anywhere; }
 #runner-version summary { cursor:pointer; font-weight:600; }
 #runner-version p { margin:6px 0 0; }

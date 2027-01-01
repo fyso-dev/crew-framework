@@ -5,6 +5,7 @@ import {proposeHumanAction} from './human-actions.mjs'
 import {readEntries,readEntry} from './human-action-store.mjs'
 import {applyReasons} from './human-action-view.mjs'
 import {controlJob,drainOperatorJobs,listJobs,operatorQueueClosing,submitJob} from './operator-jobs.mjs'
+import {fallback} from './log-once.mjs'
 
 const retryMs = 24*3600*1000
 const fail = message => Object.assign(Error(message),{status:409})
@@ -32,7 +33,7 @@ export function applyOutcome(job) {
 async function finished(options,id) {
   for (let errors = 0;;) {
     // Claims the job when a slot frees up and notices one whose process is gone.
-    if (!operatorQueueClosing()) await drainOperatorJobs(options).catch(() => {})
+    if (!operatorQueueClosing()) await drainOperatorJobs(options).catch(fallback('human action queue drain'))
     try {
       const job = (await listJobs(options)).find(item => item.id === id)
       errors = 0
@@ -66,7 +67,7 @@ export async function retryManualAction({workspace,state,env,etendo,operator},id
     if (record.kind !== 'manual' || !['failed','expired'].includes(record.status))
       throw fail('Solo se puede volver a intentar una tarea manual que falló o venció.')
     const options = {workspace,state,env,etendo}
-    if (operator) await drainOperatorJobs(options).catch(() => {})
+    if (operator) await drainOperatorJobs(options).catch(fallback('human action queue drain'))
     if ((await listJobs(options)).some(job => job.appliesAction === id && unfinished(job)))
       throw fail('El agente del intento anterior todavía está trabajando. Espera a que termine o cancela su trabajo.')
     const same = item => item.task === record.task && item.kind === record.kind && item.title === record.title &&

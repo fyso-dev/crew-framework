@@ -3,7 +3,7 @@ import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
-import fs, {appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises'
+import fs, {appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import {syncBuiltinESMExports} from 'node:module'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -15,10 +15,11 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {acquireLock} from './task-locks.mjs'
 import {linkTask} from '../tools/task-links.mjs'
-import {advanceCiWaits, advanceFlows, checkStart, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, checkStart, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, retryWaits, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {callerDirectory, writeJson, writeLaunchRecord} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
+import {rotateLogs} from './retention.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
 
@@ -43,14 +44,14 @@ async function project(t, steps = [dev], after = [], native = false) {
   const retry = attemptId => retryFlow({state,task,attemptId,source:'ui'})
 
   // Keep real claims, queue and evidence checks. Only the provider boundary is replaced.
-  const tick = (result = 'OK', exit = 0, at, {events = true,output = true} = {}) => runDue({
+  const tick = (result = 'OK', exit = 0, at, {events = true,output = true,processId} = {}) => runDue({
     state, now:() => at ?? Date.now()+1000, identity:async () => ({started:'fixture'}),
     dispatch:async job => {
       dispatched.push(job)
       const {session,agent} = job.target
       const sessionId = job.nativeId ?? randomUUID()
       // Receipt recovery checks the real process table when an exit is missing.
-      const pid = 2147483647 - dispatched.length
+      const pid = processId ?? 2147483647 - dispatched.length
       if (job.flow) {
         const label = 'claude-' + sessionId.slice(0,8)
         const resume = job.target.kind === 'claude-session'
@@ -68,6 +69,66 @@ async function project(t, steps = [dev], after = [], native = false) {
   })
   return {state,options,view,retry,tick,dispatched,dagu}
 }
+
+const marked = async state => (await readdir(join(state,'flows','active')).catch(() => [])).sort()
+
+test('the tick reads only open flows, however many have finished', async t => {
+  const p = await project(t)
+  const finished = Array.from({length:200},(_,index) => 'old-' + index)
+  await mkdir(join(p.state,'flows'),{recursive:true})
+  for (const name of finished) await writeFile(join(p.state,'flows',name + '.json'),
+    JSON.stringify({task:name, status:'completed', steps:[], completionJobs:[]}))
+  await startFlow(p.options)
+  // A project from before the index has no marks: the first pass finds the open flow.
+  await rm(join(p.state,'flows','active'),{recursive:true})
+  await advanceFlows(p.state)
+  await advanceCiWaits(p.state)
+  assert.deepEqual(await marked(p.state),[task])
+  // Any read of a finished flow would now fail the pass. Dispatch and stage transitions still resolve
+  // ownership across every flow, so the files are restored before them.
+  for (const name of finished) await writeFile(join(p.state,'flows',name + '.json'),'{')
+  await advanceFlows(p.state)
+  await advanceCiWaits(p.state)
+  for (const name of finished) await rm(join(p.state,'flows',name + '.json'))
+  await p.tick()
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'completed')
+})
+
+test('a flow stays indexed until its completion jobs settle, and again when it restarts', async t => {
+  const p = await project(t,[dev],['token-saver'])
+  await startFlow(p.options)
+  await p.tick()
+  assert.deepEqual(await marked(p.state),[task])
+  await p.tick()
+  await p.tick()
+  assert.deepEqual((await p.view()).completionJobs.map(job => job.status),['dispatched'])
+  await advanceFlows(p.state)
+  assert.deepEqual(await marked(p.state),[])
+  await setTaskStatus(p.state,task,'dev')
+  // The task's finished run makes way for a new one.
+  await rm(join(p.state,'flows',task + '.json'))
+  await startFlow(p.options)
+  assert.deepEqual(await marked(p.state),[task])
+})
+
+test('a mark is written in place, so no temporary file is ever taken for a task', async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  const mark = join(p.state,'flows','active',task), before = await stat(mark)
+  await p.tick()
+  assert.equal((await stat(mark)).ino,before.ino)
+  assert.deepEqual(await marked(p.state),[task])
+})
+
+test('a stage is still accepted when the live log rotated after its launch', async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  await rotateLogs(p.state,{logBytes:1})
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'completed')
+})
 
 async function raceRecovery(p) {
   await Promise.all([p.tick(),p.tick(),p.tick()])
@@ -244,6 +305,65 @@ test('rejection follows the configured return once, then stops until explicit re
   assert.equal((await p.view()).status,'completed')
 })
 
+const routes = p => p.dispatched.map(job => [job.target.model,job.target.effort])
+
+test('each stage runs with the model and effort of the project, pinned when the flow starts', async t => {
+  const p = await project(t,[dev,review])
+  const config = effort => writeFile(join(p.state,'workflow.json'),JSON.stringify({routing:{model:'opus',effort:'low'},
+    roles:{dev:{agent:'developer',model:'haiku',effort},review:'reviewer'}}))
+  await config('high')
+  await startFlow(p.options)
+  await config('medium')
+  await p.tick('BLOCKED')
+  await advanceFlows(p.state)
+  const blocked = await p.view()
+  await p.retry(blocked.attemptId)
+  for (let stage = 0; stage < 2; stage++) {
+    await p.tick()
+    await advanceFlows(p.state)
+  }
+  assert.deepEqual(routes(p),[['haiku','high'],['haiku','high'],['opus','low']])
+  assert.deepEqual((await p.view()).routes,
+    [{provider:'claude',model:'haiku',effort:'high'},{provider:'claude',model:'opus',effort:'low'}])
+})
+
+test('a run saved before routes still advances with its step and launch models', async t => {
+  const p = await project(t,[{...dev,model:'haiku'},review])
+  await startFlow(p.options)
+  const path = join(p.state,'flows',task + '.json')
+  const {routes:pinned, ...old} = JSON.parse(await readFile(path,'utf8'))
+  assert.equal(pinned.length,2)
+  // The queued job of this run already carries the same model and no effort.
+  await writeJson(path,old)
+  await p.tick()
+  await advanceFlows(p.state)
+  await p.tick()
+  assert.deepEqual(routes(p),[['haiku',undefined],['sonnet',undefined]])
+})
+
+test('a queued job whose effort differs from the reservation is refused', async t => {
+  const p = await project(t,[{...dev,effort:'high'}])
+  await startFlow(p.options)
+  const [job] = await listJobs(p.state)
+  assert.equal(job.target.effort,'high')
+  const path = join(p.state,'scheduler','pending',job.id + '.json')
+  const saved = JSON.parse(await readFile(path,'utf8'))
+  await writeJson(path,{...saved,target:{...saved.target,effort:'low'}})
+  await p.tick()
+  assert.equal(p.dispatched.length,0)
+})
+
+test('an unsupported effort or provider stops a flow before anything is reserved', async t => {
+  const p = await project(t)
+  for (const [config,message] of [[{routing:{effort:'max'}},/routing\.effort/],
+    [{roles:{dev:{agent:'developer',provider:'openai'}}},/roles\.dev\.provider/]]) {
+    await writeFile(join(p.state,'workflow.json'),JSON.stringify(config))
+    await assert.rejects(startFlow(p.options),message)
+  }
+  assert.deepEqual(await listJobs(p.state),[])
+  assert.equal(p.dagu.starts.length,0)
+})
+
 test('only the verified pre-launch status refusal is recoverable after restoration', async t => {
   const p = await project(t)
   const first = await startFlow(p.options)
@@ -322,6 +442,21 @@ for (const mode of ['label','execution','binding','prefix','failed','duplicate']
   })
 }
 
+for (const ended of [true,false]) {
+  test('a process gone after the receipt read '+(ended ? 'with a successful exit advances' : 'without an exit blocks'),async t => {
+    const p = await invocation(t)
+    await writeFile(p.log,p.line('START'))
+    // The stage ends, or dies, between the receipt read and the process check.
+    await advanceFlows(p.state,undefined,{identity:async () => {
+      if (ended) await appendFile(p.log,p.line('END exit=0'))
+      return null
+    }})
+    const view = await p.view()
+    assert.equal(view.step,ended ? 2 : 1)
+    assert.equal(view.status,ended ? 'queued' : 'blocked')
+  })
+}
+
 for (const result of ['OK','UNKNOWN']) {
   test('historical exit recovery rechecks receipt and processes original '+result+' without redispatch',async t => {
     const p = await invocation(t,result)
@@ -357,22 +492,12 @@ for (const [end,status,step] of [['END exit=0','queued',2],['FAIL exit=1','block
     const p = await invocation(t)
     await p.bind(p.id)
     await writeFile(p.log,p.line('START'))
-    const read = fs.readFile
     let ended = false
-    t.mock.method(fs,'readFile',async (path,...args) => {
-      const text = await read(path,...args)
-      if (path === p.log && !ended) {
-        ended = true
-        if (end) await appendFile(p.log,p.line(end))
-      }
-      return text
-    })
-    syncBuiltinESMExports()
-    try { await advanceFlows(p.state) }
-    finally {
-      t.mock.restoreAll()
-      syncBuiltinESMExports()
-    }
+    await advanceFlows(p.state,undefined,{identity:async () => {
+      ended = true
+      if (end) await appendFile(p.log,p.line(end))
+      return null
+    }})
     assert.ok(ended)
     const run = await p.view()
     assert.deepEqual([run.status,run.step],[status,step])
@@ -471,6 +596,14 @@ test('a green named CI check resumes the same stage and native conversation only
   const pending = await p.view()
   assert.equal(pending.status,'waiting-ci')
   assert.ok(pending.ciWait.nextCheckMs > p.initial.ciWait.nextCheckMs)
+  // A tick while it waits reads no other flow: an unreadable finished one would be reported.
+  const unrelated = join(p.state,'flows','finished-1.json')
+  await writeFile(unrelated,'{')
+  const errors = t.mock.method(console,'error',() => {})
+  await p.poll()
+  assert.equal(errors.mock.callCount(),0)
+  errors.mock.restore()
+  await rm(unrelated)
   await p.remote()
   await Promise.all(Array.from({length:3},() => p.poll(() => pending.ciWait.nextCheckMs)))
   const resume = await p.view()
@@ -881,6 +1014,39 @@ test('an enabled scheduler starts Dagu on demand and drains its own service', as
   assert.equal((await p.view()).status,'completed')
   await start().stop()
   assert.deepEqual(events,['stop','ensure','stop','stop'])
+})
+
+test('a slow scan never has a second one beside it', async t => {
+  const p = await project(t)
+  p.dagu.offline = true
+  await startFlow(p.options)
+  let calls = 0, active = 0, most = 0, release
+  const held = new Promise(done => { release = done })
+  const scheduler = startScheduler({
+    state:p.state, intervalMs:10, now:() => 0, dispatch:assert.fail,
+    dagu:{ensure:async () => {
+      calls++
+      most = Math.max(most,++active)
+      await held
+      p.dagu.offline = false
+      active--
+    },stop:() => {}},
+  })
+  // Stop before any cleanup hook: hooks run in order, so the workspace removal
+  // would race a scan, and its failure would skip the hooks that restore mocks.
+  try {
+    for (let waited = 0; !calls && waited < 15000; waited += 10) await delay(10)
+    await delay(100)
+    assert.equal(scheduler.tick(),scheduler.tick(),'a tick during a scan returns the pass in flight')
+    assert.deepEqual([calls,most],[1,1])
+    release()
+    for (let waited = 0; calls < 2 && waited < 15000; waited += 10) await delay(10)
+    assert.ok(calls >= 2,'a later tick scans again')
+    assert.equal(most,1)
+  } finally {
+    release()
+    await scheduler.stop()
+  }
 })
 
 test('a Dagu outage longer than the capacity deadline preserves the queued attempt', async t => {
@@ -1407,4 +1573,107 @@ test('queued before launch: the job is cancelled and never runs',async t => {
   await p.tick(); await advanceFlows(p.state)
   assert.deepEqual([(await p.view()).status,p.dispatched.length],['completed',0])
   assert.deepEqual((await listJobs(p.state)).map(job => job.status),['cancelled'])
+})
+
+// Fails `method` of fs for the paths that match, at most `limit` times.
+function failingFs(t,method,matches,limit = Infinity) {
+  const real = fs[method], failures = []
+  t.mock.method(fs,method,async (path,...rest) => {
+    if (failures.length < limit && matches(String(path))) {
+      failures.push(path)
+      throw Object.assign(Error('EMFILE: too many open files, ' + method + " '" + path + "'"),{code:'EMFILE'})
+    }
+    return real(path,...rest)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  return failures
+}
+
+function shortWaits(t,values) {
+  const real = retryWaits.splice(0,Infinity,...values)
+  t.after(() => retryWaits.splice(0,Infinity,...real))
+}
+
+const stored = async p => JSON.parse(await readFile(join(p.state,'flows',task+'.json'),'utf8'))
+const doneJob = path => path.includes('/scheduler/done/')
+const notVerified = 'Could not verify stage or transition'
+
+for (const [method,what,matches] of [['readFile','job receipt',doneJob],
+  ['open','launch record',path => path.includes('launches/')]]) {
+  test('a transient error reading the '+what+' is retried and the stage advances once',async t => {
+    const p = await project(t,[dev,review])
+    await startFlow(p.options)
+    await p.tick()
+    shortWaits(t,[0])
+    t.mock.method(console,'error',() => {})
+    const before = await stored(p)
+    const failures = failingFs(t,method,matches,1)
+    await advanceFlows(p.state)
+    assert.equal(failures.length,1)
+    const after = await stored(p)
+    assert.notEqual(after.status,'blocked')
+    assert.deepEqual(after.timeline.filter(event => event.event !== 'running'),before.timeline)
+    await advanceFlows(p.state)
+    assert.equal((await p.view()).step,2)
+    await p.tick()
+    assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+    assert.equal(p.dagu.mutations.length,1)
+  })
+}
+
+test('a transient error is not tried again before its wait is over',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  shortWaits(t,[60000])
+  t.mock.method(console,'error',() => {})
+  const failures = failingFs(t,'readFile',doneJob)
+  await advanceFlows(p.state)
+  await advanceFlows(p.state)
+  assert.equal(failures.length,1)
+  assert.notEqual((await p.view()).status,'blocked')
+})
+
+test('a transient error that stays blocks after the retries, with its cause',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  shortWaits(t,[0,0,0])
+  const logged = t.mock.method(console,'error',() => {})
+  const failures = failingFs(t,'readFile',doneJob)
+  for (let pass = 0; pass < 3; pass++) await advanceFlows(p.state)
+  assert.notEqual((await p.view()).status,'blocked')
+  await advanceFlows(p.state)
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason],['blocked',notVerified])
+  assert.match(run.timeline.at(-1).cause,/^EMFILE: too many open files/)
+  assert.equal(failures.length,4)
+  assert.equal(logged.mock.callCount(),4)
+})
+
+test('a permanent error blocks at once with its real cause, without local paths',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  const logged = t.mock.method(console,'error',() => {})
+  const id = p.dispatched[0].id
+  await writeFile(join(p.state,'scheduler','done',id+'.json'),'not json')
+  await advanceFlows(p.state)
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason],['blocked',notVerified])
+  assert.equal(run.timeline.at(-1).cause,'Invalid flow file: ./.crew/scheduler/done/'+id+'.json is not valid JSON')
+  assert.match(logged.mock.calls[0].arguments[0],/is not valid JSON\n\s+at /)
+})
+
+test('a stage process that cannot be inspected is not taken for one that ended',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick('OK',0,undefined,{events:false,processId:process.pid})
+  // The stage has not written its exit yet.
+  await appendFile(join(p.state,'live.log'),'')
+  const logged = t.mock.method(console,'error',() => {})
+  await advanceFlows(p.state,undefined,{identity:async () => null})
+  assert.equal((await p.view()).status,'running')
+  assert.match(logged.mock.calls[0].arguments[0],/Could not read the stage process/)
 })

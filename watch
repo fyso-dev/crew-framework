@@ -34,7 +34,8 @@ if [ ! -f "$live" ] || [ -L "$live" ]; then
   echo "Crew live log is missing or unsafe: $live" >&2
   exit 1
 fi
-tail -n 100 -f "$live" | awk '
+# -F follows the name, so a rotated log is reopened.
+tail -n 100 -F "$live" | awk '
   ($4 == "say" || $4 == "listen") && $5 == "MODEL" && $7 == "MESSAGE" {
     message = substr($0, index($0, " MESSAGE ") + length(" MESSAGE "))
     print $1, $3, "[" $6 "]", message

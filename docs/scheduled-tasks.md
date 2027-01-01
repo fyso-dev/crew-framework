@@ -47,6 +47,8 @@ A sandboxed caller can only use the CLI if it can write `.crew/` (and, for `curr
 
 `crew ui --claude` (single project or `--global`) and the Etendo `--claude` server run the scheduler on start and every 5 seconds. The regular global server covers every saved project, including those without an open tab. Other UI modes never dispatch. `CREW_SCHEDULER=0` turns it off.
 
+A server scans for due work one pass at a time: a tick that arrives while a scan is in flight starts nothing. Dispatches that are still running do not hold up later scans. This guard is per server; atomic claims keep several servers from dispatching the same job.
+
 In DEV, enable the scheduler separately for each project. Inspect **Flujos** for overdue work and steps without an active reservation before choosing **Iniciar programador**. Use `crew schedule cancel <id>` to withdraw a specific pending job when authorized. A server reload under the same DEV supervisor keeps the project's setting. Restarting the supervisor resets it to paused. Jobs remain on disk.
 
 **Without such a server nothing runs.** Overdue one-shot jobs are still eligible when a server next starts. For a series within its date range, Crew uses the latest overdue occurrence and skips older ones. Once the inclusive end date has passed, no new conversation starts for the series.
@@ -66,6 +68,28 @@ In DEV, enable the scheduler separately for each project. Inspect **Flujos** for
 | `unknown` | the server stopped during dispatch; not retried |
 
 A job is claimed by an atomic rename, so several servers on one project do not dispatch it twice. Delivery is at most once. A busy session is never interrupted. Each series occurrence has its own outcome. A failed occurrence or uncertain dispatch does not prevent later occurrences. Busy retries apply until the next occurrence or the end of the series.
+
+A damaged job file (not a JSON object) is never run. The server that claims it keeps it as `.crew/scheduler/pending/<id>.json.bad-<timestamp>` and logs an error; it no longer counts towards the queue limit. A damaged outcome receipt is kept the same way under `done/`, and its job or occurrence ends as `unknown` when its claim is recovered. Crew never deletes these copies or restores from them.
+
+## Retention
+
+The scheduler limits what it keeps when it starts and then every hour. Change the limits in `.crew/config.json`; every value is a positive integer and each one is optional.
+
+```json
+{"retention": {"doneJobs": 500, "doneDays": 30, "logBytes": 16777216}}
+```
+
+| Key | Default | Limit |
+|---|---|---|
+| `doneJobs` | 500 | outcomes kept in `.crew/scheduler/done/`, oldest removed first |
+| `doneDays` | 30 | age of the oldest outcome |
+| `logBytes` | 16777216 | size at which `live.log` and the task lock audit rotate |
+
+Pruning never removes an outcome that an unfinished flow refers to, one whose job or series is still claimed, one finished less than an hour ago, or a file it cannot recognise. If a flow record cannot be read, nothing is pruned. Older history views of a finished flow show the short evidence once its jobs are gone.
+
+`live.log` keeps one previous segment in `.crew/history/live.log.1`, and `operator-chat/task-lock-audit.jsonl` one in `task-lock-audit.jsonl.1`. A file can exceed `logBytes` by what is written between two passes. `live.log` also waits to rotate while a stage that is neither blocked nor stopped still needs the previous segment, and while that segment holds the start of a run that is still alive (no end recorded and a fresh heartbeat), so the run keeps counting against the capacity limits. A blocked or stopped stage does not hold it: after two rotations, a retry that depends on its log can no longer prove how the stage ended, so launch it again or discard the flow. `history/tasks.jsonl` is the evidence ledger and is never pruned.
+
+The 5-second pass reads only the flows marked in `.crew/flows/active/`. A full scan rebuilds those marks when a server starts and every 10 minutes.
 
 ## Permissions and trust
 

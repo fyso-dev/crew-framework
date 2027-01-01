@@ -12,7 +12,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {builtinTemplates, resolveTemplate} from './flow-templates.mjs'
-import {advanceCiWaits, advanceFlows, decideApproval, flowAfter, flowSpec, flowTemplates, flowViews, retryFlow, saveFlow,
+import {advanceCiWaits, advanceFlows, decideApproval, flowAfter, flowDefinition, flowSpec, flowTemplates, flowViews, retryFlow, saveFlow,
   setFlowAfter, startFlow, templateVersion} from './flows.mjs'
 import {genericAdapter} from './launch-adapters.mjs'
 import {launch} from './launch.mjs'
@@ -115,6 +115,14 @@ test('an extension accepts a stage model without changing inherited stages', () 
   const template = resolveTemplate({...base, steps:{dev:{model:'haiku'}}})
   assert.equal(step(template,'dev').model,'haiku')
   assert.equal(step(template,'design').model,undefined)
+})
+
+test('a stage accepts an effort, and refuses an unknown one or one beside Factory', () => {
+  assert.equal(step(resolveTemplate({...base, steps:{dev:{effort:'high'}}}),'dev').effort,'high')
+  assert.throws(() => resolveTemplate({...base, steps:{dev:{effort:'max'}}}),/invalid effort of dev/)
+  const stage = {status:'dev', agent:'developer'}
+  assert.throws(() => flowDefinition('delivery',[{...stage, engine:'factory', effort:'low'}]),/Invalid flow definition/)
+  assert.notEqual(templateVersion([{...stage, effort:'low'}]),templateVersion([stage]))
 })
 
 test('append joins the standard instruction with a newline', () => {

@@ -372,7 +372,7 @@ async function decide(action, extra = {}) {
   // Read it again, keeping what is on screen until the answer arrives. The reload may start that read itself. The read
   // of another ticket, if one is on its way, is left alone.
   if (designShown.task === task) { designShown = {task, view:designShown.view, error:designShown.error}; designSequence++; }
-  await reload().catch(() => {});
+  await reload().catch(() => { /* The next poll retries and shows that the feed is unavailable. */ });
   const current = designRun();
   if (current?.task === task && !designPanel.hidden) await (designShown.read ?? (hasDesign(current) ? loadDesign(current) : undefined));
   designSending.delete(task);

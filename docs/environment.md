@@ -52,6 +52,12 @@ All three are needed to use an [external Dagu](dagu.md#external-dagu). Without t
 | `CREW_BOARD_CLEAN_LOG` | `.crew/tools/board-clean.log` under that root | Log file of `board-clean`. |
 | `CREW_REVIEW_VERDICT` | off | `1` makes a review delegation print a [machine-readable verdict](../core/delegation.md). |
 
+### Crew Factory provider retries
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CREW_PROVIDER_RETRY_MS` | `5000` | Base delay in milliseconds before retrying a transient provider failure. The second retry waits twice this delay. |
+
 ### Crew Factory audit
 
 These apply to the [pull request audit](../factory/README.md), a script that runs from a source checkout.
@@ -72,7 +78,8 @@ An agent or a script can read these. Keep the assigned values.
 | `CREW_MODEL` | Model of the participant. `unknown` when unset. |
 | `CREW_STATE_ROOT` | Root of the project state. |
 | `CREW_CLI` | Absolute path of the JavaScript entry point of `crew`. |
-| `CREW_TASK` | Assigned task reference. Markdown memory search uses it to include short notes for that task unless overridden with `--task`. |
+| `CREW_TASK`, `CREW_STAGE` | Task and optional stage of a linked session. Explicit command options take precedence. Markdown memory search uses `CREW_TASK` to include short notes unless overridden with `--task`. |
+| `CREW_REPOSITORY` | Repository key passed to the ticket worktree command when Crew launches it for a specific repository. |
 | `CREW_TASK_ID`, `CREW_TASK_FILES`, `CREW_TASK_INPUTS`, `CREW_ATTEMPT` | Inputs of the check of a planned queue task. |
 | `CREW_VISUAL_QA_MODEL` | Model the project selected for independent visual review. It adds a note to the prompt of an evolution turn. |
 | `CREW_TEST_APP_HOME`, `CREW_TEST_CADDY` | Private application home and Caddy executable (from `--caddy`) that [`isolated-test.cjs`](../tools/isolated-test.cjs) gives the tests. |

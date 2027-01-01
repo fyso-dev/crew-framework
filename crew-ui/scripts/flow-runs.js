@@ -127,11 +127,12 @@ function flowAudit(item) {
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI','waiting-human':'Espera tu respuesta','human-answer':'Respuesta enviada',
     'plan-approved':'Plan aprobado','plan-published':'Plan publicado en el issue','plan-restored':'Plan restaurado',discarded:'Diseño descartado',
     'exit-recovered':'Salida original revalidada','dagu-reconciled':'Ejecución de Dagu reemplazada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
-    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
+    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento','base-refresh':'La base cambió: la etapa se repite antes de revisar',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');
     const after = event.event.startsWith('completion-');
-    const label = after ? completionStates[event.event.slice('completion-'.length)] : labels[event.event];
+    const label = after ? completionStates[event.event.slice('completion-'.length)]
+      : event.smallFix ? 'Rechazado · vuelve por última vez para ajustes menores' : labels[event.event];
     row.append(element('small',[flowDate(event.at),event.session,event.source].filter(Boolean).join(' · ')),
       element('strong',label ?? event.event),after ? ' · Acción posterior · ' + (completionNames[event.agent] ?? event.agent)
         : ' · Paso ' + event.step + ' · ' + event.agent);
@@ -139,6 +140,8 @@ function flowAudit(item) {
     if (event.supervisor) row.append(element('small','Supervisor · ' + event.supervisor));
     const ciResult = event.event === 'ci-result' && {passed:'Check aprobado',failed:'Check finalizado sin éxito',timeout:'Se alcanzó el límite de espera'}[event.reason];
     if (event.reason) row.append(element('p',ciResult || flowReason(event.reason)));
+    if (event.cause) row.append(element('p','Causa · ' + event.cause));
+    if (event.blockCode) row.append(element('small','Causa · ' + event.blockCode + ' · en manos de ' + event.blockedOn));
     list.append(row);
   }
   details.append(list);

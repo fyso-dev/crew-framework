@@ -21,7 +21,7 @@ function linkProblems(root, text) {
   for (const [, target] of text.replace(/`[^`\n]*`/g, '').matchAll(/\]\(\s*<?([^)\s>]*)/g)) {
     if (/^([a-z][a-z0-9+.-]*:|#)/i.test(target)) continue
     let path = target.split(/[?#]/)[0]
-    try { path = decodeURIComponent(path) } catch {}
+    try { path = decodeURIComponent(path) } catch { /* A malformed escape: check the path as written. */ }
     const inside = relative(root, resolve(root, path))
     if (!path || path.startsWith('/') || inside === '..' || inside.startsWith('..' + sep))
       problems.push(`link "${target}" must be a path inside the repository, relative to its root`)

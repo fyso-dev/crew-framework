@@ -41,6 +41,6 @@ export async function summarizeContext(context, control) {
     control.signal.throwIfAborted()
     return null
   } finally {
-    if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => {})
+    if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => { /* Temporary file cleanup is best effort. */ })
   }
 }

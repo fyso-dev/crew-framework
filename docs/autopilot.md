@@ -39,7 +39,7 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | Key | Default | Meaning |
 |---|---|---|
 | `board` | none | `owner` and `number` of the project board. Only cards from that owner's repositories count |
-| `flow`, `model` | `delivery`, `sonnet` | What a new task is started with |
+| `flow`, `model` | `delivery`, none | What a new task is started with. Without a `model`, the [flow routing](flows.md#model-and-effort) decides |
 | `statuses.queue` | `["Dev"]` | Columns it takes new work from. A flow it owns also goes on from `statuses.dev` |
 | `statuses.dev`, `ready`, `blocked`, `merged` | `Dev`, `Review`, `Blocked`, `Merged` | Columns it moves cards to |
 | `statuses.reopen` | `["Review"]` | A card here goes back to `dev` when its pull request conflicts or fails checks. Set `[]` to leave these columns alone |
@@ -110,9 +110,10 @@ When the flow of a task it can take is blocked:
 | What happened | What it does |
 |---|---|
 | No result line, or missing evidence | Retries the stage once, then discards the flow and starts again |
-| Return limit reached | Discards the flow and starts again with the last findings |
+| Return limit reached | Discards the flow and starts again with the last findings. A stage with [`smallFixes`](flows.md#one-last-round-for-small-findings) may first send small findings back one last time |
 | `CREW_RESULT: BLOCKED` | Queues one unblock job, retries the stage if it succeeds, then starts again |
 | A pending approval or a design question | Asks for a person |
+| A [token limit](flows.md#token-limits) | Asks for a person; no retry, restart or unblock job |
 | The same reason a third time on the same head commit | Asks for a person |
 
 The unblock job runs with the limits of a flow stage: the project's `flowPolicy.agentCommands`, no skipped permissions and no Crew tools. Up to three pending `manual` proposals that the blocked task filed go to the job as data. When the job succeeds, **Acciones** lists those as resolved by the autopilot, with nothing to accept or reject; the others stay pending. Its record is not changed, so it is never counted as the owner's decision. Proposals of other kinds stay for the owner.

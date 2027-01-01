@@ -16,7 +16,9 @@ import {etendoFactoryTarget, factoryPolicy} from './factory-target.mjs'
 import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 import {instructionSection} from './flow-stop.mjs'
+import {smallFixSection} from './small-fix.mjs'
 import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
+import {fallback} from './log-once.mjs'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
 const maxGoal = 4000, poll = 1000
@@ -71,7 +73,7 @@ async function readRun() {
 
 function goalOf(run, plan) {
   const {instruction} = run.steps[run.step-1]
-  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,instructionSection(run),run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,instructionSection(run),smallFixSection(run),run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
   if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length
@@ -141,7 +143,7 @@ function requestOf(run,id,policy,plan,automatic) {
 // itself asks, as reference for the roles.
 function flowContext(run, configured) {
   const {instruction} = run.steps[run.step-1]
-  return [configured,'Flow request: ' + run.prompt,instruction && 'Stage instruction: ' + instruction,instructionSection(run),
+  return [configured,'Flow request: ' + run.prompt,instruction && 'Stage instruction: ' + instruction,instructionSection(run),smallFixSection(run),
     run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
 }
 
@@ -245,7 +247,7 @@ async function interrupt() {
   if (stopping) return
   stopping = true
   await stopCore()
-  await closePrevious(await readSnapshot(state,task).catch(() => null)).catch(() => {})
+  await closePrevious(await readSnapshot(state,task).catch(fallback('factory snapshot read', null))).catch(fallback('factory previous stage'))
   removeCheckout()
   process.exit(143)
 }
