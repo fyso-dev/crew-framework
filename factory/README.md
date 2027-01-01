@@ -632,6 +632,12 @@ un texto aprobado para este ensayo. La aceptación agrega cuatro variantes
 externas. El modo manual `learning` requiere cuota verificada para el par
 completo. Una simulación o una sola pareja no acreditan aprendizaje.
 
+Para probar la entrada del plan de Claude Code sin sesión ni inferencia,
+usá `npm run lab -- --claude-learning 1 --out "$DESTINO"`. El
+[ensayo del plan](evals/lab/README.md#ensayo-del-plan-de-claude-sin-inferencia)
+prepara el mensaje de cada etapa y usa respuestas programadas. Mantiene
+separados el estudio registrado de Groq y la comparación de revisiones.
+
 ### Registro de cambios
 
 `npm run change:record -- <id> [--name <nombre>]` exporta el plan de un workflow

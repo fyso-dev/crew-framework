@@ -1,0 +1,1 @@
+- Factory can [rehearse the Claude planner comparison offline](factory/evals/lab/README.md#ensayo-del-plan-de-claude-sin-inferencia) with a fixed engine, an isolated lesson and independent acceptance.

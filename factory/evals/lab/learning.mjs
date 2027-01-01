@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { UsageError } from '../lib/harness.mjs'
 import { budgetFor, digest, learningProof, limits, requestFor, stages } from './chat/policy.mjs'
-import { assignment, registration } from './chat/study.mjs'
+import { assignment, registration, registrationHash, studyMemory } from './chat/study.mjs'
+import { claudeModels, claudeEffort } from './provider.mjs'
 
 const invalid = () => { throw new UsageError('Par de aprendizaje incompatible') }
 const sha = value => /^[a-f0-9]{64}$/.test(value)
@@ -11,11 +12,42 @@ const all = data => Object.values(data).every(Boolean)
 const exact = (data, ids) => data && Object.keys(data).length === ids.length &&
   ids.every(id => typeof data[id] === 'boolean')
 
+// A separate offline protocol. Reuse the registered inputs, never the Groq
+// capacity declaration, transport, planner receipts or inference authority.
+export const claudeSettings = Object.freeze({
+  protocol: 'claude-planner-rehearsal/1', models: claudeModels,
+  effort: Object.freeze(Object.fromEntries(stages.map(role => [role, claudeEffort(role)]))),
+  attemptsPerArm: 1, secondsPerArm: 180, maxTurnsPerRole: 1, escalation: false, inference: false,
+})
+const plans = {
+  off: 'e9a7003bc3951728a9b7821b9afe74978fe6c051c914309dd1cb046d6e82a3ef',
+  on: '6bd87f3247905de8eb12d42d62d6816946169e99ef372a464fb20eff53247538',
+}
+export function claudeMemory(pair) {
+  const registration = digest({ source: registrationHash, settings: claudeSettings, plans })
+  return { ...studyMemory(pair), mode: 'claude-learning', registration }
+}
+
+function verifyClaude(config, slots, study) {
+  const pair = config.memory?.pair
+  if (config.provider !== 'fixture' || config.model !== null || config.case !== 'reservas' ||
+      ['capacityDeclaredAt', 'reservationTokens', 'image', 'run', 'limits', 'binary'].some(key => key in config) ||
+      !['reference', 'holdout-miss', 'false-positive'].includes(config.scenario) ||
+      !Number.isInteger(pair) || pair < 1 || pair > study.order.length ||
+      !isDeepStrictEqual(config.memory, claudeMemory(pair)) || !isDeepStrictEqual(config.settings, claudeSettings) ||
+      config.seed !== study.seed || config.task !== study.task || config.criteria !== study.criteria ||
+      config.rubric !== study.rubric || !sha(config.harness) || config.maxCalls !== stages.length ||
+      config.maxAttempts !== claudeSettings.attemptsPerArm || config.timeoutSeconds !== claudeSettings.secondsPerArm ||
+      slots.length !== 2 || slots.some((s, i) => s.arm !== ['baseline', 'candidate'][i] || s.repeat !== pair ||
+        s.commit !== study.engine.commit || s.engine !== study.engine.sha256 || s.condition !== assignment(pair, s.arm))) invalid()
+}
+
 // Check the same registration before any claim and on readback. Slots are
 // positions in the exchange, not permanent aliases for treatment or control.
 export function verifyStudy(config, slots) {
   const pair = config.memory?.pair
   const study = registration()
+  if (config.exercise === 'claude-learning') return verifyClaude(config, slots, study)
   const { settings } = study
   const live = config.provider === settings.provider
   if (config.exercise !== 'learning' || config.case !== 'reservas' || !Number.isInteger(pair) ||
@@ -77,6 +109,24 @@ export function learningResult({ config, runs, api }) {
   const study = registration()
   const live = config.provider === 'groq'
   for (const run of runs) verifyRun(run, study)
+  if (config.exercise === 'claude-learning') {
+    if (api || (runs[0].accepted === null && runs[1].reason !== 'not-started')) invalid()
+    for (const run of runs) {
+      if (run.accepted === null) continue
+      if (run.attempts[0].request !== plans[run.condition] ||
+        run.attempts.some(a => !sha(a.request) || a.provider !== null ||
+        [a.input, a.output, a.cached, a.usd].some(n => n !== null) ||
+        a.lesson !== (a.role === 'plan' && run.condition === 'on' ? study.lessonText : null))) invalid()
+    }
+    const complete = runs.every(run => run.accepted !== null)
+    // Identical scripted plans and edits must produce identical downstream inputs.
+    if (complete && (runs[0].attempts.length !== runs[1].attempts.length ||
+        runs[0].candidate.digest !== runs[1].candidate.digest ||
+        runs[0].attempts.slice(1).some((a, i) => runs[1].attempts[i + 1].request !== a.request))) invalid()
+    return { complete, signal: transferSignal(runs, complete, false), sourceRun: study.sourceRun,
+      allChannelsObserved: complete && runs.every(run => run.interventions !== null),
+      interventionReduction: null, automaticAdoption: false }
+  }
   if (runs[0].accepted === null && (runs[1].reason !== 'not-started' || api.some(r => r.arm === 'candidate'))) invalid()
   let budget = 0
   for (const row of api) {

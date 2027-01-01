@@ -190,13 +190,19 @@ export async function stageLink(state, job) {
 export async function stageEngine(state, job) {
   if (job.flow !== true || job.completion) return undefined
   const run = await reservation(state,job.origin?.session)
-  return run.steps[run.step-1].engine
+  return currentEngine(run)
+}
+
+/** The engine of the attempt the run is on: a local stage whose command could not decide is run by its agent. */
+export const currentEngine = run => {
+  const {engine} = run.steps[run.step-1]
+  return engine === 'local' && run.undecided?.step === run.step ? undefined : engine
 }
 
 /** Whether the current stage may submit its result: a design is decided by a person and Factory writes its own lines. */
 export const submitsResult = run => {
   const stage = run?.steps?.[run.step-1]
-  return Boolean(stage) && !stage.interactive && stage.engine === undefined
+  return Boolean(stage) && !stage.interactive && currentEngine(run) === undefined
 }
 
 /** The same for the stage a scheduler job reserved. */

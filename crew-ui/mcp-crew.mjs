@@ -130,6 +130,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
         model:{type:'string',pattern:modelPattern.source,description:'Optional Claude model override for this stage'},
         effort:{type:'string',enum:[...efforts],description:'Optional Claude effort for this stage. Without it the project routing decides'},
         engine:{type:'string',enum:['factory','local'],description:'factory: run this code stage with Crew Factory (needs .crew/factory.json and Codex) instead of a Claude session. Its checks have network and must not use --offline. local: run the command the owner wrote for this status in localStages of .crew/workflow.json, without any model; this tool cannot define it'},
+        fallback:{type:'boolean',description:'Only with engine local: when the command exits with 4, it could not decide, and the stage runs again with its agent'},
         plan:{type:'boolean',description:'This stage writes a plan in its final answer. It is shown in the task and passed to later stages without waiting for approval. At most one, before dev, without engine'},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3},
         smallFixes:{type:'integer',minimum:1,maximum:5,description:'With onRejected: once the return limit is reached, one last return limited to at most this many lint or static-analysis findings declared by this stage'}},['status','agent'])}}, ['flow','mode','steps'])},
