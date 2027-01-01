@@ -12,6 +12,10 @@ La [visión del proyecto](VISION.md) describe la dirección de Crew Factory.
 
 `ARCHITECTURE.md` describe la arquitectura actual y la dirección aprobada. En un workflow, el planificador, el worker y el revisor reciben la misma versión como contexto opcional si Crew puede leerla desde el commit base fijado, contiene texto además de espacios en blanco y ocupa como máximo 16 KiB. El contrato de tarea sigue definiendo los criterios y los archivos permitidos.
 
+## Webhook de GitHub
+
+El receptor opcional `crew-factory webhook <webhook.json>` escucha en loopback y registra eventos firmados; una configuración explícita puede activar el inbox existente para una issue. Por defecto no ejecuta nada. Consultá [configuración, seguridad y recuperación](../docs/webhooks.md).
+
 ## Primer uso local
 
 Requiere Git, Node.js 22 o superior y el CLI autenticado del proveedor elegido en el `PATH`. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.

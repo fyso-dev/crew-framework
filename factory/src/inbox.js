@@ -83,11 +83,15 @@ function normalizeGitHubIssue(repo, issue) {
   }
 }
 
-function githubIssues(root, { repository, label }) {
+function githubIssues(root, { repository, label }, issueNumber) {
   const repo = repository.toLowerCase()
   const query = '?state=open&per_page=100&labels=' + encodeURIComponent(label)
-  const pages = readJson(root, ['gh', 'api', '--method', 'GET', '--hostname', 'github.com',
-    '--paginate', '--slurp', 'repos/' + repo + '/issues' + query], 'GitHub')
+  // A webhook uses the same trusted source and filters, but reads only the delivered identity.
+  const pages = issueNumber === undefined
+    ? readJson(root, ['gh', 'api', '--method', 'GET', '--hostname', 'github.com',
+      '--paginate', '--slurp', 'repos/' + repo + '/issues' + query], 'GitHub')
+    : [[readJson(root, ['gh', 'api', '--method', 'GET', '--hostname', 'github.com',
+      'repos/' + repo + '/issues/' + issueNumber], 'GitHub')]]
   requireData(Array.isArray(pages) && pages.every(Array.isArray), 'invalid GitHub pages')
 
   const issues = []
@@ -101,6 +105,7 @@ function githubIssues(root, { repository, label }) {
     const path = /^\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)$/.exec(url.pathname)
     requireData(url.origin === 'https://github.com' && !url.search && !url.hash &&
       path?.[2] === String(issue.number), 'invalid GitHub issue URL')
+    if (issueNumber !== undefined) requireData(issue.number === issueNumber && path[1].toLowerCase() === repo, 'la issue de GitHub no coincide con la solicitada')
     if (path[1].toLowerCase() !== repo || issue.state !== 'open' ||
         !issue.labels.some(item => item.name === label)) continue
     issues.push(normalizeGitHubIssue(repo, issue))
@@ -219,11 +224,13 @@ export function validateInbox(config) {
   return policy
 }
 
-export function readInbox(root, config, base = 'HEAD') {
+export function readInbox(root, config, base = 'HEAD', { issueNumber } = {}) {
   const { scope, ...policy } = validateInbox(config)
   const { source } = config
 
-  const issues = sources[source.type].read(root, source)
+  requireData(issueNumber === undefined || (source.type === 'github' && Number.isSafeInteger(issueNumber) && issueNumber > 0),
+    'la issue de GitHub seleccionada no es válida')
+  const issues = sources[source.type].read(root, source, issueNumber)
   const entries = new Map()
   for (const { identity, criteria, title, key, url, body } of issues) {
     let files = policy.files

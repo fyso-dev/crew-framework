@@ -14,15 +14,17 @@ export async function runInbox(options, path, once) {
   return pollInbox(signal => runInboxPass(options, config, signal), once)
 }
 
-export async function runInboxPass(options, config, signal, pinnedBase) {
+export async function runInboxPass(options, config, signal, pinnedBase, selection) {
   if (signal.aborted) return
   const inspectedBase = config?.task?.scope ? pinnedBase?.sha ?? commit(options.root, 'HEAD') : undefined
-  const entries = readInbox(options.root, config, inspectedBase)
+  const entries = readInbox(options.root, config, inspectedBase, selection)
   await nextTurn()
   if (signal.aborted) return
   if (entries.length) {
     const failed = await runQueue(options, { tasks: entries, base: pinnedBase?.ref }, {
       once: true, signal, retainEntries: true, pinnedBase, inspectedBase,
+      // A selected issue is a one-shot trigger: its result must surface a failed native run.
+      reportFailure: selection?.issueNumber !== undefined,
     })
     if (!signal.aborted) {
       console.log('Inbox: cola procesada. Las revisiones ya registradas no se repiten.')
