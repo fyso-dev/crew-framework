@@ -74,6 +74,8 @@ test('real CLI exports a deterministic portable proposal, preview maps the desti
   assert.equal(staged.activated,false)
   assert.equal(existsSync(join(candidate,'repositories.json')),false)
   assert.equal(parse(join(candidate,'repositories.proposed.json')).repositories[0].path,'other-checkout')
+  assert.equal(Object.hasOwn(parse(join(candidate,'repositories.proposed.json')).repositories[0],'requireCurrentBase'),false)
+  assert.equal(preview.repositories[0].requireCurrentBase,true)
   assert.deepEqual(parse(join(candidate,'REVIEW.json')),preview)
   // Synthetic operator-reviewed native project, in a different directory.
   mkdirSync(join(dest,'.crew','agents'),{recursive:true})
@@ -92,6 +94,35 @@ test('real CLI exports a deterministic portable proposal, preview maps the desti
   assert.equal(second.configuration['repositories.json'].repositories[0].path,'other-checkout')
   assert.equal(existsSync(join(dest,'.crew','flows')),false)
   assert.deepEqual(parse(join(state,'workflow.json')).flowPolicy.agentCommands,['npm test'])
+})
+
+test('repository defaults remain implicit in proposals and equivalent native policies are not conflicts', t => {
+  const {root,source,state} = fixture(t)
+  const profile = exportProfile(source,framework)
+  // An exact portable source has no omitted local settings to report as conflicts.
+  for (const [name,value] of Object.entries(profile.configuration)) write(join(state,name),value)
+  const out = join(root,'portable.json'), bindings = join(root,'same-binding.json')
+  writeFileSync(out,command(source,['export']))
+  write(bindings,{'example/app':'packages/app'})
+  const fileStatus = result => result.changes.find(row => row.file === 'repositories.json').status
+  const original = JSON.parse(command(source,['preview',out]))
+  assert.equal(original.conflicts,false)
+  assert.equal(fileStatus(original),'same')
+  assert.equal(original.repositories[0].requireCurrentBase,true)
+  const withBinding = JSON.parse(command(source,['preview',out,'--bindings',bindings]))
+  assert.equal(withBinding.conflicts,false)
+  assert.equal(fileStatus(withBinding),'same')
+  const native = parse(join(state,'repositories.json'))
+  native.repositories[0].requireCurrentBase = true
+  write(join(state,'repositories.json'),native)
+  assert.equal(fileStatus(JSON.parse(command(source,['preview',out]))),'same')
+  native.repositories[0].requireCurrentBase = false
+  write(join(state,'repositories.json'),native)
+  assert.equal(fileStatus(JSON.parse(command(source,['preview',out]))),'conflict')
+  native.repositories[0].requireCurrentBase = true
+  native.repositories[0].path = 'different-checkout'
+  write(join(state,'repositories.json'),native)
+  assert.equal(fileStatus(JSON.parse(command(source,['preview',out]))),'conflict')
 })
 
 test('preview detects collision without showing or overwriting local values', t => {

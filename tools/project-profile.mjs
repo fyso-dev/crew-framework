@@ -263,7 +263,10 @@ function bind(profile, repos, bindings) {
     refuse('Unknown repository binding')
   const config = structuredClone(profile.configuration)
   if (config['repositories.json']) {
-    const bound = repos.map(row => ({...row,path:Object.hasOwn(bindings,row.repo) ? bindings[row.repo] : row.path}))
+    // Keep native optional fields exactly as declared. The parser supplies
+    // effective defaults for validation and preview, not for materialization.
+    const bound = config['repositories.json'].repositories.map(row =>
+      Object.hasOwn(bindings,row.repo) ? {...row,path:bindings[row.repo]} : row)
     scan(bound)
     parseRepositoryDefinitions({repositories:bound})
     config['repositories.json'] = {repositories:bound}
@@ -277,7 +280,15 @@ function collision(state, name, proposed, isResource) {
   const raw = readPlain(join(state,name),true)
   if (raw === null) return 'new'
   if (isResource) return raw === proposed ? 'same' : 'conflict'
-  try { return isDeepStrictEqual(json(raw,name),proposed) ? 'same' : 'conflict' }
+  try {
+    const current = json(raw,name)
+    if (name === 'repositories.json') {
+      // An omitted requireCurrentBase and an explicit true have the same
+      // effective native policy; false or a changed checkout is a conflict.
+      return isDeepStrictEqual(parseRepositoryDefinitions(current),parseRepositoryDefinitions(proposed)) ? 'same' : 'conflict'
+    }
+    return isDeepStrictEqual(current,proposed) ? 'same' : 'conflict'
+  }
   catch { return 'conflict' }
 }
 
@@ -289,7 +300,7 @@ export function previewProfile(root, framework, profile, bindings = {}) {
     ...Object.entries(configuration).map(([file,value]) => ({file,status:collision(state,file,value,false)})),
     ...Object.entries(profile.resources).map(([file,value]) => ({file,status:collision(state,file,value,true)})),
   ]
-  const repositories = (configuration['repositories.json']?.repositories ?? []).map(row => {
+  const repositories = (configuration['repositories.json'] ? parseRepositoryDefinitions(configuration['repositories.json']) : []).map(row => {
     if (row.path === null) return {...row,local:'no-checkout'}
     // A local binding's path must stay under the destination root, with no
     // symlink or path traversal. This only checks location, not Git identity.
