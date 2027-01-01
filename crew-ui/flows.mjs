@@ -1254,8 +1254,10 @@ async function check(state, run, identity = processIdentity) {
     const live = await identity(launch.pid, found => !launch.started || found.started === launch.started)
     if (live && (!launch.started || live.started === launch.started)) return
     // `ps` answers null also when it fails. A pid that is still there is not proof that the stage ended.
-    if (!live && pidExists(launch.pid))
-      throw Object.assign(Error('Could not read the stage process ' + launch.pid),{code:'unavailable'})
+    if (!live && pidExists(launch.pid)) {
+      logError('stage process inspection deferred for ' + task, Error('Could not read the stage process ' + launch.pid))
+      return
+    }
     // The stage can log its exit and end after the log was read.
     receipt = await stageReceipt(state,run,job)
     if (receipt.error) return stop(state,run,receipt.error)

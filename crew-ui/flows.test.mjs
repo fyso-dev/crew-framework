@@ -492,22 +492,12 @@ for (const [end,status,step] of [['END exit=0','queued',2],['FAIL exit=1','block
     const p = await invocation(t)
     await p.bind(p.id)
     await writeFile(p.log,p.line('START'))
-    const read = fs.readFile
     let ended = false
-    t.mock.method(fs,'readFile',async (path,...args) => {
-      const text = await read(path,...args)
-      if (path === p.log && !ended) {
-        ended = true
-        if (end) await appendFile(p.log,p.line(end))
-      }
-      return text
-    })
-    syncBuiltinESMExports()
-    try { await advanceFlows(p.state) }
-    finally {
-      t.mock.restoreAll()
-      syncBuiltinESMExports()
-    }
+    await advanceFlows(p.state,undefined,{identity:async () => {
+      ended = true
+      if (end) await appendFile(p.log,p.line(end))
+      return null
+    }})
     assert.ok(ended)
     const run = await p.view()
     assert.deepEqual([run.status,run.step],[status,step])
