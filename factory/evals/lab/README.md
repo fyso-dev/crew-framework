@@ -57,14 +57,27 @@ node factory/evals/chat.mjs --offline "$salida/control"
 node factory/evals/lab.mjs --report "$salida/control" --export "$salida/informe"
 node factory/evals/chat.mjs --offline "$salida/defecto" --fixture false-positive
 node factory/evals/lab.mjs --report "$salida/defecto" --export "$salida/rechazo"
+node factory/evals/chat.mjs --offline "$salida/exceso" --fixture oversized-review
+node factory/evals/lab.mjs --report "$salida/exceso" --export "$salida/corte"
 ```
 
 El control devuelve 0. En el segundo ejemplo, tanto la ejecución como la
 consulta devuelven 1 por diseño. Buscá `opaque-pairs` en los resultados y abrí
 `report.html`. El defecto pasa el check visible y la revisión programada. El
 control externo detecta que dos combinaciones de cliente y clave colisionan.
-Ante un 2, conservá el directorio y consultá los recibos. La opción `--help`
-describe la entrada disponible. No hay selector de URL, cuenta o modelo.
+El tercer ejemplo devuelve 2 por diseño. La revisión supera 6.200 bytes y
+se detiene antes del envío. Verificá `api[3].dispatch` en `receipts.json`.
+Debe decir `pre-dispatch`, con motivo `size-limit`, tamaños en bytes y sin
+consumo atribuido a esa etapa. La candidata queda sin iniciar. Conservá
+siempre el directorio de un corte. La opción `--help` describe la entrada
+disponible. No hay selector de URL, cuenta o modelo.
+
+El control positivo incluye regresiones con comillas, caracteres multibyte
+y formato legible. Reproduce el problema de tamaño del
+[primer piloto](https://github.com/fyso-dev/crew-framework/actions/runs/53061104300)
+con un ejemplo sintético. El tamaño exacto de aquella respuesta quedó sin
+registrar. Con este ejemplo, el formato anterior ocupaba 6.821 bytes y el
+actual ocupa 6.116. Ambos lados usan la misma tarea, semilla y evaluador.
 
 El adaptador local interpreta solicitudes Chat Completions y respuestas de
 texto o JSON con una sola opción. Un intercambio inicial y hasta tres por
@@ -109,7 +122,7 @@ El estado verde de ese ensayo deja sin verificar el acceso al proveedor real.
    del proyecto verificá la [cuota vigente](https://console.groq.com/docs/rate-limits).
    La referencia Free para este modelo es 10 solicitudes por minuto, 100 por día,
    8.000 tokens por minuto y 200.000 por día. Puede variar por cuenta.
-   Dejá margen para siete solicitudes y 46.848 tokens del día, con una ventana
+   Dejá margen para siete solicitudes y 39.504 tokens del día, con una ventana
    de un minuto libre antes de arrancar. Evitá uso concurrente de esa cuota.
 3. Conciliá intentos previos del piloto con los recibos de Actions y el registro
    del proveedor. Si falta una respuesta o hay una reserva sin cerrar, investigá
@@ -141,8 +154,18 @@ contexto del otro lado. La posición de la base es fija y la muestra es de un ca
 Antes de enviar se presupuesta un token por byte de texto y se reservan
 512 tokens para el formato del chat. Con la salida completa, incluido el
 razonamiento, son hasta 736, 4.352, 7.424 y 7.608 tokens respectivamente.
-Es una estimación conservadora. El adaptador verifica luego el uso declarado
-por el proveedor y se detiene si excede la reserva.
+La prueba inicial y los dos lados suman como máximo
+`736 + 2 × (4.352 + 7.424 + 7.608) = 39.504` tokens reservados. El adaptador
+verifica la suma antes de cada envío y publica `config.reservationTokens`.
+El techo genérico de 46.848 sigue como protección adicional. Los límites
+de salida de cada etapa se mantienen. La estimación es conservadora. El
+adaptador verifica luego el uso declarado y se detiene si excede la reserva.
+
+El revisor recibe el contrato completo, el módulo original y los tres
+archivos de la solución sin recortes. Se omiten el README inicial y la lista
+vacía de regresiones de la semilla. El adaptador mide el mensaje en UTF-8
+después de serializarlo. Los bytes de comillas y saltos de línea escapados
+cuentan para el límite.
 
 El proveedor envía únicamente los datos sintéticos fijados por huella y las
 respuestas previas necesarias del mismo lado a
@@ -194,7 +217,12 @@ Desde el resumen del run abrí el HTML y descargá el ZIP con `receipts.json`,
 `test-results.json` y `report.md`. Compará la huella `manifest` y cada reserva con
 el archivo `crew-groq-provider-…` del otro runner. `api-status.json` informa
 el estado del intercambio. Que falte el recibo final no demuestra que no hubo
-consumo. Conservá los archivos antes de que expiren a los 14 días. Ante un
+consumo. Una reserva corresponde a una etapa. Si ambos registros coinciden
+en `dispatch: "pre-dispatch"`, el armado del mensaje se detuvo localmente.
+El recibo contiene `inputBytes` y `limitBytes`. Un `size-limit` al recibir
+una respuesta puede haber consumido tokens. Si falta confirmación del
+proveedor, tratá el resultado como incierto. Conservá los archivos antes
+de que expiren a los 14 días. Ante un
 corte, cotejá horarios UTC, tokens y respuestas con los registros de Groq antes
 de decidir. Tiempo de runners y almacenamiento de Actions se controlan aparte.
 

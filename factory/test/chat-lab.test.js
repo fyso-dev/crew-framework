@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { here } from '../evals/lab/isolation.mjs'
+import { loadCases } from '../evals/lib/harness.mjs'
+import { fixture } from '../evals/lab/chat/fixture.mjs'
 import { apiRecorder, compare, createPair } from '../evals/lab/report.mjs'
-import { digest, files, hash, limits, model, requestFor, revisions } from '../evals/lab/chat/policy.mjs'
+import { digest, files, hash, limits, model, requestFor, revisions, synthetic } from '../evals/lab/chat/policy.mjs'
 import { parseCompletion, broker as createBroker } from '../evals/lab/chat/protocol.mjs'
 import { cleanEnv, sandboxArgs } from '../evals/lab/chat/sandbox.mjs'
 
@@ -17,6 +19,26 @@ const ok = content => ({ status: 200, body: { id: randomUUID(), model, choices: 
 const edits = Object.fromEntries(files.map(file => [file, 'scripted ' + file]))
 const approval = { verdict: 'approved', findings: [] }
 const invoke = (broker, stage, content) => broker.invoke('baseline', stage + (content ? ' ' + content : ''))
+
+test('the large offline service reaches review intact with the full task and original implementation', () => {
+  const [item] = loadCases(join(here, 'cases'), ['reservas'])
+  const answer = fixture(item, { entries: [] }, 'reference')
+  const solution = parseCompletion('worker', answer(requestFor('worker', { plan: 'test' }))).answer
+  const { task, seed } = synthetic()
+  // The prior review format used 2,844 bytes with three empty file values.
+  const empty = Object.fromEntries(files.map(file => [file, '']))
+  const previous = 2844 + Buffer.byteLength(JSON.stringify(solution)) - Buffer.byteLength(JSON.stringify(empty))
+  assert.ok(previous > 6200)
+  const body = requestFor('review', { edits: solution })
+  const content = body.messages[0].content
+  assert.ok(Buffer.byteLength(content) <= 6200)
+  assert.deepEqual(JSON.parse(content.slice(content.lastIndexOf('\n') + 1)), {
+    task, original: seed['service.mjs'], solution,
+  })
+  assert.equal(body.max_completion_tokens, 896)
+  assert.equal(digest(requestFor('smoke')), 'b6f75bf015c8c1006bac506fee46ca91670ef4bb76b40ed28a196d8c50884e4d')
+  assert.equal(digest(requestFor('plan')), 'd66686e0113e51c8e3fc66e7e7c25740e8d660b6c822f06f99d869f26425eb64')
+})
 
 test('the offline protocol accepts only its own staged answers and never reuses context', async () => {
   const requests = []

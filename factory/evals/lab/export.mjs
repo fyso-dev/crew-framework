@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { loadCases, UsageError } from '../lib/harness.mjs'
 import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
-import { errors, limits, model, revisions, stages } from './chat/policy.mjs'
+import { errors, limits, model, reservationTokens, revisions, stages } from './chat/policy.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
 const number = value => Number.isFinite(value) && value >= 0 ? value : null
@@ -25,6 +25,7 @@ function operation(row) {
     startedAt: date(row.startedAt), elapsedMs: number(row.elapsedMs), outcome: pick(row.outcome, ['ok', ...reasons]),
     model: pick(row.model, [model]), sentAt: date(row.sentAt), httpStatus: number(row.httpStatus),
     inputBytes: number(row.inputBytes), budgetTokens: number(row.budgetTokens),
+    ...(row.dispatch === 'pre-dispatch' && { dispatch: 'pre-dispatch', limitBytes: number(row.limitBytes) }),
     quotaWaitMs: number(row.quotaWaitMs), networkMs: number(row.networkMs),
     ...usage(row), total: number(row.total), reasoning: number(row.reasoning),
     rpd: number(row.rpd), tpm: number(row.tpm), remaining: number(row.remaining), tokens: number(row.tokens),
@@ -85,6 +86,9 @@ function markdown({ experiment, actions, config, runs, compared, api }, item, te
       '- Modelo fijado `' + config.model + '` · hasta 7 solicitudes con prueba inicial · intervalo real mínimo de 61 s.',
       '- Prueba inicial ' + show(api[0]?.outcome) + ' · operaciones reservadas ' + api.length +
         ' · último resultado ' + show(api.at(-1)?.outcome) + '.',
+      ...(config.reservationTokens ? ['- Reserva máxima del par con prueba inicial · ' + config.reservationTokens + ' tokens.'] : []),
+      ...api.filter(row => row.dispatch === 'pre-dispatch').map(row =>
+        '- ' + row.arm + ' · ' + row.stage + ' · size-limit antes del envío · ' + row.inputBytes + '/' + row.limitBytes + ' bytes.'),
       ...runs.map(run => '- ' + run.arm + ' · espera por cuota (ms) ' + show(run.quotaWaitMs) +
         ' · tiempo sin esa pausa (ms) ' + show(run.withoutQuotaWaitMs) + ' · red y proveedor (ms) ' + show(run.networkMs) + '.'),
       real ? '- El operador declaró Free y cuota disponible. Los tokens no acreditan el importe facturado.' :
@@ -160,12 +164,13 @@ export function exportEvidence(report, directory) {
   const evidence = { ...identity, config: {
     seed: item.base, harness: digest(config.harness), task: digest(config.task), criteria: digest(config.criteria),
     rubric: digest(config.rubric),
-    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive']),
+    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive', 'oversized-review']),
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
     version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,
     model: pick(config.model, ['gpt-6.2-sol', model]), binary: digest(config.binary),
     ...(chat && { harnessCommit: digest(config.harnessCommit), limits, image: digest(config.image.id.slice(7)),
+      reservationTokens: config.reservationTokens === reservationTokens ? reservationTokens : null,
       resourceLimits: flag(config.image.resources), freeDeclared: provider === 'groq' ? true : null,
       billingReceipt: null, actionsCostUsd: null }),
     memory: { mode: pick(config.memory.mode, ['approved', 'off']), digest: digest(config.memory.digest) },

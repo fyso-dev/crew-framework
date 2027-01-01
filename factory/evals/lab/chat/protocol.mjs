@@ -1,4 +1,4 @@
-import { digest, errors, hash, limits, model, parseAnswer, requestFor, stages } from './policy.mjs'
+import { budgetFor, digest, errors, hash, limits, model, parseAnswer, requestFor, reservationTokens, stages } from './policy.mjs'
 
 export const reason = e => errors.includes(e?.message) ? e.message : 'provider-unconfirmed'
 
@@ -22,6 +22,7 @@ export function parseCompletion(stage, reply) {
 export function broker(complete, record, observe) {
   let closed = false
   let count = 0
+  let reserved = 0
   let next = 'smoke/smoke'
   let context = {}
   const responses = new Set()
@@ -34,10 +35,25 @@ export function broker(complete, record, observe) {
     if (count >= limits.calls || arm !== side || message !== stage + (proof ? ' ' + proof : '')) {
       throw Error('unexpected-request')
     }
-    const body = requestFor(stage, context)
+    let body
+    try {
+      body = requestFor(stage, context)
+    } catch (error) {
+      // Only a failure while constructing this request proves non-dispatch.
+      // An oversized response from the transport may already have cost tokens.
+      if (error.message === 'size-limit') {
+        const claim = { index: ++count, arm, stage, startedAt: new Date().toISOString() }
+        record(claim, 'claim')
+        record({ ...claim, dispatch: 'pre-dispatch', outcome: 'size-limit',
+          inputBytes: error.inputBytes, limitBytes: limits.inputBytes[stage] }, 'result')
+      }
+      throw error
+    }
     const started = performance.now()
     const inputBytes = Buffer.byteLength(body.messages[0].content)
-    const budgetTokens = inputBytes + limits.formatAllowance + body.max_completion_tokens
+    const budgetTokens = budgetFor(stage, inputBytes)
+    reserved += budgetTokens
+    if (reserved > reservationTokens || reserved > limits.pairTokens) throw Error('token-limit')
     const row = { index: ++count, arm, stage, startedAt: new Date().toISOString(), request: digest(body),
       inputBytes, budgetTokens }
     record(row, 'claim')
