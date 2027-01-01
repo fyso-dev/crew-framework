@@ -110,7 +110,7 @@ When the flow of a task it can take is blocked:
 | What happened | What it does |
 |---|---|
 | No result line, or missing evidence | Retries the stage once, then discards the flow and starts again |
-| Return limit reached | Discards the flow and starts again with the last findings |
+| Return limit reached | Discards the flow and starts again with the last findings. A stage with [`smallFixes`](flows.md#one-last-round-for-small-findings) may first send small findings back one last time |
 | `CREW_RESULT: BLOCKED` | Queues one unblock job, retries the stage if it succeeds, then starts again |
 | A pending approval or a design question | Asks for a person |
 | A [token limit](flows.md#token-limits) | Asks for a person; no retry, restart or unblock job |

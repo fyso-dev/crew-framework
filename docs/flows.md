@@ -405,6 +405,24 @@ Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native p
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 
+### One last round for small findings
+
+A flow that has only a few lint or static-analysis findings left should not need a relaunch. A stage with `onRejected` may set `smallFixes` to the most findings (1–5) such a round may have:
+
+```json
+{"status":"review","agent":"reviewer","onRejected":"dev","maxReturns":1,"smallFixes":3}
+```
+
+Below the return limit nothing changes. Once `maxReturns`, or the project's `retry.limit`, is used up, the rejecting stage may declare what is left on one line, directly before `CREW_EVIDENCE` (if any) and `CREW_RESULT: REJECTED`:
+
+```text
+CREW_SMALL_FIX: [{"rule":"no-unused-vars","file":"src/app.js","fix":"Remove the unused import"}]
+```
+
+Each finding has exactly these three strings: `rule` up to 80 characters, `file` up to 200 and `fix` up to 160. The line has at most 1200 bytes. With a valid line the work returns to `onRejected` once more. Every stage up to the rejecting one receives the findings as quoted data and is told to change nothing else, and later stages, checks, evidence and approvals run as usual. The round happens once per run, and once more after a person's relaunch. The flow stops with `Return limit reached` as before when the line is missing, repeated, invalid, has more findings than allowed or does not fit the next prompt, and when the owner is who rejects. A Factory stage cannot declare findings.
+
+Crew cannot prove that a finding is mechanical: the rejecting agent declares it. The stage's opt-in, the count, the single round and the full re-check bound the effect. Projects add `smallFixes` to their own templates, and only new runs use it.
+
 ### The result tool and block codes
 
 The agent of a flow stage submits its result with `crew_submit_result`: `result` (`OK`, `BLOCKED` or `REJECTED`), `blockCode` for `BLOCKED`, and under a strict policy the `evidence` of `OK` or `REJECTED`, with the same rules as the `CREW_EVIDENCE` line. An invalid call returns an error that names what is wrong, writes nothing, and can be corrected in the same session. A later valid call replaces the earlier one. Only the verified session of the current attempt may call it. Interactive and Factory stages do not get it, and a [check wait](#waiting-for-a-pull-request-check) is written as lines only.

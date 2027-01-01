@@ -146,6 +146,7 @@ In `.crew/flows.json`, each stage has:
 | `plan` | `true` makes this the [plan stage](#option-c-a-plan-stage). One per flow, before `dev`. Not with `interactive` or `engine` |
 | `onRejected` | The earlier stage that receives a rejection. Without it, a rejection stops the flow |
 | `maxReturns` | How many times that return may happen in the whole run: 1 to 3, default 1 |
+| `smallFixes` | With `onRejected`: after the return limit, one last round for at most this many declared lint or static-analysis findings, 1 to 5. Off by default. See [flows](flows.md#one-last-round-for-small-findings) |
 | `retryable` | `false` removes the manual retry of a blocked stage |
 
 Beside the stages, `after` lists the roles that analyze the run once it completes. `[]` means none; leaving it out runs the two defaults.
