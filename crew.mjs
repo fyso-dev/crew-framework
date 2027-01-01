@@ -124,7 +124,7 @@ if (command === 'actions' && ['run', 'reject'].includes(args[0])) {
 const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
-const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
+const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule', 'memory'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 let effectiveCwd = null // real run directory, set (and guarded) before START
 const allowLegacy = command === 'status' || command === 'update'
@@ -334,7 +334,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report [--task <id>], recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report [--task <id>], recall <keywords>, memory <command>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -449,6 +449,9 @@ if (command === 'ui') {
   // Read-only report computed from flows and native transcripts; it writes only under .crew/optimization (or --out) and logs nothing.
   const { insightsCli } = await import('./crew-ui/insights.mjs')
   process.exitCode = insightsCli(stateRoot, args)
+} else if (command === 'memory') {
+  const { memoryCommand } = await import('./tools/markdown-memory.mjs')
+  memoryCommand(stateRoot, args)
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)

@@ -72,6 +72,7 @@ An agent or a script can read these. Keep the assigned values.
 | `CREW_MODEL` | Model of the participant. `unknown` when unset. |
 | `CREW_STATE_ROOT` | Root of the project state. |
 | `CREW_CLI` | Absolute path of the JavaScript entry point of `crew`. |
+| `CREW_TASK` | Assigned task reference. Markdown memory search uses it to include short notes for that task unless overridden with `--task`. |
 | `CREW_TASK_ID`, `CREW_TASK_FILES`, `CREW_TASK_INPUTS`, `CREW_ATTEMPT` | Inputs of the check of a planned queue task. |
 | `CREW_VISUAL_QA_MODEL` | Model the project selected for independent visual review. It adds a note to the prompt of an evolution turn. |
 | `CREW_TEST_APP_HOME`, `CREW_TEST_CADDY` | Private application home and Caddy executable (from `--caddy`) that [`isolated-test.cjs`](../tools/isolated-test.cjs) gives the tests. |
