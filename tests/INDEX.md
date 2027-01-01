@@ -35,6 +35,8 @@ CI runs both complete suites on every pull request and push to main. When the pr
 
 `docs.test.mjs` checks that every guide is linked from the [documentation index](../docs/INDEX.md) and every `CREW_*` variable is in [environment variables](../docs/environment.md).
 
+`build-identity.test.mjs` covers the sources of the build's commit and packaging from a clean checkout.
+
 `changelog.test.mjs` covers the [release note fragments](../changes/README.md) and validates those in the repository.
 
 `silent-catch.test.mjs` rejects an empty catch in production modules unless it states why the failure is expected, and a silent default in `server.mjs`, `operator.mjs` and `recovery.mjs`.

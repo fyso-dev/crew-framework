@@ -1,46 +1,15 @@
-import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {constants} from 'node:fs'
-import {lstat, open, realpath} from 'node:fs/promises'
+import {realpath} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {promisify} from 'node:util'
+import {bytes, identity, json, sha} from '../tools/build-identity.mjs'
 
 const source = fileURLToPath(new URL('../',import.meta.url))
 const pkg = 'node_modules/@fyso-dev/crew-framework'
-const sha = value => typeof value === 'string' && /^[a-f0-9]{7,40}$/i.test(value) ? value.toLowerCase() : null
-
-async function bytes(path) {
-  let file
-  try {
-    file = await open(path,constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
-    const info = await file.stat()
-    if (info.isFile() && info.size <= 1048576) return await file.readFile()
-  } catch { /* Missing or unreadable files cannot prove alignment. */ }
-  finally { await file?.close() }
-}
-
-async function json(path) {
-  try { return JSON.parse(await bytes(path)) ?? {} } catch { return {} }
-}
 
 async function digest(path) {
   const data = await bytes(path)
   return data && createHash('sha256').update(data).digest('hex')
-}
-
-async function identity(root) {
-  const meta = await json(join(root,'package.json'))
-  const version = typeof meta.version === 'string' && /^\d+\.\d+\.\d+[\w.+-]*$/.test(meta.version) ? meta.version : null
-  const snapshot = sha((await json(join(root,'.crew-snapshot.json'))).sha)
-  let revision = snapshot || sha(meta.gitHead)
-  if (!revision && await lstat(join(root,'.git')).catch(() => null)) {
-    try {
-      const {stdout} = await promisify(execFile)('git',['rev-parse','--verify','HEAD'],{cwd:root,timeout:1500})
-      revision = sha(stdout.trim())
-    } catch { /* A source export may have no readable git metadata. */ }
-  }
-  return {version,revision,snapshot:Boolean(snapshot)}
 }
 
 // Only Etendo ticket launches use bin/crew and its external toolchain.
