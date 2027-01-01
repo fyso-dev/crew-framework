@@ -139,5 +139,5 @@ export async function runAgentProcess({ command, name, args, cwd, env, prompt, o
   control?.signal.throwIfAborted()
   if (error) throw new Error('No se pudo ejecutar ' + name + ': ' + error)
   if (failure) throw failure
-  if (code !== 0) throw new Error(name + ' terminó con error: ' + (signal ?? code))
+  if (code !== 0) throw Object.assign(new Error(name + ' terminó con error: ' + (signal ?? code)), { exited: true })
 }

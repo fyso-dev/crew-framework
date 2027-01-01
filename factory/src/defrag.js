@@ -7,7 +7,7 @@ import { runState } from './run-state.js'
 const running = new Set(['starting', 'active', 'running'])
 const finished = new Set(['accepted', 'completed', 'review', 'merged'])
 // Pauses that leave the current step unfinished without it having failed.
-const harmlessPauses = new Set(['operator', 'worker-launch-interrupted', 'candidate-changed'])
+const harmlessPauses = new Set(['operator', 'worker-launch-interrupted', 'candidate-changed', 'provider-error'])
 const statuses = {
   starting: 'Iniciando', active: 'En ejecución', running: 'En ejecución', ready: 'Lista',
   paused: 'En pausa', interrupted: 'Interrumpida', failed: 'Falló', blocked: 'Bloqueada',

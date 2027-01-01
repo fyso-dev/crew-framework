@@ -295,6 +295,21 @@ test('an interrupted proposal is reported and leaves nothing behind after a retr
   assert.equal(f.git('worktree', 'list').split('\n').length, 2)
 })
 
+test('a proposal that the provider keeps failing pauses, and resume proposes it again', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.temp, 'scope-failure'), '')
+  assert.equal(f.request('app-1').status, 1)
+  const [paused] = JSON.parse(f.crew('requests', 'app-1').stdout).requests
+  assert.deepEqual([paused.status, paused.action], ['paused', 'resume'])
+  assert.match(paused.reason, /stream disconnected.*crew resume app-1/)
+  assert.equal(f.agents().length, 3)
+
+  rmSync(join(f.temp, 'scope-failure'))
+  const resumed = f.crew('resume', 'app-1')
+  assert.equal(resumed.status, 0, resumed.stderr)
+  assert.equal(f.rows('app-1')[0].status, 'awaiting-approval')
+})
+
 test('the MCP server lists two tools and speaks only the protocol', async t => {
   const f = fixture(t)
   const mcp = f.mcp()

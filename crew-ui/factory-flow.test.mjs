@@ -32,6 +32,11 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
     : process.argv.includes('read-only') ? 'planner' : 'worker'
   fs.appendFileSync(dir + '/agents.log',JSON.stringify({role,prompt,files:fs.readdirSync('.'),src:fs.readdirSync('src'),list:fs.readFileSync('src/list.txt','utf8')}) + '\n')
   while (role === 'worker' && fs.existsSync(dir + '/hold')) await new Promise(done => setTimeout(done,20))
+  if (role === 'reviewer' && fs.existsSync(dir + '/review-refused')) {
+    console.log(JSON.stringify({type:'turn.failed',error:{message:'unexpected status 401 Unauthorized'}}))
+    process.exitCode = 1
+    return
+  }
   if (role === 'worker') {
     fs.appendFileSync('src/list.txt','edited\n')
     fs.appendFileSync('src/new.txt','new\n')
@@ -212,7 +217,7 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
 })
 
-test('a check blocked by the environment asks for Reanudar, which repeats it without another worker', async t => {
+test('a blocked check or a refused review asks for Reanudar, which continues without another worker', async t => {
   const p = await project(t)
   const offline = join(p.root,'offline')
   const check = 'if (require("node:fs").existsSync(' + JSON.stringify(offline) + ')) ' +
@@ -227,7 +232,15 @@ test('a check blocked by the environment asks for Reanudar, which repeats it wit
   assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
   assert.doesNotMatch(paused.factory.reason,/crew resume/)
   await rm(offline)
+  const refused = join(p.root,'review-refused')
+  await writeFile(refused,'')
   await p.decide(paused,'resume')
+  const unanswered = await p.until(async () => {
+    const run = await p.view()
+    return /401 Unauthorized/.test(run.factory?.reason) && run.factory.decisions.includes('resume') && run
+  },'the refused review')
+  await rm(refused)
+  await p.decide(unanswered,'resume')
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
