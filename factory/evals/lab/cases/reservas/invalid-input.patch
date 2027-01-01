@@ -1,0 +1,12 @@
+diff --git a/service.mjs b/service.mjs
+--- a/service.mjs
++++ b/service.mjs
+@@ -4,7 +4,7 @@ export function createInventory(stock) {
+   const valid = value => typeof value === 'string' && value.trim()
+   return function reserve(request) {
+     const { tenant, key, quantity } = request ?? {}
+-    if (!valid(tenant) || !valid(key) || !Number.isSafeInteger(quantity) || quantity <= 0) {
++    if (!valid(tenant) || !valid(key) || !Number.isInteger(quantity) || quantity <= 0) {
+       return { status: 400 }
+     }
+     const id = JSON.stringify([tenant, key])

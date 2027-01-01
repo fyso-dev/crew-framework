@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -392,6 +392,72 @@ test('pair accounting joins the exact response IDs and omits smoke from each arm
   assert.throws(() => compare(dir), /incompatible/)
 })
 
+test('a missing artifact can be read again in the same slot without sending another request', t => {
+  const root = temp(t)
+  const dir = join(root, 'lab-wire')
+  const log = join(root, 'env')
+  const peer = 'tmp-321-1-' + sha + '-provider-4.bin'
+  const env = { ...cleanEnv, ...offline, LAB_SIDE: 'factory', RUNNER_TEMP: root, GITHUB_ENV: log }
+  const relay = (...args) => spawnSync(process.execPath, [join(here, 'chat/relay.mjs'), ...args],
+    { env, encoding: 'utf8', timeout: 10000 })
+  mkdirSync(join(dir, 'out'), { recursive: true })
+  const sent = join(dir, 'out', peer.replace('provider', 'factory'))
+  writeFileSync(sent, 'single request')
+  assert.equal(relay('route', '4').status, 0)
+  const state = () => readFileSync(log, 'utf8').trim().split('\n').map(row => row.split('='))
+  Object.assign(env, Object.fromEntries(state()))
+  assert.equal(env.LAB_PEER, peer)
+  const target = join(dir, 'in', peer)
+  env.LAB_DOWNLOAD_OUTCOME = 'failure'
+  assert.equal(relay('collect', '4', '0').status, 0)
+  assert.equal(Object.fromEntries(state()).LAB_PENDING, 'yes')
+  assert.equal(existsSync(target), false)
+  mkdirSync(env.LAB_INCOMING)
+  const frame = join(env.LAB_INCOMING, peer)
+  writeFileSync(frame, 'one reply')
+  env.LAB_DOWNLOAD_OUTCOME = 'success'
+  assert.equal(relay('collect', '4', '1').status, 0)
+  assert.equal(Object.fromEntries(state()).LAB_PENDING, 'no')
+  assert.equal(readFileSync(target, 'utf8'), 'one reply')
+  assert.equal(existsSync(frame), false)
+  writeFileSync(frame, 'second copy')
+  assert.equal(relay('collect', '4', '2').status, 2)
+  assert.equal(readFileSync(target, 'utf8'), 'one reply')
+  assert.equal(readFileSync(sent, 'utf8'), 'single request')
+  assert.equal(readdirSync(join(dir, 'out')).length, 1)
+})
+
+test('an unsuccessful download never delivers leftover bytes, even if there is exactly one file', t => {
+  const root = temp(t)
+  const dir = join(root, 'lab-wire')
+  const log = join(root, 'env')
+  const peer = 'tmp-321-1-' + sha + '-factory-2.bin'
+  const incoming = join(dir, 'download-2')
+  const collect = (outcome, poll, patch = {}) => spawnSync(process.execPath,
+    [join(here, 'chat/relay.mjs'), 'collect', '2', poll], { encoding: 'utf8', timeout: 5000, env: {
+      ...cleanEnv, ...offline, LAB_SIDE: 'provider', RUNNER_TEMP: root, GITHUB_ENV: log,
+      LAB_PENDING: 'yes', LAB_PEER: peer, LAB_INCOMING: incoming, LAB_DOWNLOAD_OUTCOME: outcome, ...patch,
+    } })
+  mkdirSync(incoming, { recursive: true })
+  assert.equal(collect('failure', '6').status, 2)
+  assert.equal(collect('success', '6').status, 2)
+  writeFileSync(join(incoming, peer), 'untrusted-marker')
+  for (const [status, poll, patch] of [
+    ['failure', '0'], ['cancelled', '0'], ['skipped', '0'], ['', '0'], ['success', '7'],
+    ['success', '0', { LAB_PEER: 'different-slot' }], ['success', '0', { LAB_PENDING: 'no' }],
+    ['success', '0', { LAB_INCOMING: root }],
+  ]) {
+    const result = collect(status, poll, patch)
+    assert.equal(result.status, 2)
+    assert.doesNotMatch(result.stderr + result.stdout, /untrusted-marker/)
+    assert.equal(existsSync(join(dir, 'in')), false)
+    assert.equal(existsSync(log), false)
+  }
+  writeFileSync(join(incoming, peer), '')
+  assert.equal(collect('success', '6').status, 2)
+  assert.equal(existsSync(join(dir, 'in')), false)
+})
+
 test('only a first manual run on the reviewed main SHA can give the provider step a credential', () => {
   const file = name => readFileSync(join(here, '../../../.github', name), 'utf8')
   const live = file('workflows/groq-lab.yml')
@@ -426,6 +492,10 @@ test('only a first manual run on the reviewed main SHA can give the provider ste
   }
   assert.match(helpers[2], /digest-mismatch: error/)
   assert.match(helpers[2], /skip-decompress: true/)
+  assert.match(helpers[2], /id: download\n +uses: actions\/download-artifact@[^\n]+\n +continue-on-error: true/)
+  assert.match(helpers[2], /LAB_DOWNLOAD_OUTCOME: .*steps\.download\.outcome/)
+  assert.equal(helpers.join('\n').match(/continue-on-error:/g)?.length, 1)
+  assert.equal(helpers[1].match(/uses: \.\/\.github\/actions\/lab-get/g)?.length, 7)
   assert.match(helpers[3], /retention-days: 1\n/)
   assert.match(helpers[4], /report\.md[\s\S]*receipts\.json[\s\S]*test-results\.json/)
   assert.match(provider, /if: .*always\(\)[\s\S]*lab-provider\/api-\*\.json/)

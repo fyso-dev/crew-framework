@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { loadCases, UsageError } from '../lib/harness.mjs'
 import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
+import { explanation, inputFailure } from './diagnosis.mjs'
 import { errors, model, recordedLimits, reservationTokens, revisions, stages } from './chat/policy.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
@@ -118,7 +119,8 @@ function markdown({ experiment, actions, config, runs, compared, api }, item, te
     }).join(' → ') : 'Comparación incompleta. No relances una tarea incierta.',
     '', '## Pruebas por ejecución', '',
     ...tests.map((test, i) => '- ' + runs[i].arm + ' `' + test.runId + '` · suite visible ' + result(test.visible) +
-      ' · ' + Object.entries(test.external).map(([key, value]) => key + ' ' + result(value)).join(' · ')),
+      ' · ' + Object.entries(test.external).map(([key, value]) => key + ' ' + result(value)).join(' · ') +
+      (test.inputFailure ? ' · Primer desvío en invalid-input · ' + explanation(test.inputFailure) : '')),
     '', '## Evidencia y límites', '',
     '`receipts.json` contiene los intentos y la revisión de cada candidato. `test-results.json` contiene las pruebas del servicio y los controles externos de este par. Las suites generales de CI se informan por separado.',
     '', 'Sin dato significa que falta observación. Un veredicto favorable no garantiza aceptación. Esta muestra no demuestra un ahorro de intervenciones ni evalúa el handoff del panel, un PR real o un merge.', '',
@@ -161,11 +163,12 @@ export function exportEvidence(report, directory) {
   const tests = report.runs.map((run, i) => ({
     runId: runs[i].runId, commit: runs[i].commit, through: runs[i].through, visible: flag(run.visible),
     external: Object.fromEntries(Object.keys(item.acceptance).map(key => [key, flag(run.checks?.[key])])),
+    inputFailure: inputFailure(item.id, run),
   }))
   const evidence = { ...identity, config: {
     seed: item.base, harness: digest(config.harness), task: digest(config.task), criteria: digest(config.criteria),
     rubric: digest(config.rubric),
-    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive', 'oversized-review']),
+    provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive', 'invalid-input', 'oversized-review']),
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,
     version: /^codex-cli \d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(config.version) ? config.version : null,

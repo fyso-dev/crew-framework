@@ -11,7 +11,7 @@ import { grade } from '../evals/lab/cases/reservas/check.mjs'
 import { exportEvidence } from '../evals/lab/export.mjs'
 import { cleanup, harness, here, prepare, revision, sha } from '../evals/lab/isolation.mjs'
 import { install, model } from '../evals/lab/provider.mjs'
-import { compare, seal, totals } from '../evals/lab/report.mjs'
+import { compare, seal, summary, totals } from '../evals/lab/report.mjs'
 import { contract, measure } from '../evals/lab/run.mjs'
 
 const factory = fileURLToPath(new URL('..', import.meta.url))
@@ -197,6 +197,82 @@ test('independent acceptance rejects a collision despite a green suite and an ap
   assert.equal(results.tests[0].external['opaque-pairs'], false)
   assert.equal(results.tests[0].visible, true)
   for (const file of readdirSync(projected)) assert.doesNotMatch(readFileSync(join(projected, file), 'utf8'), /secret-marker/)
+})
+
+test('invalid-input records the first difference from the same acceptance pass and never copies the response', t => {
+  const box = prepare(item, { entries: [] })
+  t.after(() => cleanup(box))
+  execFileSync('git', ['apply', join(item.path, 'reference.patch')], { cwd: box.repo, env: box.env })
+  const reference = Object.fromEntries(item.task.files.map(name => [name, readFileSync(join(box.repo, name), 'utf8')]))
+  for (const [from, to, expected] of [
+    ['', '', null],
+    ['request ?? {}', 'request', { step: 1, kind: 'unusable' }],
+    ['value.trim()', 'value.length', { step: 7, kind: 'status' }],
+    ['Number.isSafeInteger', 'Number.isInteger', { step: 6, kind: 'status' }],
+    ['return { status: 400 }', 'if (request === null) stock--\n      return { status: 400 }', { step: 11, kind: 'status' }],
+    ['return { status: 400 }', 'if (request === null) stock++\n      return { status: 400 }', { step: 11, kind: 'balance' }],
+    ['return { status: 400 }', 'return request === null ? { status: 400, extra: "secret-marker" } : { status: 400 }',
+      { step: 1, kind: 'shape' }],
+  ]) {
+    const files = { ...reference, 'service.mjs': reference['service.mjs'].replace(from, to) }
+    const observed = []
+    const checks = grade(files, detail => observed.push(detail))
+    assert.deepEqual(observed, expected ? [expected] : [])
+    assert.deepEqual(Object.keys(checks).sort(), Object.keys(item.acceptance).sort())
+    assert.deepEqual(Object.keys(checks).filter(k => !checks[k]), expected ? ['invalid-input'] : [])
+  }
+})
+
+test('an unsafe quantity is visible on the CLI, in the sealed trial and the shareable report without a replay', t => {
+  const { invoke, root, out } = setup(t)
+  const report = invoke(['--fixture', 'invalid-input'], 1)
+  const expected = { step: 6, kind: 'status' }
+  const version = () => readdirSync(out).sort().map(file => [file, sha(readFileSync(join(out, file)))])
+  const before = version()
+  const dir = join(root, 'published')
+  const read = invoke([], 1, [cli, '--report', out, '--json', '--export', dir])
+  assert.deepEqual(read, report)
+  assert.deepEqual(version(), before)
+  assert.match(summary(read), /paso 6 · cantidad fuera del rango seguro/)
+  const tests = readJson(join(dir, 'test-results.json')).tests
+  for (const [i, run] of read.runs.entries()) {
+    assert.equal(run.accepted, false)
+    assert.equal(run.visible, true)
+    assert.equal(run.duplicates, 0)
+    assert.equal(run.reviews.at(-1).verdict, 'approved')
+    assert.equal(run.candidate.digest, run.reviews.at(-1).candidate)
+    assert.deepEqual(run.inputFailure, expected)
+    assert.deepEqual(tests[i].inputFailure, expected)
+    assert.equal(tests[i].through, run.through)
+    assert.deepEqual(Object.keys(tests[i].external).filter(k => !tests[i].external[k]), ['invalid-input'])
+  }
+  for (const name of ['report.html', 'report.md']) {
+    const content = readFileSync(join(dir, name), 'utf8')
+    assert.match(content, /paso 6 · cantidad fuera del rango seguro/)
+    assert.match(content, /código de respuesta inesperado/)
+  }
+  for (const [index, patch] of [
+    { inputFailure: { step: 6, kind: 'secret-marker' } },
+    { inputFailure: { step: 0, kind: 'status' } },
+    { inputFailure: { step: 12, kind: 'status' } },
+    { inputFailure: { step: 6, kind: 'balance' } },
+    { inputFailure: { step: 6, kind: 'toString' } },
+    { inputFailure: { step: '6', kind: 'status' } },
+    { inputFailure: undefined },
+    { accepted: true },
+    { accepted: null },
+    { reason: 'check-exhausted' },
+    { checks: { 'invalid-input': true } },
+    { reviews: [] },
+    { reviews: [{ verdict: 'approved', candidate: sha('another tree') }] },
+  ].entries()) {
+    const changed = structuredClone(read)
+    Object.assign(changed.runs[0], patch)
+    const path = join(root, 'sanitized-' + index)
+    exportEvidence(changed, path)
+    assert.equal(readJson(join(path, 'test-results.json')).tests[0].inputFailure, null)
+    for (const file of readdirSync(path)) assert.doesNotMatch(readFileSync(join(path, file), 'utf8'), /secret-marker/)
+  }
 })
 
 // Mutate only the simulated worker's answer, leaving the graded case and its seed intact.

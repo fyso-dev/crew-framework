@@ -74,12 +74,28 @@ function regression(source, tests) {
   return !isDeepStrictEqual(exercise(original, tests), expected)
 }
 
-export function grade(files) {
+// Keep only the first observable difference, never the request, response or
+// exception. The last step checks state after ten rejected requests.
+function describe(actual, expected) {
+  if (!Array.isArray(actual)) return
+  const index = expected.findIndex((value, i) => !isDeepStrictEqual(value, actual[i]))
+  if (index < 0) return
+  const value = actual[index]
+  const kind = value == null ? 'unusable' :
+    typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'status') ? 'shape' :
+    value.status !== expected[index].status ? 'status' :
+    Object.hasOwn(expected[index], 'remaining') && value.remaining !== expected[index].remaining ? 'balance' : 'shape'
+  return { step: index + 1, kind }
+}
+
+export function grade(files, observeInputFailure) {
   const source = files['service.mjs']
   const results = {}
   const actual = exercise(source, scenarios)
   for (const [index, test] of scenarios.entries()) {
-    results[test.id] = isDeepStrictEqual(actual[index], test.steps.map(step => step[1]))
+    const expected = test.steps.map(step => step[1])
+    results[test.id] = isDeepStrictEqual(actual[index], expected)
+    if (test.id === 'invalid-input' && !results[test.id]) observeInputFailure?.(describe(actual[index], expected))
   }
   results.regression = regression(source, JSON.parse(files['regression.json']))
   const docs = files['README.md']

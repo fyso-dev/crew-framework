@@ -10,7 +10,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    # A listed ID can be missing at download time. The required collector
+    # checks the original outcome before it can deliver any bytes.
+    - id: download
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      continue-on-error: true
       with:
         pattern: ${{ env.LAB_PEER }}
         path: ${{ env.LAB_INCOMING }}
@@ -20,4 +24,5 @@ runs:
       env:
         SLOT: ${{ inputs.slot }}
         POLL: ${{ inputs.poll }}
+        LAB_DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
       run: node factory/evals/lab/chat/relay.mjs collect "$SLOT" "$POLL"

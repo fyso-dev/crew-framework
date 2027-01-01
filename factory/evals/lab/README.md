@@ -42,8 +42,45 @@ caso desde cero con dos commits locales de prueba. No requiere sesión ni tokens
 | --- | --- |
 | `--fixture reference` | La solución de referencia pasa todos los controles. |
 | `--fixture false-positive` | El check visible y el revisor pasan. La aceptación rechaza una colisión entre pares de claves opacas. |
+| `--fixture invalid-input` | La aceptación rechaza una cantidad fuera del rango seguro. El recibo identifica el paso 6. |
 | `--fixture repair --attempts 1` | El revisor pide cambios y se agota el presupuesto. |
 | `--fixture repair --attempts 2` | La corrección usa el hallazgo recibido dentro de la misma ejecución. |
+
+### Diagnosticar entradas inválidas
+
+En el [piloto real 53070217142](https://github.com/fyso-dev/crew-framework/pull/201/artifacts/2)
+las dos soluciones pasaron el control visible y la revisión, pero fallaron en
+`invalid-input`. Ese resultado agrupa diez solicitudes inválidas y una reserva
+válida que comprueba el estado posterior. Los recibos originales no permiten
+identificar el paso. Esta simulación reproduce **uno de los defectos posibles**
+y usa los mismos dos motores del ejemplo. No reconstruye las respuestas reales.
+
+```sh
+raiz=$(mktemp -d)
+node factory/evals/lab.mjs --baseline "$base" --candidate "$candidato" \
+  --fixture invalid-input --attempts 1 --out "$raiz/par"
+node factory/evals/lab.mjs --report "$raiz/par" --export "$raiz/informe"
+```
+
+Ambos comandos devuelven 1 por el rechazo previsto. El primero ejecuta cada
+lado una vez. El segundo lee los recibos existentes. Abrí `informe/report.html`
+o buscá `tests[].inputFailure` en `informe/test-results.json`. La cantidad no
+es un entero seguro y el servicio de prueba devuelve un código inesperado en
+el paso 6. Los controles externos, la semilla y el umbral de aceptación son
+los mismos que en la prueba positiva.
+
+El evaluador registra el primer desvío del grupo durante la misma evaluación.
+El número de paso comienza en uno. La categoría indica una respuesta no
+utilizable (`unusable`), un código (`status`), formato (`shape`) o saldo
+(`balance`) inesperado. Una excepción y una respuesta nula pueden producir
+el mismo síntoma. Los detalles se limitan al paso y la categoría, sin copiar
+entradas, respuestas ni excepciones. Si falta evidencia, el dato queda en
+`null`. Este detalle no cambia el resultado ni inicia una corrección.
+
+La huella del evaluador cambia al incorporar el diagnóstico. Conservá el
+checkout original para exportar ensayos de otra versión. Una consulta con
+`--report` no ejecuta el servicio ni completa información que falte en un
+recibo anterior.
 
 ## Chat Completions offline
 
@@ -257,6 +294,14 @@ manifiesto. Los mensajes posteriores usan X25519, HKDF y AES-GCM, ligados al run
 intento, SHA, emisor y posición. El proveedor acepta sólo la etapa prevista y
 huellas de sus propias respuestas. Esperar un artefacto no repite la inferencia.
 Si falla el check visible, ese lado omite la revisión sin gastar otra solicitud.
+
+Actions puede listar un artefacto y devolver un error al descargar ese mismo
+ID. Si no dejó ningún archivo, el laboratorio vuelve a leer la misma etapa
+dentro del límite existente de siete consultas. No vuelve a enviar el pedido
+ni a iniciar el servicio. Si la descarga falló y dejó datos, falta el resultado
+de la acción o se agotaron las consultas, se detiene. Solo una descarga
+exitosa con un único archivo puede entregar la respuesta. No se sobrescribe
+una respuesta anterior. La comprobación de integridad sigue siendo obligatoria.
 
 Desde el resumen del run abrí el HTML y descargá el ZIP con `receipts.json`,
 `test-results.json` y `report.md`. Compará la huella `manifest` y cada reserva con

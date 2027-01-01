@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJson, UsageError } from '../lib/harness.mjs'
 import { fingerprint, save } from './isolation.mjs'
+import { explanation, inputFailure } from './diagnosis.mjs'
 import { budgetFor, hash, model, recordedLimits, stages, thread } from './chat/policy.mjs'
 
 const unknown = { interventions: null, avoidable: null, rescues: null, humanSeconds: null }
@@ -224,8 +225,10 @@ export function summary(report) {
   }
   for (const run of report.runs) {
     const failed = Object.entries(run.checks ?? {}).filter(([, pass]) => !pass).map(([id]) => id)
+    const detail = inputFailure(config.case, run)
     lines.push([run.arm + ' ' + run.repeat, run.commit, 'Factory ' + field(run.phase),
       run.reason + (failed.length ? ' (' + failed.join(', ') + ')' : ''), run.elapsedMs == null ? 'tiempo sin dato' : run.elapsedMs + ' ms',
+      ...(detail ? ['invalid-input · ' + explanation(detail)] : []),
       ...(config.provider === 'groq' ? ['espera por cuota (ms) ' + field(run.quotaWaitMs),
         'tiempo sin pausa por cuota (ms) ' + field(run.withoutQuotaWaitMs)] : []),
       'reintentos ' + field(run.retries), 'intervenciones ' + field(run.interventions),

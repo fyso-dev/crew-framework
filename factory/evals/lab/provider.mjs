@@ -79,6 +79,7 @@ function simulate({ patches, scenario, finding }, role, prompt, slot) {
     } else {
       apply(join(patches, 'reference.patch'))
       if (['false-positive', 'repair'].includes(scenario)) apply(join(patches, 'negative.patch'))
+      if (scenario === 'invalid-input') apply(join(patches, 'invalid-input.patch'))
     }
     text = 'Fixture'
   }

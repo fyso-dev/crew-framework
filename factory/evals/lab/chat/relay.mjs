@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { actionIdentity } from './channel.mjs'
@@ -57,19 +57,29 @@ async function relay() {
     appendFileSync(env.GITHUB_ENV, 'LAB_PEER=' + peer + '\nLAB_INCOMING=' + incoming + '\n')
     pending('yes')
   } else if (mode === 'collect') {
+    const outcome = env.LAB_DOWNLOAD_OUTCOME
+    const target = join(base, 'in', peer)
+    if (env.LAB_PENDING !== 'yes' || env.LAB_PEER !== peer || env.LAB_INCOMING !== incoming || existsSync(target) ||
+        !['success', 'failure'].includes(outcome) || !/^[0-6]$/.test(process.argv[4])) throw Error()
     const entries = existsSync(incoming) ? readdirSync(incoming) : []
+    // A transient lookup failure with no local bytes uses the existing
+    // polling budget. A failed download with any bytes is never consumed.
     if (entries.length === 0) {
       const poll = Number(process.argv[4])
       const ms = [2000, 6000, 15000, 22000, 30000, 40000][poll]
       if (!ms || existsSync(done)) throw Error()
+      if (outcome === 'failure') console.log('Artefacto sin descargar. Se repetirá solo la lectura de esta etapa.')
       await delay(ms)
       return
     }
+    if (outcome !== 'success' || entries.length !== 1) throw Error()
     const file = join(incoming, entries[0])
     const stat = lstatSync(file)
-    if (entries.length !== 1 || !stat.isFile() || stat.size > 128 * 1024) throw Error()
+    if (!stat.isFile() || stat.size === 0 || stat.size > 128 * 1024) throw Error()
     mkdirSync(join(base, 'in'), { mode: 0o700, recursive: true })
-    renameSync(file, join(base, 'in', peer))
+    // Atomically publish the verified frame. Never replace an earlier one.
+    linkSync(file, target)
+    unlinkSync(file)
     pending('no')
   } else throw Error()
 }

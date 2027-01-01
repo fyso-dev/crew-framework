@@ -579,6 +579,11 @@ En PRs relevantes, Actions ofrece el HTML como descarga directa y la evidencia e
 un ZIP, identificados por ejecución, intento y SHA del head. El laboratorio
 solo está disponible en el código fuente.
 
+Con `--fixture invalid-input`, la suite visible y la revisión aprueban un
+defecto programado. El evaluador independiente rechaza ambas soluciones y
+el informe identifica el primer paso que falló. La [guía de diagnóstico](evals/lab/README.md#diagnosticar-entradas-inválidas)
+explica cómo reproducirlo sin inferencia.
+
 Para ensayar Chat Completions sin red de proveedor ni credenciales, usá
 `node evals/chat.mjs --offline "$DESTINO"` en Linux con Docker local.
 La [guía](evals/lab/README.md#chat-completions-offline) explica los dos motores
