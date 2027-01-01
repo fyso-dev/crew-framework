@@ -2784,7 +2784,7 @@ async function replaceDaguRun(state,run,cause = 'Dagu returned an unexpected che
   run.reason = ''
   await writeJson(file(state,run.task),run)
   // Nothing waits for the old run. What cannot be ended stays in Dagu, where it executes nothing.
-  await endDagu(state,{dagu:old,jobId}).catch(() => {})
+  await endDagu(state,{dagu:old,jobId}).catch(fallback('retired Dagu run cleanup'))
 }
 
 function noteCompletion(run, item, status, reason) {

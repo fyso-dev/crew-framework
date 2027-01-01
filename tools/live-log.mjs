@@ -75,10 +75,20 @@ export async function liveLogPosition(state) {
 
 const launched = launch => Date.parse(launch.spawnedAt ?? launch.at)
 
-async function firstTime(part) {
-  const buffer = Buffer.alloc(Math.min(part.info.size, 128))
-  await part.handle.read(buffer, 0, buffer.length, 0)
+async function recordTime(part, offset = 0) {
+  const buffer = Buffer.alloc(Math.min(part.info.size - offset, 128))
+  await part.handle.read(buffer, 0, buffer.length, offset)
   return Date.parse(buffer.toString('utf8').split('  ')[0])
+}
+
+async function legacyMayUseArchive(archive, launch) {
+  const start = launched(launch)
+  const skew = start - archive.info.mtimeMs
+  if (skew <= 0) return true
+  const offset = launch.liveLogOffset
+  // Only trust a small mtime discrepancy when the record at the saved offset corroborates the launch time.
+  return skew <= 10 && Number.isSafeInteger(offset) && offset >= 0 && offset < archive.info.size &&
+    Math.abs(await recordTime(archive, offset) - start) <= 10
 }
 
 /**
@@ -96,9 +106,9 @@ export const readLiveSince = (state, launch) => withLiveSegments(state, async ({
   if (id) found = current?.id === id ? await from(current, offset) : archive?.id === id ? await both() : null
   else if (!archive) found = await from(current, offset)
   // Nothing was written to the archived segment after this launch: it started after the rotation.
-  else if (launched(launch) > archive.info.mtimeMs) found = await from(current, offset === archive.info.size ? 0 : offset)
+  else if (!await legacyMayUseArchive(archive, launch)) found = await from(current, offset === archive.info.size ? 0 : offset)
   // The archived segment began after this launch: the one it refers to is gone.
-  else if (await firstTime(archive) > launched(launch)) found = null
+  else if (await recordTime(archive) > launched(launch)) found = null
   else found = await both()
   return found === null ? null : found.toString('utf8')
 })
@@ -106,7 +116,7 @@ export const readLiveSince = (state, launch) => withLiveSegments(state, async ({
 /** Whether a launch still depends on the archived segment, which the next rotation would delete. */
 export const launchInArchive = (state, launch) => withLiveSegments(state, async ({archive}) => {
   if (!archive) return false
-  return launch.liveLogFile ? launch.liveLogFile === archive.id : launched(launch) <= archive.info.mtimeMs
+  return launch.liveLogFile ? launch.liveLogFile === archive.id : await legacyMayUseArchive(archive, launch)
 })
 
 /** The last `limit` bytes across both segments, and whether older text was left out. */

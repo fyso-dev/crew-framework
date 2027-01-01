@@ -243,7 +243,7 @@ export async function withMutex(state, name, work, {identity = processIdentity} 
     }
     if (!held) throw fail('Operator state is busy', 503)
     // An older Crew process still running takes any lock that has not changed for 5 s.
-    const refresh = () => utimes(lock, new Date(), new Date()).catch(() => {})
+    const refresh = () => utimes(lock, new Date(), new Date()).catch(fallback('operator mutex heartbeat'))
     await refresh()
     heartbeat = setInterval(refresh, 1000).unref()
     // Prepared directories of waiters that died before they could acquire.

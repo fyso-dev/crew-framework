@@ -124,6 +124,10 @@ test('a launch still finds its records after a rotation, and only its own', asyn
   assert.equal(await readLiveSince(state,launch),own + 'later\n')
   // Written before records carried the identity of their segment.
   const legacy = {liveLogOffset:launch.liveLogOffset, spawnedAt}
+  const archive = join(state,'history','live.log.1')
+  // Filesystem mtime can lag the wall-clock timestamp in the record.
+  const slightlyEarlier = new Date(Date.parse(spawnedAt) - 2)
+  await utimes(archive,slightlyEarlier,slightlyEarlier)
   assert.equal(await readLiveSince(state,legacy),own + 'later\n')
   // Written by an older Crew after the rotation: it refers to the current segment.
   await utimes(join(state,'history','live.log.1'),new Date('2020-06-01'),new Date('2020-06-01'))
