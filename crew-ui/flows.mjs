@@ -1063,8 +1063,9 @@ async function check(state, run) {
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
       !await readLaunchRecord(state,run.session,run.sessionId))
     return stop(state,run,staleHead,true)
-  const {error,launch,id,exit} = await stageReceipt(state,run,job)
-  if (error) return stop(state,run,error)
+  let receipt = await stageReceipt(state,run,job)
+  if (receipt.error) return stop(state,run,receipt.error)
+  const {launch,id,exit} = receipt
   run.sessionId = id
   if (run.status !== 'running') {
     run.status = 'running'
@@ -1074,9 +1075,20 @@ async function check(state, run) {
   if (!exit || exit.status === 'running') {
     const live = await processIdentity(launch.pid)
     if (live && (!launch.started || live.started === launch.started)) return
+    // No identity for a pid that exists means ps failed: unknown until the next pass.
+    if (!live && pidExists(launch.pid)) return
+    // The stage can log its exit and end after the log was read.
+    receipt = await stageReceipt(state,run,job)
+    if (receipt.error) return stop(state,run,receipt.error)
   }
-  if (exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
-  return acceptOutput(state,run,{launch,exit})
+  if (receipt.exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
+  return acceptOutput(state,run,receipt)
+}
+
+// Signal 0 only asks whether the pid exists. EPERM means it does, under another user.
+function pidExists(pid) {
+  try { return pid > 1 && process.kill(pid,0) }
+  catch (error) { return error.code === 'EPERM' }
 }
 
 const offset = value => Number.isSafeInteger(value) && value >= 0
