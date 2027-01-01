@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { explanation } from './diagnosis.mjs'
 
 const escape = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
@@ -70,6 +71,10 @@ function comparison(pair, tests, item, multiple) {
   const checks = table('Prueba', [
     ['Suite visible del servicio', run => verdict(result(run).visible)],
     ...Object.entries(item.acceptance).map(([key, label]) => [escape(label), run => verdict(result(run).external[key])]),
+    ...(pair.some(run => result(run).external['invalid-input'] === false) ? [
+      ['Primer desvío al validar entradas', run => result(run).inputFailure
+        ? escape(explanation(result(run).inputFailure)) : unknown],
+    ] : []),
   ])
   return { metrics, checks }
 }

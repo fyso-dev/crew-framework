@@ -1,0 +1,1 @@
+- The [Factory lab](factory/evals/lab/README.md#diagnosticar-entradas-inválidas) records which invalid-input check first failed, without storing the service response or running it again. A new offline fixture reproduces an unsafe quantity.

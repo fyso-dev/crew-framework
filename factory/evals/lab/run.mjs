@@ -98,7 +98,8 @@ async function run(box, item, task, config, live, trial) {
   if (typeof evidence === 'string') return evidence
   const { captured, workspace } = evidence
   const { grade } = await import(pathToFileURL(join(item.path, 'check.mjs')))
-  const checks = grade(readFiles(workspace.cwd, task.files))
+  let inputFailure
+  const checks = grade(readFiles(workspace.cwd, task.files), detail => { inputFailure = detail })
   requireSameCandidate(captured, captureCandidate(workspace))
   if (!checks || !Object.keys(checks).length ||
       !isDeepStrictEqual(Object.keys(checks).sort(), Object.keys(item.acceptance).sort()) ||
@@ -106,6 +107,7 @@ async function run(box, item, task, config, live, trial) {
     return 'acceptance-unconfirmed'
   }
   trial.checks = checks
+  if (item.id === 'reservas' && checks['invalid-input'] === false && inputFailure) trial.inputFailure = inputFailure
   trial.accepted = Object.values(checks).every(Boolean)
   return trial.accepted ? 'accepted' : 'acceptance-failed'
 }

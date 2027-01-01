@@ -16,7 +16,7 @@ const help = 'Laboratorio de Crew Factory\n' + [
   'node factory/evals/lab.mjs --report <directorio> [--observations <archivo>] [--export <directorio nuevo>]',
   '  --repo <directorio>    Checkout de Crew con los dos commits locales confiables',
   '  --case <id>            Requerimiento versionado (reservas)',
-  '  --fixture <escenario>  reference (predeterminado), false-positive o repair. Sin inferencia',
+  '  --fixture <escenario>  reference (predeterminado), false-positive, invalid-input o repair. Sin inferencia',
   '  --repeat <n>           De 1 a 10 pares simulados, alternando el orden',
   '  --live                 Consume inferencia con Codex. Un par, por defecto hasta 3 llamadas por lado',
   '  --attempts <n>         1 o 2 intentos por lado (1 real, 2 simulados). Con 2 hay hasta 5 llamadas',
@@ -61,7 +61,7 @@ function options(args) {
   if (values.help) return values
   if (values.report && Object.keys(values).every(key => ['report', 'observations', 'json', 'export'].includes(key))) return values
   if (!values.baseline || !values.candidate || !values.out || values.observations !== undefined || values.export !== undefined ||
-      values.report !== undefined || !['reference', 'false-positive', 'repair'].includes(values.fixture ?? 'reference')) {
+      values.report !== undefined || !['reference', 'false-positive', 'invalid-input', 'repair'].includes(values.fixture ?? 'reference')) {
     throw new UsageError(help)
   }
   if (values.live && (process.env.CI || process.env.GITHUB_ACTIONS || values.fixture !== undefined || values.repeat !== undefined)) {
