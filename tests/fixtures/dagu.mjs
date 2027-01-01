@@ -58,6 +58,8 @@ function simulator({port,password}) {
     missingReads:0,
     missingReadsAfterMutation:0,
     inspect:details => details,
+    // Runs Dagu has lost for good, by run ID.
+    hidden:() => false,
   }
   const fetch = async (input,init) => {
     if (control.offline) throw TypeError('Dagu fixture is offline')
@@ -93,6 +95,7 @@ function simulator({port,password}) {
       if (!subresource) {
         assert.equal(request.method,'GET')
         assert.equal(url.search,'')
+        if (control.hidden(id)) return failure(404,'DAG run not found')
         if (control.missingReads) {
           control.missingReads--
           return failure(404,'DAG run not found')

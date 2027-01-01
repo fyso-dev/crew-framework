@@ -158,6 +158,28 @@ test('native delivery evidence stays bound to the verified stages and PR when th
   assert.deepEqual(await p.delivery(),{review,qa})
 })
 
+for (const proof of ['a green verified head','a changed head']) {
+  test('a strict pull request flow whose Dagu run is lost, with '+proof,async t => {
+    const p = await fixture(t)
+    await startFlow(p.options)
+    const [{dagRunId:first}] = p.dagu.starts
+    // Crew accepts the stage while Dagu is away, then finds the run gone.
+    await p.tick(() => { p.dagu.offline = true })
+    if (proof === 'a changed head') await p.update(data => {
+      data.node.content.headRefOid = changed
+      data.node.content.commits.nodes[0].commit.oid = changed
+    })
+    p.dagu.offline = false
+    p.dagu.hidden = id => id === first
+    await advanceFlows(p.state)
+    const run = await p.view()
+    const green = proof === 'a green verified head'
+    assert.deepEqual([run.status,run.step],green ? ['queued',2] : ['blocked',1])
+    assert.equal(run.timeline.filter(event => event.event === 'dagu-reconciled').length,green ? 1 : 0)
+    assert.equal(p.dagu.starts.length,green ? 2 : 1)
+  })
+}
+
 test('the audit can recognize an actual strict scheduler receipt only on its final PR head',async t => {
   const stages = steps.slice(0,3)
   const p = await fixture(t,stages)
