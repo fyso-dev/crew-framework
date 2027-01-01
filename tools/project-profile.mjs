@@ -133,22 +133,24 @@ function validateFactory(config, flow) {
   if (config.factoryOnly !== undefined && typeof config.factoryOnly !== 'boolean') refuse('Invalid factoryOnly')
   const policy = value => {
     ownKeys(value, ['task','pullRequest'], 'Factory repository policy')
-    if (!plain(value.task)) refuse('Missing Factory task policy')
+    const hasTask = Object.hasOwn(value,'task')
+    const hasPullRequest = Object.hasOwn(value,'pullRequest')
+    if (!hasTask && !hasPullRequest) refuse('Missing Factory task or pull request policy')
     const validTask = task => {
       ownKeys(task, ['scope','files','checks','workflow','persistCodexSessions','rolePrompts','context','compressContext','pullRequest'], 'Factory task')
       if (task.workflow) ownKeys(task.workflow, ['mode','worker','maxAttempts','blocks','flow'], 'Factory workflow')
       // Native taskPolicy is pure: it validates declarations without running checks or using credentials.
       taskPolicy(task)
     }
-    validTask(value.task)
-    if (value.pullRequest !== undefined) {
+    if (hasTask) validTask(value.task)
+    if (hasPullRequest) {
       ownKeys(value.pullRequest, ['task'], 'Factory validation policy')
       validTask(value.pullRequest.task)
       if (!value.pullRequest.task.pullRequest) refuse('Missing pull request policy')
     }
   }
   if (config.repositories !== undefined) {
-    if (!plain(config.repositories) || !Object.keys(config.repositories).length || config.task || config.pullRequest)
+    if (!plain(config.repositories) || !Object.keys(config.repositories).length || Object.hasOwn(config,'task') || Object.hasOwn(config,'pullRequest'))
       refuse('Invalid Factory repository policies')
     for (const [name, value] of Object.entries(config.repositories)) {
       if (!name.split('/').every(safeName)) refuse('Invalid Factory repository key')
@@ -157,7 +159,7 @@ function validateFactory(config, flow) {
     if (config.defaultRepository !== undefined && !Object.hasOwn(config.repositories, config.defaultRepository))
       refuse('Unknown Factory default repository')
   } else {
-    policy({task:config.task,...(config.pullRequest ? {pullRequest:config.pullRequest} : {})})
+    policy(Object.fromEntries(Object.entries(config).filter(([name]) => ['task','pullRequest'].includes(name))))
     if (config.defaultRepository !== undefined) refuse('Default repository needs repository policies')
   }
   if (config.defaultFlow !== undefined && (!safeName(config.defaultFlow) || !Object.hasOwn(flow,config.defaultFlow)))

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { exportProfile, previewProfile, stageProfile, validateProfile } from '../tools/project-profile.mjs'
+import { pullRequestPolicy, validation } from '../factory/test-support/flow.js'
 
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
 const framework = readFileSync(new URL('../VERSION',import.meta.url),'utf8').trim()
@@ -123,6 +124,57 @@ test('repository defaults remain implicit in proposals and equivalent native pol
   native.repositories[0].path = 'different-checkout'
   write(join(state,'repositories.json'),native)
   assert.equal(fileStatus(JSON.parse(command(source,['preview',out]))),'conflict')
+})
+
+test('native Factory development and pull request policies transfer independently or together', t => {
+  const {root,source,dest,state} = fixture(t)
+  const task = {scope:{allow:['src/**'],protected:['package.json']},checks:[['npm','test']]}
+  const pullRequest = {task:{...task,pullRequest:pullRequestPolicy(),workflow:{flow:validation()}}}
+  const cases = [
+    {task}, {pullRequest}, {task,pullRequest},
+    {repositories:{'example/app':{task},'example/service':{pullRequest}}},
+    {repositories:{'example/app':{pullRequest}},defaultRepository:'example/app'},
+    {repositories:{'example/app':{task,pullRequest}}},
+  ]
+  for (const [index,policy] of cases.entries()) {
+    write(join(state,'factory.json'),policy)
+    const profile = JSON.parse(command(source,['export']))
+    assert.deepEqual(profile.configuration['factory.json'],policy)
+    const out = join(root,'policy-'+index+'.json')
+    const candidate = join(root,'policy-'+index)
+    write(out,profile)
+    assert.equal(JSON.parse(command(dest,['preview',out])).activated,false)
+    assert.equal(JSON.parse(command(dest,['stage',out,'--out',candidate])).activated,false)
+    assert.deepEqual(parse(join(candidate,'factory.proposed.json')),policy)
+    assert.equal(existsSync(join(dest,'.crew')),false)
+  }
+  const profile = exportProfile(source,framework)
+  const malformed = [
+    {}, {task:null}, {pullRequest:null}, {pullRequest:{}}, {pullRequest:{task:null}},
+    {pullRequest:{task}}, {task:null,pullRequest}, {task,pullRequest:null},
+    {task,pullRequest:{task:{...pullRequest.task,pullRequest:null}}},
+    {task,pullRequest:{...pullRequest,extra:true}},
+    {repositories:null}, {repositories:{}}, {repositories:{'example/app':null}},
+    {repositories:{'example/app':{}}}, {repositories:{'example/app':{pullRequest:null}}},
+    {repositories:{'example/app':{task:null,pullRequest}}},
+    {repositories:{'example/app':{task,pullRequest:null}}},
+    {repositories:{'example/app':{pullRequest:{task}}}},
+    {repositories:{'example/app':{pullRequest}},task:null},
+    {repositories:{'example/app':{pullRequest}},pullRequest:null},
+    {repositories:{'example/app':{pullRequest}},defaultRepository:'example/missing'},
+  ]
+  for (const [index,policy] of malformed.entries()) {
+    const input = structuredClone(profile)
+    input.configuration['factory.json'] = policy
+    assert.throws(()=>validateProfile(input,framework),/Factory declaration/,`case ${index}`)
+    const candidate = join(root,'malformed-'+index)
+    assert.throws(()=>stageProfile(dest,framework,input,candidate),/Factory declaration/,`case ${index}`)
+    assert.equal(existsSync(candidate),false)
+  }
+  write(join(state,'factory.json'),{task,pullRequest:null})
+  const rejected = spawnSync(process.execPath,[cli,'profile','export'],{cwd:source,encoding:'utf8'})
+  assert.equal(rejected.status,1)
+  assert.equal(rejected.stdout,'')
 })
 
 test('preview detects collision without showing or overwriting local values', t => {
