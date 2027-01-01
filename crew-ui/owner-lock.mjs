@@ -13,7 +13,7 @@ export function pidMayBeAlive(pid) {
 }
 
 export async function claimOwnerMayBeAlive(pid, hash, identity) {
-  const owner = await identity(pid)
+  const owner = await identity(pid, live => startHash(live.started) === hash)
   if (owner?.started && hash !== missingStartHash) return startHash(owner.started) === hash
   // A failed ps lookup cannot prove the owner exited. Signal 0 checks only
   // whether the PID still exists, without interrupting a running job.

@@ -47,6 +47,8 @@ A sandboxed caller can only use the CLI if it can write `.crew/` (and, for `curr
 
 `crew ui --claude` (single project or `--global`) and the Etendo `--claude` server run the scheduler on start and every 5 seconds. The regular global server covers every saved project, including those without an open tab. Other UI modes never dispatch. `CREW_SCHEDULER=0` turns it off.
 
+A server scans for due work one pass at a time: a tick that arrives while a scan is in flight starts nothing. Dispatches that are still running do not hold up later scans. This guard is per server; atomic claims keep several servers from dispatching the same job.
+
 In DEV, enable the scheduler separately for each project. Inspect **Flujos** for overdue work and steps without an active reservation before choosing **Iniciar programador**. Use `crew schedule cancel <id>` to withdraw a specific pending job when authorized. A server reload under the same DEV supervisor keeps the project's setting. Restarting the supervisor resets it to paused. Jobs remain on disk.
 
 **Without such a server nothing runs.** Overdue one-shot jobs are still eligible when a server next starts. For a series within its date range, Crew uses the latest overdue occurrence and skips older ones. Once the inclusive end date has passed, no new conversation starts for the series.

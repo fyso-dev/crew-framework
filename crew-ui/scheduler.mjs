@@ -22,7 +22,7 @@ import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
 } from './operator.mjs'
 import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
-import { processIdentity } from './processes.mjs'
+import { processIdentity, processSnapshot } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { logError } from './flow-errors.mjs'
 import { applyRetention } from './retention.mjs'
@@ -444,15 +444,16 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
-export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard, ensureDagu}) {
+export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, flowIdentity, boardGate = checkBoard, ensureDagu, scanned}) {
   const waits = advanceCiWaits(state,{now,ensureDagu}).catch(error => logError('unable to inspect CI waits',error))
-  try { await runScheduledJobs({state,workspace,dispatch,now,identity,boardGate,ensureDagu}) }
+  try { await runScheduledJobs({state,workspace,dispatch,now,identity,flowIdentity,boardGate,ensureDagu,scanned}) }
   finally { await waits }
 }
 
-async function runScheduledJobs({state, workspace, dispatch, now, identity, boardGate, ensureDagu}) {
+/** Recovers dead claims, advances flows and returns the ids of the due jobs. */
+async function scanJobs({state, now, identity, flowIdentity, ensureDagu}) {
   await recover(state, identity)
-  await advanceFlows(state,ensureDagu).catch(error => logError('unable to inspect flows',error))
+  await advanceFlows(state,ensureDagu,{identity:flowIdentity}).catch(error => logError('unable to inspect flows',error))
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)
@@ -466,6 +467,14 @@ async function runScheduledJobs({state, workspace, dispatch, now, identity, boar
     })
     if (damaged || await ready(state, job, now())) ids.push(match[1])
   }
+  return ids
+}
+
+async function runScheduledJobs({state, workspace, dispatch, now, identity, flowIdentity, boardGate, ensureDagu, scanned}) {
+  let ids
+  // `scanned` runs when the scan ends, also when it throws, and before any dispatch is awaited.
+  try { ids = await scanJobs({state,now,identity,flowIdentity,ensureDagu}) }
+  finally { scanned?.() }
   await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate})))
 }
 
@@ -519,18 +528,22 @@ export function startScheduler({state, workspace, dispatch, intervalMs = 5000, n
       .catch(error => console.error(`Crew retention: ${error.message}`)).finally(() => running.delete(pass))
     running.add(pass)
   }
-  let reported = false
+  let reported = false, scanning
   const tick = () => {
-    const pass = runDue({state, workspace, dispatch, now, boardGate, ensureDagu:dagu?.ensure}).catch(error => {
+    if (scanning) return scanning
+    // Called only after the scan has awaited, so always after `scanning` is set below.
+    const scanned = () => { scanning = undefined }
+    const identity = processSnapshot()
+    const pass = runDue({state, workspace, dispatch, now, boardGate, identity, flowIdentity:identity, ensureDagu:dagu?.ensure, scanned}).catch(error => {
       if (!reported) console.error(`Crew scheduler: ${error.message}`)
       reported = true
     }).finally(() => running.delete(pass))
     running.add(pass)
-    return pass
+    return scanning = pass
   }
   retain()
   tick()
-  // Passes may overlap (an operator turn takes minutes); atomic claims keep them from sharing a job.
+  // Scans never overlap. Dispatches may (an operator turn takes minutes); atomic claims keep them from sharing a job.
   const timer = setInterval(tick, intervalMs)
   timer.unref()
   const housekeeping = setInterval(retain, retentionMs)

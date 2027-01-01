@@ -1158,7 +1158,7 @@ async function check(state, run, identity = processIdentity) {
     await writeRun(state,run)
   }
   if (!exit || exit.status === 'running') {
-    const live = await identity(launch.pid)
+    const live = await identity(launch.pid, found => !launch.started || found.started === launch.started)
     if (live && (!launch.started || live.started === launch.started)) return
     // `ps` answers null also when it fails. A pid that is still there is not proof that the stage ended.
     if (!live && pidExists(launch.pid))

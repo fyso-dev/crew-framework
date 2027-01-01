@@ -952,6 +952,39 @@ test('an enabled scheduler starts Dagu on demand and drains its own service', as
   assert.deepEqual(events,['stop','ensure','stop','stop'])
 })
 
+test('a slow scan never has a second one beside it', async t => {
+  const p = await project(t)
+  p.dagu.offline = true
+  await startFlow(p.options)
+  let calls = 0, active = 0, most = 0, release
+  const held = new Promise(done => { release = done })
+  const scheduler = startScheduler({
+    state:p.state, intervalMs:10, now:() => 0, dispatch:assert.fail,
+    dagu:{ensure:async () => {
+      calls++
+      most = Math.max(most,++active)
+      await held
+      p.dagu.offline = false
+      active--
+    },stop:() => {}},
+  })
+  // Stop before any cleanup hook: hooks run in order, so the workspace removal
+  // would race a scan, and its failure would skip the hooks that restore mocks.
+  try {
+    for (let waited = 0; !calls && waited < 15000; waited += 10) await delay(10)
+    await delay(100)
+    assert.equal(scheduler.tick(),scheduler.tick(),'a tick during a scan returns the pass in flight')
+    assert.deepEqual([calls,most],[1,1])
+    release()
+    for (let waited = 0; calls < 2 && waited < 15000; waited += 10) await delay(10)
+    assert.ok(calls >= 2,'a later tick scans again')
+    assert.equal(most,1)
+  } finally {
+    release()
+    await scheduler.stop()
+  }
+})
+
 test('a Dagu outage longer than the capacity deadline preserves the queued attempt', async t => {
   const p = await project(t)
   const queued = await startFlow(p.options)
