@@ -271,6 +271,15 @@ de que expiren a los 14 días. Ante un
 corte, cotejá horarios UTC, tokens y respuestas con los registros de Groq antes
 de decidir. Tiempo de runners y almacenamiento de Actions se controlan aparte.
 
+## Respaldo manual con Workers AI
+
+La [guía de conexión](standby/README.md) describe el control de catálogo de
+solo lectura, el recibo y los límites de una prueba mínima opcional. El
+control tiene su propio workflow manual en `main` y secretos separados.
+No cambia el proveedor de una pareja en curso. Para evaluar otra conexión
+en Factory hace falta un experimento nuevo, con la misma configuración
+en ambos lados y la aceptación externa intacta.
+
 ## Pareja local con Codex
 
 Revisá antes la cuota y el costo de tu sesión habitual de ChatGPT en Codex CLI.
