@@ -65,6 +65,11 @@ function render(force = false) {
   const enteringProjectStatus = showProjectStatus && projectStatusPane.hidden;
   projectStatusPane.hidden = !showProjectStatus;
   document.querySelector('#project-status-nav').setAttribute('aria-current',showProjectStatus ? 'page' : 'false');
+  const showFactoryConfiguration = factoryConfigurationView();
+  const factoryPane = document.querySelector('#factory-configuration');
+  const enteringFactoryConfiguration = showFactoryConfiguration && factoryPane.hidden;
+  factoryPane.hidden = !showFactoryConfiguration;
+  document.querySelector('#factory-configuration-nav').setAttribute('aria-current',showFactoryConfiguration ? 'page' : 'false');
   const showBoard = boardView();
   const boardNav = document.querySelector('#board-nav');
   boardNav.hidden = boardMonitor?.enabled !== true;
@@ -90,7 +95,7 @@ function render(force = false) {
   document.querySelector('#catalog').hidden = !showCatalog;
   if (showCatalog && !catalogController) mountCatalogController();
   if (catalogController) catalogController.update();
-  const showSessions = !(showProjectStatus || showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog);
+  const showSessions = !(showFactoryConfiguration || showProjectStatus || showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog);
   const welcome = renderFirstSteps(showSessions,keys);
   document.querySelector('#conversations').hidden = !showSessions;
   document.querySelector('#optimization').hidden = !showOptimization;
@@ -115,12 +120,12 @@ function render(force = false) {
   if (!showSessions) nativeDecisionNotices([],null,[]);
   syncOperatorDecisionRevision();
   renderTicketPlacement(Boolean(inspectionContext.plan));
-  document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : welcome ? 'Sesiones' : (selected && taskRef(selected)) || 'Tu equipo está en marcha';
+  document.querySelector('#heading').textContent = showFactoryConfiguration ? 'Configuración de Factory' : showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : welcome ? 'Sesiones' : (selected && taskRef(selected)) || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
   detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) ||
     (typeof autopilotTicket === 'function' && autopilotTicket(taskKey(selected))?.title) || '' : '';
   detail.hidden = !detail.textContent;
-  document.querySelector('#lead').textContent = showProjectStatus || showBoard || showActions ? '' : showFlows ? flowGuideText().lead : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
+  document.querySelector('#lead').textContent = showFactoryConfiguration ? 'Repositorios, parámetros y controles que se aplican a las próximas ejecuciones.' : showProjectStatus || showBoard || showActions ? '' : showFlows ? flowGuideText().lead : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
@@ -132,6 +137,10 @@ function render(force = false) {
   }
   for (const control of [activity, live]) control.closest('label').hidden = !showSessions;
   document.querySelector('#total').hidden = !showSessions;
+  if (showFactoryConfiguration) {
+    if (enteringFactoryConfiguration) void loadFactoryConfiguration();
+    return;
+  }
   if (showProjectStatus) {
     if (enteringProjectStatus) void loadProjectStatus();
     return;

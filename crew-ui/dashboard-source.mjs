@@ -20,6 +20,7 @@ export const dashboardSource = read('./index.html')
   .replace('/* crew-include:main */', () => [
     './scripts/state.js',
     './scripts/project-status.js',
+    './scripts/factory-configuration.js',
     './scripts/navigation.js',
     './scripts/elements.js',
     './scripts/review-and-scheduling.js',

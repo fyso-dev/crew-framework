@@ -18,7 +18,7 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 **Designed flows.** A flow can start from a requirement and talk with a person before any code exists. `flow-templates.mjs` holds the templates Crew ships and how a project extends them. `human-wait.mjs` records the questions and answers of an interactive stage, and `plan-approval.mjs` holds the plan file, its header and its approval. `issue-origin.mjs` reads the `issues` settings and publishes the plan through `issue-jira.mjs` or `issue-github.mjs`. `new-task.mjs` turns a requirement into an issue, a workspace and a design run, with a journal per request. `design-http.mjs` serves the page's routes for all of it and `design-messages.mjs` words their errors in Spanish. See [approving a design](../docs/flows.md#approving-a-design), [new tasks](../docs/launch-adapters.md#new-tasks) and the [dashboard guide](../docs/operator-chat.md#designs-and-new-tasks).
 
-`review-round.mjs` decides whether a returned [review](../docs/flows.md) continues its conversation: which attempt, and whether its cache is still warm.
+`review-round.mjs` decides whether a returned [review](../docs/flows.md) continues its conversation: which attempt, and whether its cache is still warm. It also says what a new conversation is told about the rejected round.
 
 `stage-plan.mjs` holds the plan of a [plan stage](../docs/flows.md#a-plan-stage): how it is read from the answer, Crew's copy and what later stages receive. `scripts/stage-plan.js` shows it in the task.
 
@@ -45,6 +45,12 @@ The first match wins:
 Cases 1 to 3, and `blocked` or `approval` in case 5, need attention. Status is never read from message text.
 
 Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecución finalizada**), with **Etapa bloqueada** or **Etapa rechazada** only if the flow recorded it for that run. A failed run says **La ejecución falló** (was **Falló** or **Ejecución fallida**). A long opening request is collapsed behind **Ver encargo completo** / **Ver menos**.
+
+## Factory configuration
+
+**Configuración de Factory** reads the selected project's current settings with a bounded, allowlisted projection. It distinguishes the local checkout (GitHub owner/name if known, branch and HEAD) from declared repository targets, current policy from a pinned run, Factory-internal model routing from the outer workflow, and valid/default/unavailable settings. It never displays raw commands, prompts, environment values or remote URLs.
+
+For a validated flat template with an agent stage, the view can prepare a model/effort change draft for the project's global operator. The draft shows the template version and the requested difference; it does not send the message or save anything. The existing `crew_save_flow` operation validates and saves the complete template after the operator verifies the version and the person confirms. Extended templates, Factory/local command stages, repository definitions, workflow policy and authorization settings do not gain a browser writer. See [Factory configuration](../docs/factory-configuration.md) for the editable boundary and the paths used today.
 
 ## Appearance
 

@@ -3,7 +3,7 @@
 function sidebarRow(key,status,run,count) {
   const reference = key && globalThis.document?.documentElement?.dataset?.observer !== undefined ? taskRef(key) : key;
   const title = reference || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
-  const current = key === selected && !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
+  const current = key === selected && !factoryConfigurationView() && !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
     !progressView() && !optimizationView() && !costsView() && !catalogView();
   if (!key) return {key,title,count,current,hint:title};
   const task = !taskFilter.hidden ? taskStatus(key) : undefined;

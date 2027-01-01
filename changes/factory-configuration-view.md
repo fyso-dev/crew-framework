@@ -1,0 +1,1 @@
+- Add a Factory configuration view that separates project repository declarations, local Git identity, current workflow and Factory policies, and pinned execution evidence. Flat template model and effort changes can be prepared as an explicit draft for the existing operator; policy and secret data remain protected. See [Factory configuration](docs/factory-configuration.md).
