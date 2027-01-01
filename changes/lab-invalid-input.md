@@ -1,1 +1,2 @@
 - The [Factory lab](factory/evals/lab/README.md#diagnosticar-entradas-inválidas) records which invalid-input check first failed, without storing the service response or running it again. A new offline fixture reproduces an unsafe quantity.
+- If Actions lists a reply before it is available for download, the lab can read the same slot again without resending the request. A failed download that leaves any file stops the exchange.

@@ -295,6 +295,14 @@ intento, SHA, emisor y posición. El proveedor acepta sólo la etapa prevista y
 huellas de sus propias respuestas. Esperar un artefacto no repite la inferencia.
 Si falla el check visible, ese lado omite la revisión sin gastar otra solicitud.
 
+Actions puede listar un artefacto y devolver un error al descargar ese mismo
+ID. Si no dejó ningún archivo, el laboratorio vuelve a leer la misma etapa
+dentro del límite existente de siete consultas. No vuelve a enviar el pedido
+ni a iniciar el servicio. Si la descarga falló y dejó datos, falta el resultado
+de la acción o se agotaron las consultas, se detiene. Solo una descarga
+exitosa con un único archivo puede entregar la respuesta. No se sobrescribe
+una respuesta anterior. La comprobación de integridad sigue siendo obligatoria.
+
 Desde el resumen del run abrí el HTML y descargá el ZIP con `receipts.json`,
 `test-results.json` y `report.md`. Compará la huella `manifest` y cada reserva con
 el archivo `crew-groq-provider-…` del otro runner. `api-status.json` informa
