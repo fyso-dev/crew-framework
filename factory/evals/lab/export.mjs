@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { loadCases, UsageError } from '../lib/harness.mjs'
 import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
-import { errors, limits, model, reservationTokens, revisions, stages } from './chat/policy.mjs'
+import { errors, model, recordedLimits, reservationTokens, revisions, stages } from './chat/policy.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
 const number = value => Number.isFinite(value) && value >= 0 ? value : null
@@ -136,6 +136,7 @@ export function exportEvidence(report, directory) {
   }
   const runs = report.runs.map(receipt)
   const chat = provider === 'chat-fixture' || provider === 'groq'
+  const limits = recordedLimits(config)
   if (chat && (config.model !== model || config.memory.mode !== 'off' || fingerprint(config.limits) !== fingerprint(limits) ||
       runs.length !== 2 || runs[0].commit !== revisions.baseline || runs[1].commit !== revisions.candidate ||
       !Array.isArray(report.api))) throw new UsageError('Comparación de Groq incompatible')

@@ -1,6 +1,6 @@
 import { request } from 'node:https'
 import { setTimeout as delay } from 'node:timers/promises'
-import { limits, model } from './policy.mjs'
+import { budgetFor, limits, model } from './policy.mjs'
 
 // This file is used by the provider job only. No redirects, SDK retry policy,
 // proxy configuration, model discovery, optional integrations or raw errors.
@@ -63,7 +63,9 @@ export function observe(reply, stage, row) {
       (cached !== null && (!count(cached) || cached > input)) ||
       (reasoning !== null && (!count(reasoning) || reasoning > output))) throw Error('usage-unconfirmed')
   Object.assign(row, { input, output, total, cached, reasoning })
-  if (input > row.inputBytes + limits.formatAllowance || output > limits.output[stage] ||
+  if (!count(row.inputBytes) || row.inputBytes > limits.inputBytes[stage] ||
+      row.budgetTokens !== budgetFor(stage, row.inputBytes) ||
+      input > row.budgetTokens - limits.output[stage] || output > limits.output[stage] ||
       total > (stage === 'smoke' ? limits.smokeTokens : limits.stageTokens)) {
     throw Error('token-limit')
   }

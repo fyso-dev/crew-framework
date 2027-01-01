@@ -10,7 +10,7 @@ import { here } from '../evals/lab/isolation.mjs'
 import { apiRecorder, compare, createPair, executePair, seal } from '../evals/lab/report.mjs'
 import { actionIdentity, channel, client, serve } from '../evals/lab/chat/channel.mjs'
 import { groq, observe, paced } from '../evals/lab/chat/groq.mjs'
-import { digest, files, hash, limits, model, repo, requestFor, requireDispatch, reservationTokens, thread } from '../evals/lab/chat/policy.mjs'
+import { budgetFor, checkPrefix, digest, files, hash, limits, model, recordedLimits, repo, requestFor, requireDispatch, reservationTokens, thread } from '../evals/lab/chat/policy.mjs'
 import { broker } from '../evals/lab/chat/protocol.mjs'
 import { cleanEnv } from '../evals/lab/chat/sandbox.mjs'
 
@@ -120,7 +120,8 @@ test('the provider sends a single bounded POST only to Groq and accounts for obs
     assert.equal(request.include_reasoning, false)
     assert.equal(request.seed, 188)
     assert.equal(request.max_completion_tokens, limits.output[stage])
-    const bound = limits.inputBytes[stage] + limits.formatAllowance + request.max_completion_tokens
+    const bound = budgetFor(stage, limits.inputBytes[stage])
+    assert.equal(bound, { smoke: 736, plan: 4352, worker: 7424, review: 7608 }[stage])
     assert.ok(bound <= (stage === 'smoke' ? limits.smokeTokens : limits.stageTokens))
   }
   assert.equal(limits.formatAllowance, 512)
@@ -131,6 +132,44 @@ test('the provider sends a single bounded POST only to Groq and accounts for obs
   assert.ok(reservationTokens < limits.pairTokens)
   assert.ok(limits.spacingMs > 60000)
   assert.equal(limits.requestMs, 30000)
+})
+
+test('only the exact fixed prefix gets a smaller charge, including the observed 6,923-byte request', () => {
+  const edits = Object.fromEntries(files.map(file => [file, '']))
+  const measure = () => requestFor('review', { edits }).messages[0].content
+  const initial = measure()
+  const prefix = limits.reviewPrefix
+  assert.equal(prefix.bytes, 2059)
+  assert.equal(prefix.tokens, 659)
+  assert.equal(initial.slice(prefix.bytes - 6, prefix.bytes + 1), ' stock ')
+  assert.equal(hash(initial.slice(0, prefix.bytes)), prefix.sha256)
+  for (const altered of ['X' + initial.slice(1), initial.replace(' stock }\\n', ' stockY}\\n'), initial.slice(0, 100)]) {
+    assert.throws(() => checkPrefix(altered), /unexpected-request/)
+  }
+  assert.throws(() => budgetFor('review', prefix.bytes - 1), /unexpected-request/)
+  for (const bytes of [6200, 6201, 6923, 7600]) {
+    edits['README.md'] += 'x'.repeat(bytes - Buffer.byteLength(measure()))
+    assert.equal(Buffer.byteLength(measure()), bytes)
+    assert.equal(budgetFor('review', bytes), bytes - 2059 + 659 + 512 + 896)
+    assert.ok(budgetFor('review', bytes) < 8000)
+  }
+  const previous = recordedLimits({ limits: { inputBytes: { review: 6200 } } })
+  assert.equal(budgetFor('review', 6200, previous), 7608)
+  assert.equal(previous.reviewPrefix, undefined)
+  assert.equal(limits.inputBytes.review, 7600)
+})
+
+test('a reported overage by one prompt token closes the review even below the generic stage limit', () => {
+  const inputBytes = 6923
+  const budgetTokens = budgetFor('review', inputBytes)
+  assert.equal(budgetTokens, 6931)
+  const result = input => ({ body: { ...body(), usage: {
+    prompt_tokens: input, completion_tokens: 10, total_tokens: input + 10,
+  } }, headers: quota })
+  const row = { index: 4, inputBytes, budgetTokens }
+  observe(result(6035), 'review', { ...row })
+  assert.throws(() => observe(result(6036), 'review', { ...row }), /token-limit/)
+  assert.throws(() => observe(result(6036), 'review', { ...row, budgetTokens: 7608 }), /token-limit/)
 })
 
 test('seven bounded starts span six full quota intervals and the wait is separate from network time', async () => {
@@ -206,9 +245,9 @@ test('a one-byte overflow reaches both ledgers as a local stop without a fourth 
     const edits = Object.fromEntries(files.map(name => [name, 'UTF-8 "á"\n']))
     const bytes = () => Buffer.byteLength(requestFor('review', { edits }).messages[0].content)
     // Under 3,000 raw bytes, but JSON must escape quotes, backslashes and newlines.
-    edits['README.md'] += '"\\\n'.repeat(Math.floor((6200 - bytes()) / 6))
-    edits['README.md'] += 'x'.repeat(6200 - bytes())
-    assert.equal(bytes(), 6200)
+    edits['README.md'] += '"\\\n'.repeat(Math.floor((7600 - bytes()) / 6))
+    edits['README.md'] += 'x'.repeat(7600 - bytes())
+    assert.equal(bytes(), 7600)
     const content = requestFor('review', { edits }).messages[0].content
     assert.deepEqual(JSON.parse(content.slice(content.lastIndexOf('\n') + 1)).solution, edits)
     edits['README.md'] += 'x'
@@ -236,8 +275,8 @@ test('a one-byte overflow reaches both ledgers as a local stop without a fourth 
     assert.deepEqual({ ...stop, event: 'result' }, persisted.at(-1))
     assert.equal(stop.dispatch, 'pre-dispatch')
     assert.equal(stop.outcome, 'size-limit')
-    assert.equal(stop.inputBytes, 6201)
-    assert.equal(stop.limitBytes, 6200)
+    assert.equal(stop.inputBytes, 7601)
+    assert.equal(stop.limitBytes, 7600)
     assert.equal(stop.index, 4)
     assert.equal(stop.stage, 'review')
     for (const key of ['request', 'sentAt', 'httpStatus', 'total', 'response', 'budgetTokens']) assert.ok(!(key in stop))
@@ -245,7 +284,7 @@ test('a one-byte overflow reaches both ledgers as a local stop without a fourth 
     assert.equal(report.comparison, null)
     assert.equal(report.runs[1].reason, 'not-started')
     const path = join(dir, 'api-4.result.json')
-    for (const change of [{ sentAt: stop.startedAt }, { inputBytes: 6200 }, { outcome: 'ok' }, { total: 1 }]) {
+    for (const change of [{ sentAt: stop.startedAt }, { inputBytes: 7600 }, { limitBytes: 6200 }, { outcome: 'ok' }, { total: 1 }]) {
       rmSync(path)
       seal(path, { ...stop, ...change })
       assert.throws(() => compare(dir), /incompatible/)

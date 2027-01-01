@@ -11,7 +11,7 @@ export const revisions = Object.freeze({
 })
 export const seedCommit = '68b8851dc9e89c0fc1b331eec5032e9e0dd89354'
 const sourceDigest = '68706d159842e765ef3b4df281e9e239c1e8f03e8e52f304b6af4a1709eb9801'
-export const limits = Object.freeze({
+const byteLimits = Object.freeze({
   calls: 7, factorySeconds: 480, requestMs: 30000, spacingMs: 61000, responseBytes: 65536,
   // Bound user text in UTF-8 bytes, leaving headroom for Chat formatting.
   // Enforce actual totals separately using provider receipts.
@@ -19,10 +19,37 @@ export const limits = Object.freeze({
   output: Object.freeze({ smoke: 128, plan: 768, worker: 2304, review: 896 }),
   formatAllowance: 512, smokeTokens: 768, stageTokens: 7680, pairTokens: 46848,
 })
+// The first 2,059 ASCII bytes end on the word "stock" in the original
+// executable, before a space. They cannot include generated content. See
+// the offline vocabulary check in the guide (436 tokens, upper bound 593).
+const reviewPrefix = Object.freeze({
+  bytes: 2059, tokens: 659, sha256: 'b594cf0d31ee9e5bf61d5f85360eb5586e2420c7c9a3a636edd825fee2a34e6e',
+})
+export const limits = Object.freeze({
+  ...byteLimits, reviewPrefix,
+  inputBytes: Object.freeze({ ...byteLimits.inputBytes,
+    review: byteLimits.inputBytes.review + reviewPrefix.bytes - reviewPrefix.tokens }),
+})
 export const hash = value => createHash('sha256').update(value).digest('hex')
 export const digest = data => hash(JSON.stringify(data))
 export const stages = ['plan', 'worker', 'review']
-export const budgetFor = (stage, bytes) => bytes + limits.formatAllowance + limits.output[stage]
+// Old manifests keep their original accounting. Never accept limits supplied
+// by a receipt as policy for a new request.
+export const recordedLimits = config => config.limits?.inputBytes?.review === byteLimits.inputBytes.review
+  ? byteLimits : limits
+export function budgetFor(stage, bytes, policy = limits) {
+  const prefix = stage === 'review' && policy.reviewPrefix
+  if (prefix && bytes < prefix.bytes) throw Error('unexpected-request')
+  const text = prefix ? prefix.tokens + bytes - prefix.bytes : bytes
+  return text + policy.formatAllowance + policy.output[stage]
+}
+
+export function checkPrefix(content) {
+  const data = Buffer.from(content)
+  if (data[reviewPrefix.bytes] !== 32 || hash(data.subarray(0, reviewPrefix.bytes)) !== reviewPrefix.sha256) {
+    throw Error('unexpected-request')
+  }
+}
 const maximum = stage => budgetFor(stage, limits.inputBytes[stage])
 // One smoke and one of each stage per arm. The generic per-call cap is
 // deliberately looser than the actual reservation for these seven requests.
@@ -66,6 +93,7 @@ export function requestFor(stage, context = {}) {
     // files. The seed's empty test array and superseded README are redundant.
     const { task, seed } = synthetic()
     content += '\n' + JSON.stringify({ task, original: seed['service.mjs'], solution: context.edits })
+    checkPrefix(content)
   } else if (stage !== 'smoke') {
     const { task, seed } = synthetic()
     const supplied = stage === 'worker' ? { plan: context.plan } : {}
@@ -75,7 +103,7 @@ export function requestFor(stage, context = {}) {
   }
   const inputBytes = Buffer.byteLength(content)
   if (inputBytes > limits.inputBytes[stage]) throw Object.assign(Error('size-limit'), { inputBytes })
-  // Budget one token per UTF-8 byte plus a fixed chat template allowance.
+  // Budget one token per UTF-8 byte outside the checked constant prefix.
   // GPT-OSS reasoning is part of max_completion_tokens, not a separate grant.
   if (budgetFor(stage, inputBytes) >
       (stage === 'smoke' ? limits.smokeTokens : limits.stageTokens)) throw Error('token-limit')

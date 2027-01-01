@@ -1,0 +1,1 @@
+- The [Factory lab](factory/evals/lab/README.md) verifies the fixed part of the review before budgeting the complete solution. A 6,923-byte regression now fits within the existing token reservation. Earlier receipts keep their original limits.

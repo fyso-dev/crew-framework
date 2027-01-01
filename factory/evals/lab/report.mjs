@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readJson, UsageError } from '../lib/harness.mjs'
 import { fingerprint, save } from './isolation.mjs'
-import { budgetFor, hash, limits, model, stages, thread } from './chat/policy.mjs'
+import { budgetFor, hash, model, recordedLimits, stages, thread } from './chat/policy.mjs'
 
 const unknown = { interventions: null, avoidable: null, rescues: null, humanSeconds: null }
 const count = n => Number.isSafeInteger(n) && n >= 0
@@ -56,9 +56,12 @@ export function apiRecorder(dir) {
   return (row, name) => seal(join(dir, 'api-' + row.index + '.' + name + '.json'), { manifest, ...row })
 }
 
-function apiReceipts(dir, manifest, runs, real) {
+function apiReceipts(dir, manifest, runs, config) {
+  const real = config.provider === 'groq'
+  const limits = recordedLimits(config)
   const receipts = []
   const invalid = () => { throw new UsageError('Recibo de proveedor incompatible') }
+  if (config.limits && fingerprint(config.limits) !== fingerprint(limits)) invalid()
   const pending = new Set(readdirSync(dir).filter(name => name.startsWith('api-')))
   const seen = new Set()
   for (let index = 1; index <= limits.calls; index++) {
@@ -88,9 +91,10 @@ function apiReceipts(dir, manifest, runs, real) {
         if (receipt.model !== model || receipt.rpd !== 100 || receipt.tpm !== 8000 || receipt.httpStatus !== 200 ||
             !count(receipt.quotaWaitMs) || !count(receipt.networkMs) ||
             !count(receipt.inputBytes) || receipt.inputBytes > limits.inputBytes[receipt.stage] ||
-            receipt.budgetTokens !== budgetFor(receipt.stage, receipt.inputBytes) ||
+            (receipt.stage === 'review' && receipt.inputBytes < (limits.reviewPrefix?.bytes ?? 0)) ||
+            receipt.budgetTokens !== budgetFor(receipt.stage, receipt.inputBytes, limits) ||
             !count(receipt.input) || !count(receipt.output) || receipt.total !== receipt.input + receipt.output ||
-            receipt.input > receipt.inputBytes + limits.formatAllowance ||
+            receipt.input > receipt.budgetTokens - limits.output[receipt.stage] ||
             receipt.output > limits.output[receipt.stage] ||
             receipt.total > (index === 1 ? limits.smokeTokens : limits.stageTokens)) invalid()
       } else if (receipt.total != null || receipt.model != null) invalid()
@@ -182,7 +186,7 @@ export function compare(dir, observations = []) {
   })
   const report = { experiment, config, runs, comparison: null }
   if (config.provider === 'chat-fixture' || config.provider === 'groq') {
-    report.api = apiReceipts(dir, fingerprint(manifest), runs, config.provider === 'groq')
+    report.api = apiReceipts(dir, fingerprint(manifest), runs, config)
     for (const run of runs) {
       // Smoke and inter-run setup are outside each Factory measurement.
       const rows = report.api.filter(row => row.arm === run.arm && row.dispatch !== 'pre-dispatch')

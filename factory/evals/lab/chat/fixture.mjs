@@ -23,7 +23,10 @@ export function fixture(item, source, scenario) {
       [{ ...order, quantity: 1 }, { status: 409 }],
       [{ ...order, key: 'nuevo' }, { status: 422 }],
     ] })
-    edits['regression.json'] = JSON.stringify(tests, null, scenario === 'oversized-review' ? 4 : 2) + '\n'
+    // The second pilot recorded 6,923 serialized bytes. Recreate that size
+    // with an independent missing-quantity case, without retaining model text.
+    tests.push({ stock: 1, steps: [[{ tenant: 'norte', key: 'una' }, { status: 400 }]] })
+    edits['regression.json'] = JSON.stringify(tests, null, scenario === 'oversized-review' ? 5 : 3) + '\n'
   } finally {
     cleanup(box)
   }
