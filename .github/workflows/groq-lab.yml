@@ -1,14 +1,24 @@
 name: Crew Groq lab
+run-name: ${{ inputs.exercise == 'learning' && format('Crew learning b591006fa7c1 pair {0}', inputs.learning_pair) || 'Crew Groq lab' }}
 
 on:
   workflow_dispatch:
     inputs:
       exercise:
-        description: Par de revisiones o una única corrección de un defecto controlado
+        description: Dos revisiones, una corrección controlada o un par de memoria del mismo motor
         type: choice
         required: true
         default: pair
-        options: [pair, recovery]
+        options: [pair, recovery, learning]
+      learning_pair:
+        description: Solo learning. Número de par registrado. Distinto para cada repetición independiente
+        type: choice
+        required: false
+        options: ['-', '1', '2', '3', '4']
+      learning_capacity:
+        description: Solo learning. Reserva verificada UTC AAAA-MM-DDTHH:MMZ/39504/7. 8000 TPM exclusivos. Sin saldo de cuenta
+        type: string
+        required: false
       trusted_sha:
         description: SHA completo de main ya revisado
         type: string
@@ -32,6 +42,8 @@ concurrency:
 env:
   LAB_MODE: groq
   LAB_EXERCISE: ${{ inputs.exercise }}
+  LAB_LEARNING_PAIR: ${{ inputs.learning_pair }}
+  LAB_CAPACITY: ${{ inputs.learning_capacity }}
   LAB_TRUSTED_SHA: ${{ inputs.trusted_sha }}
   LAB_DEFAULT: ${{ github.event.repository.default_branch }}
   LAB_FREE: ${{ inputs.free_plan }}
@@ -45,7 +57,8 @@ jobs:
       github.event.repository.default_branch == 'main' &&
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       github.sha == inputs.trusted_sha &&
-      (inputs.exercise == 'pair' || inputs.exercise == 'recovery') &&
+      (inputs.exercise == 'pair' || inputs.exercise == 'recovery' ||
+       (inputs.exercise == 'learning' && inputs.learning_pair != '-' && inputs.learning_capacity != '')) &&
       inputs.free_plan == 'GROQ_FREE_CONFIRMED' && inputs.quota == 'QUOTA_AND_HISTORY_VERIFIED'
     runs-on: ubuntu-latest
     timeout-minutes: 6
@@ -61,10 +74,15 @@ jobs:
           package-manager-cache: false
       - name: Verify checkout, workflow and synthetic task
         run: node factory/evals/lab/chat/relay.mjs verify
+      - name: Verify the registered order and prior dispatches in the public workflow history
+        if: ${{ inputs.exercise == 'learning' }}
+        run: node factory/evals/lab/learning/history.mjs
       - name: Verify the selected exercise with scripted answers before any secret is available
         run: |
           if [ "$LAB_EXERCISE" = recovery ]; then
             node factory/evals/chat.mjs --offline "$RUNNER_TEMP/control" --recovery
+          elif [ "$LAB_EXERCISE" = learning ]; then
+            node factory/evals/chat.mjs --offline "$RUNNER_TEMP/control" --learning "$LAB_LEARNING_PAIR"
           else
             node factory/evals/chat.mjs --offline "$RUNNER_TEMP/control"
           fi

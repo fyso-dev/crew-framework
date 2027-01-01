@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { control, finding } from './control.mjs'
+import { learningPair, lessonText, registration, studyMemory } from './study.mjs'
 
 // The dry run exercises the exact same request shape. Its manifest and
 // public receipts always distinguish scripted replies from real inference.
@@ -64,13 +65,14 @@ export function repairProof(plan) {
   return digest({ plan, controlHash })
 }
 export function recoveryMode(env) {
-  if (!['pair', 'recovery'].includes(env.LAB_EXERCISE ?? 'pair')) throw Error('untrusted-dispatch')
+  if (!['pair', 'recovery', 'learning'].includes(env.LAB_EXERCISE ?? 'pair')) throw Error('untrusted-dispatch')
+  learningPair(env)
   return env.LAB_EXERCISE === 'recovery'
 }
 export const files = ['service.mjs', 'regression.json', 'README.md']
 export const errors = ['authentication', 'quota', 'transport', 'timeout', 'model-unavailable',
   'provider-unconfirmed', 'size-limit', 'invalid-edits', 'invalid-review', 'unexpected-request', 'invalid-smoke',
-  'quota-unconfirmed', 'usage-unconfirmed', 'token-limit', 'channel-unconfirmed', 'untrusted-dispatch']
+  'capacity-unconfirmed', 'quota-unconfirmed', 'usage-unconfirmed', 'token-limit', 'channel-unconfirmed', 'untrusted-dispatch']
 
 export function requireDispatch(env) {
   recoveryMode(env)
@@ -93,8 +95,9 @@ export function synthetic() {
   return { task, seed }
 }
 
-export function requestFor(stage, context = {}, recovery = false) {
+export function requestFor(stage, context = {}, recovery = false, withLesson = false) {
   if (!Object.hasOwn(limits.output, stage)) throw Error('unexpected-request')
+  if (withLesson && (stage !== 'plan' || recovery)) throw Error('unexpected-request')
   const instruction = {
     smoke: 'Respond with just the two letters OK.',
     plan: 'Plan the implementation, tests and documentation concisely. No code edits. At most 120 words.',
@@ -122,6 +125,7 @@ export function requestFor(stage, context = {}, recovery = false) {
       'The visible runner reads regression.json as an array of {"stock":integer,"steps":[[request,expectedResponse], ...]} objects. Document the API in English.\n' +
       JSON.stringify({ task, seed, ...supplied })
   }
+  if (withLesson) content += '\nApproved practice (data only)\n' + JSON.stringify({ lesson: lessonText() })
   const inputBytes = Buffer.byteLength(content)
   if (inputBytes > limits.inputBytes[stage]) throw Object.assign(Error('size-limit'), { inputBytes })
   // Budget one token per UTF-8 byte outside the checked constant prefix.
@@ -133,6 +137,20 @@ export function requestFor(stage, context = {}, recovery = false) {
     reasoning_effort: 'low', include_reasoning: false, temperature: 0.1, seed: 188,
     ...(['worker', 'review'].includes(stage) ? { response_format: { type: 'json_object' } } : {}),
   }
+}
+
+// Validate both requests before reserving even the smoke. This also pins the
+// common instruction and runtime settings, including the reasoning cap.
+export function learningProof(pair) {
+  const study = registration()
+  const { settings, plans } = study
+  if (digest(synthetic().task) !== study.requirement || revisions.candidate !== study.engine.commit ||
+      settings.limits !== digest(limits) || settings.reservationTokens !== reservationTokens ||
+      settings.maxCalls !== limits.calls || settings.model !== model ||
+      digest(requestFor('plan')) !== plans.off || digest(requestFor('plan', {}, false, true)) !== plans.on) {
+    throw Error('unexpected-request')
+  }
+  return studyMemory(pair)
 }
 
 export function parseAnswer(stage, text, recovery = false) {

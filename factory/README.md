@@ -599,6 +599,13 @@ y Factory puede pedir una corrección antes de volver a verificar la entrega.
 Las respuestas son programadas. El modo manual `recovery` de Actions requiere
 verificación previa de cuota para cuatro consultas.
 
+Con `node evals/chat.mjs --offline "$DESTINO" --learning 1` probás un
+[par con y sin lección](evals/lab/learning/README.md). Ambos lados usan el
+mismo motor, con una semilla limpia por lado. Solo el plan de un lado recibe
+un texto aprobado para este ensayo. La aceptación agrega cuatro variantes
+externas. El modo manual `learning` requiere cuota verificada para el par
+completo. Una simulación o una sola pareja no acreditan aprendizaje.
+
 ### Registro de cambios
 
 `npm run change:record -- <id> [--name <nombre>]` exporta el plan de un workflow

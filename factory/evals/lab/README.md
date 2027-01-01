@@ -236,9 +236,10 @@ de un reinicio por minuto ni atribuyas costo cero por el plan nominal.
 ## Piloto manual con Groq
 
 El [workflow](../../../.github/workflows/groq-lab.yml) corre una prueba inicial
-de inferencia y, si pasa, un único par con `exercise = pair` o la
+de inferencia y, si pasa, un único par de motores con `exercise = pair`, la
 [corrección de un candidato controlado](#una-corrección-dentro-del-mismo-run)
-con `exercise = recovery`. Requiere
+con `exercise = recovery` o el [par de memoria](learning/README.md)
+con `exercise = learning`. Requiere
 revisión e integración previa del workflow y sus dependencias en `main`.
 [GitHub sólo permite el despacho manual de workflows en la rama predeterminada](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 Mientras el cambio esté en un PR, el ensayo de Actions usa respuestas programadas.
@@ -256,7 +257,7 @@ El estado verde de ese ensayo deja sin verificar el acceso al proveedor real.
    del proyecto verificá la [cuota vigente](https://console.groq.com/docs/rate-limits).
    La referencia Free para este modelo es 10 solicitudes por minuto, 100 por día,
    8.000 tokens por minuto y 200.000 por día. Puede variar por cuenta.
-   Para el par, dejá margen para siete solicitudes y 39.504 tokens del día.
+   Para cualquiera de los dos tipos de par, dejá margen para siete solicitudes y 39.504 tokens del día.
    Para una corrección, reservá cuatro solicitudes y 20.120 tokens. Dejá una ventana
    de un minuto libre antes de arrancar. Evitá uso concurrente de esa cuota.
 3. Conciliá intentos previos del piloto con los recibos de Actions y el registro
@@ -266,7 +267,10 @@ El estado verde de ese ensayo deja sin verificar el acceso al proveedor real.
    incluidos el workflow, las acciones locales y el adaptador. En **Actions →
    Crew Groq lab → Run workflow** elegí `main` y el `exercise` revisado. Cargá `trusted_sha` con ese
    SHA de 40 caracteres, `free_plan` con `GROQ_FREE_CONFIRMED` y `quota` con
-   `QUOTA_AND_HISTORY_VERIFIED`. Enviá una sola vez y guardá el ID del run.
+   `QUOTA_AND_HISTORY_VERIFIED`. Para `learning`, antes de enviar completá también
+   [el número del par, la hora y la reserva verificada](learning/README.md#antes-de-la-inferencia).
+   Omití el saldo de la cuenta.
+   Enviá una sola vez y guardá el ID del run.
    El workflow rechaza un reintento del mismo run. Un nuevo despacho manual
    crea una identidad nueva. La persona que lo autoriza debe revisar el historial.
 
@@ -493,7 +497,9 @@ proceso. No modifica la configuración del usuario ni copia credenciales.
   aceptación. Cada prueba tiene un HOME y un directorio temporal nuevos.
   Los worktrees se eliminan al finalizar. No hay proyecto real ni remoto.
 - `comparison.json` contiene los resultados por tarea, el total por lado y
-  `delta` (candidata menos base). La aceptación exige que los checks, el
+  `delta` (candidata menos base) en una comparación de revisiones. En un par de
+  memoria guarda `learning` y los resultados por condición en el orden previsto.
+  La aceptación exige que los checks, el
   veredicto y los bytes evaluados correspondan al mismo candidato. Los
   resultados sin datos son `null`. Un total incompleto sigue siendo desconocido.
   `duplicates` cuenta ejecuciones locales extra registradas por Factory.
@@ -544,8 +550,9 @@ checkout exacto que lo produjo. `--report` sin exportación permite leer
 los recibos anteriores sin reinterpretarlos con los controles nuevos.
 
 El [workflow de GitHub Actions](../../../.github/workflows/learning-lab.yml)
-ejecuta una sola pareja con proveedor simulado para los PRs que cambian
-Factory o el laboratorio. Usa los commits de base y head del evento.
+compara una vez la base y el head del PR con proveedor simulado. Por separado,
+ensaya el par histórico, la recuperación y el primer par de memoria con dos
+runners por ejercicio. Los tres intercambios usan respuestas programadas.
 El resumen del job muestra la síntesis y enlaza la descarga directa
 `crew-lab-<run>-<intento>-<head>.html` y el ZIP técnico
 `crew-lab-evidence-<run>-<intento>-<head>`. Ambos requieren acceso a GitHub
@@ -570,6 +577,11 @@ Actions. Identificá cada revisión por separado. Si la vista previa no está
 disponible, usá la descarga directa. No hace falta habilitar permisos en CI.
 
 ## Memoria y observación
+
+Para comparar la presencia de una lección en el plan usá
+[`chat.mjs --offline "$salida" --learning 1`](learning/README.md).
+Solo ese experimento admite la lección restringida de este laboratorio.
+El contrato de `lab.mjs --approved-memory` se aplica a pares de revisiones.
 
 La memoria está apagada por defecto. Para otra pareja, el operador puede
 proveer `--approved-memory "$archivo" --memory-sha256 "$digest"` con el

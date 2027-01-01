@@ -39,6 +39,8 @@ export function rubric(item) {
 
 export function harnessInputs(item) {
   return ['../lab.mjs', '../chat.mjs', '../lib/harness.mjs', '../lib/sockets.mjs', 'report.css',
+    // Only the registration (including data digests) enters the image.
+    'learning/registration.json',
     ...files(here).filter(file => !file.includes('/') && file.endsWith('.mjs')),
     ...files(join(here, 'chat')).filter(file => /^[a-z-]+\.mjs$/.test(file)).map(file => 'chat/' + file),
     ...files(join(here, '../../src')).map(file => '../../src/' + file),

@@ -1,0 +1,19 @@
+{
+  "schema": "crew-factory-learning/lesson-2",
+  "scope": "reservas:planner-only",
+  "approved": true,
+  "approvedBy": "Ari, supervisor del laboratorio",
+  "authority": "delegated-lab-supervisor",
+  "humanApproval": false,
+  "production": false,
+  "revoked": false,
+  "evidence": "https://github.com/fyso-dev/crew-framework/pull/204/artifacts/2",
+  "sourceRun": "53081118039",
+  "sourceThrough": "0ea893c7bb227de38c4bbf13f59ce77be12f1519d771ef5454e9713cf1478289",
+  "sourceHtml": "8fd168ef915e879c2776623b34ef928b437a47f647d04aa048c04ab0a7564bd5",
+  "priorDraft": "eff97f6536665a03a4e2448663d3c6b47c30c198554695f977d493d8df976cde",
+  "priorDraftApproved": false,
+  "review": "Two separate synthetic checks detected an excluded valid endpoint and an unauthorized state change, while preserving a required audit counter. No model effect measured.",
+  "registration": "b591006fa7c11f7292b57604390435c614e4ed0805ceadcf3eff9f54cb58eae1",
+  "lesson": "Derive test cases from each declared input domain, including its permitted extremes and nearby invalid values. Check the state guarantees specified for each outcome."
+}

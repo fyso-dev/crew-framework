@@ -1,0 +1,1 @@
+- The [Factory lab](factory/evals/lab/learning/README.md) now tests one planner lesson against a clean control on the same engine. It records both orders, four held-out checks and the limits of a single pair. Pull requests use scripted replies. The manual Groq path requires a recent quota declaration for both arms.

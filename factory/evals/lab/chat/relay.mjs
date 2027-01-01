@@ -3,7 +3,8 @@ import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSyn
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { actionIdentity } from './channel.mjs'
-import { recoveryLimits, recoveryMode, repairProof, requireDispatch, synthetic } from './policy.mjs'
+import { learningProof, recoveryLimits, recoveryMode, repairProof, requireDispatch, synthetic } from './policy.mjs'
+import { learningPair, requireCapacity } from './study.mjs'
 
 // This helper has no API credentials or model transport. Repeating an
 // artifact lookup never repeats a provider operation.
@@ -30,9 +31,12 @@ async function relay() {
     if (git('rev-parse', 'HEAD') !== env.LAB_TRUSTED_SHA || git('status', '--porcelain')) throw Error()
     if (env.LAB_MODE === 'groq') {
       requireDispatch(env)
+      requireCapacity(env)
       if (git('rev-parse', 'refs/remotes/origin/main') !== env.GITHUB_SHA) throw Error()
     }
     synthetic()
+    const pair = learningPair(env)
+    if (pair) learningProof(pair)
     if (recoveryMode(env)) repairProof('')
     mkdirSync(base, { mode: 0o700 })
     return
@@ -86,7 +90,9 @@ async function relay() {
   } else throw Error()
 }
 
-relay().catch(() => {
-  console.error('No se verificó la revisión o el intercambio de esta etapa. Conservá los recibos sin relanzar.')
+relay().catch(error => {
+  console.error(error.message === 'capacity-unconfirmed' ?
+    'Falta una medición reciente para el par completo de memoria. No se inició la inferencia.' :
+    'No se verificó la revisión o el intercambio de esta etapa. Conservá los recibos sin relanzar.')
   process.exitCode = 2
 })
