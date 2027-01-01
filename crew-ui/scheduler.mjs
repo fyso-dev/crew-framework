@@ -11,8 +11,10 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { Worker } from 'node:worker_threads'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { assertStandalone, continuationKinds, continuations, guardsSession, policyFor, validCiResume, validHumanResume, validRoundResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
@@ -26,6 +28,7 @@ import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity, processSnapshot } from './processes.mjs'
 import { claimOwnerMayBeAlive, missingStartHash, ownerPattern, pidMayBeAlive, removeOwner, startHash } from './owner-lock.mjs'
 import { logError } from './flow-errors.mjs'
+import { readWorkflow } from './task-status.mjs'
 import { applyRetention } from './retention.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
 import { peekJson, readJson, takeJson } from './state-io.mjs'
@@ -527,14 +530,51 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
   }
 }
 
+const insightsWorker = new URL('./insights-worker.mjs', import.meta.url)
+
+/** Refreshes the stored insights off the event loop. Aborting `signal` terminates the worker. */
+export function refreshInWorker(state, {signal, home = homedir(), timeoutMs = 300_000, worker = insightsWorker} = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return resolve()
+    const thread = new Worker(worker, {workerData:{crew:state, home}})
+    let settled = false
+    const settle = failed => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      thread.terminate().then(() => failed ? reject(Error('the report could not be computed')) : resolve(), reject)
+    }
+    const abort = () => settle(false)
+    const timer = setTimeout(settle, timeoutMs, true)
+    signal?.addEventListener('abort', abort, {once:true})
+    thread.once('message', message => settle(message.failed))
+    thread.once('error', () => settle(true))
+    thread.once('exit', () => settle(true))
+  })
+}
+
 export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate, dagu,
-  retention = applyRetention, retentionMs = 3600_000}) {
+  retention = applyRetention, retentionMs = 3600_000, insights = refreshInWorker}) {
   const running = new Set()
+  const stopping = new AbortController()
   // Housekeeping runs apart from the tick: its failure never stops dispatch.
-  const retain = () => {
-    const pass = Promise.resolve().then(() => retention(state,{now}))
-      .catch(error => console.error(`Crew retention: ${error.message}`)).finally(() => running.delete(pass))
+  const keep = (name, work) => {
+    const pass = Promise.resolve().then(work)
+      .catch(error => console.error(`Crew ${name}: ${error.message}`)).finally(() => running.delete(pass))
     running.add(pass)
+    return pass
+  }
+  let refreshing
+  // The stored report only feeds the median ticket budget, so no other project pays for it.
+  const refresh = () => {
+    refreshing ??= keep('insights', async () => {
+      if ((await readWorkflow(state)).taskLimits?.ticketMedianRatio) await insights(state, {signal:stopping.signal})
+    }).finally(() => { refreshing = undefined })
+  }
+  const retain = () => {
+    keep('retention', () => retention(state,{now}))
+    refresh()
   }
   let reported = false, scanning
   const tick = () => {
@@ -559,6 +599,7 @@ export function startScheduler({state, workspace, dispatch, intervalMs = 5000, n
   return {tick, stop:async () => {
     clearInterval(timer)
     clearInterval(housekeeping)
+    stopping.abort()
     await Promise.all(running)
     await dagu?.stop()
   }}

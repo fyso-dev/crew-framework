@@ -479,12 +479,14 @@ A project can cap the context of a session and the tokens of a ticket with the o
 |---|---|
 | `sessionInputTokens` | Largest input of a single request (input, cache read and cache write) in the ticket's previous stage attempt |
 | `ticketTokens` | Total tokens of the ticket, archived and discarded runs included: input, cache read, cache write and output |
-| `ticketMedianRatio` | Budget as a multiple of the median of delivered tickets, read from the stored `.crew/optimization/insights.json`. It applies from 5 delivered tickets with tokens |
+| `ticketMedianRatio` | Budget as a multiple of the median of delivered tickets. All rounds of a ticket count as one. It sets no budget until 5 tickets with tokens are delivered |
 | `commandOutputChars` | Characters of a successful command's output that stay in the context, from 4000 to 128000. Claude Code saves longer output to a file and gives the session its path and a preview |
 
 A ticket includes all its rounds: `<key>`, `<key>-r2`, `<key>-r3` count together, share what a person accepted and have one split proposal.
 
 With both ticket settings, the lower budget applies. Limits are read at each launch, so a change applies to open flows.
+
+The median is read from the stored `.crew/optimization/insights.json`. With `ticketMedianRatio` set, the dashboard server refreshes that report when it starts and hourly, in a worker thread; without the server, only `crew insights` does. A key added while the server runs is picked up at the next hourly pass.
 
 The caps are checked between agents. A running session is never interrupted, so one long session can end well over a limit before the flow pauses. A missing or oversized transcript counts as unknown and never blocks by itself. An answer to a design is never held back.
 
