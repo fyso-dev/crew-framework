@@ -25,7 +25,7 @@ export async function etendoFactoryTarget(workspace, ticket, repository) {
 }
 
 // Checks run with the network, and a cache alone lacks whatever a version bump brought. The shape is the core's to judge.
-function requireOnlineChecks(task, repository) {
+export function requireOnlineChecks(task, repository) {
   const numbered = Array.isArray(task.checks) ? task.checks.map((command,i) => [i+1,command]) : []
   for (const [name,command] of [...numbered,...Object.entries(task.workflow?.blocks?.checks ?? {})])
     if (Array.isArray(command) && command.includes('--offline'))

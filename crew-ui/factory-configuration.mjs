@@ -10,6 +10,7 @@ import { agentRoute, resolveRoute } from './model-routing.mjs'
 import { flowCatalog, developmentRoles } from './operator.mjs'
 import { validateFlowSteps } from './flows.mjs'
 import { taskPolicy } from '../factory/src/inbox.js'
+import { requireOnlineChecks } from './factory-target.mjs'
 import { resolveWorkflow } from '../factory/src/workflow.js'
 import { redact, readsSecrets } from './redact.mjs'
 
@@ -64,6 +65,7 @@ function factoryTask(task, pullRequest = false) {
   try {
     if (!record(task) || !Object.hasOwn(task,'scope') || Object.hasOwn(task,'delivery') || (pullRequest && !task.pullRequest))
       throw Error('Invalid integrated Factory policy')
+    requireOnlineChecks(task)
     const parsed = taskPolicy(task)
     const flow = resolveWorkflow({...parsed.workflow,mode:'supervised',criteria:parsed.pullRequest?.criteria ?? ['Pedido']},{pullRequest})
     // Commands, criteria, role prompts, context text, scope globs and pull request values are never returned.

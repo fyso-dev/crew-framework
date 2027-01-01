@@ -130,12 +130,12 @@ function renderFactoryConfiguration(data) {
   const policyGrid = element('div',undefined,'factory-config-rows');
   for (const row of data.factory.policies) {
     const box = element('article',undefined,'factory-config-row');
-    const header = element('header'); header.append(element('h3',row.name === 'project' ? 'Proyecto' : row.name),factoryConfigBadge(row.status)); box.append(header);
+    const header = element('header'); header.append(element('h3',row.name === 'project' ? 'Proyecto' : row.name),factoryConfigBadge(row.status,row.status === 'valid' ? 'Política válida · ejecución no verificada' : undefined)); box.append(header);
     if (row.status === 'valid') {
       const role = value => [value?.provider,value?.model].filter(Boolean).join(' · ');
       box.append(factoryConfigMeta([
         ['Planificación',role(row.planner)],['Implementación',role(row.worker)],['Revisión',role(row.reviewer)],
-        ['Modo habitual','Supervisado · aprobación del plan'],['Intentos de implementación',row.maxAttempts],
+        ['Modo predeterminado','Supervisado · aprobación del plan'],['Intentos de implementación',row.maxAttempts],
         ['Controles declarados',row.checks],['Red para worker',row.worker.network === undefined ? 'No aplica al proveedor' : factoryConfigYes(row.worker.network)],
         ['Compresión de contexto',factoryConfigYes(row.compressContext)],['Persistencia de sesiones Codex',factoryConfigYes(row.persistCodexSessions)],
       ]));
@@ -149,8 +149,8 @@ function renderFactoryConfiguration(data) {
     policyGrid.append(box);
   }
   factory.append(policyGrid);
-  if (data.factory.overrideCount) factory.append(element('p','Excepciones por ticket registradas: '+data.factory.overrideCount+'. La aprobación efectiva depende del ticket.','muted'));
-  factory.append(element('p','Solo lectura: alcance, controles, modelos internos, permisos y límites de estos pedidos se ajustan mediante la política autorizada. No se exponen comandos, prompts ni secretos.','muted'));
+  if (data.factory.overrideCount) factory.append(element('p','Excepciones por ticket registradas: '+data.factory.overrideCount+'. En repositorios seleccionados, una excepción puede autorizar aprobación automática del plan; la aprobación efectiva depende del ticket.','muted'));
+  factory.append(element('p','Solo lectura: alcance, controles, modelos internos, permisos y límites de estos pedidos se ajustan mediante la política autorizada. Se verifica la política estática y sus controles, no la disponibilidad del repositorio, herramientas o proveedor ni la preparación para ejecutar. No se exponen comandos, prompts ni secretos.','muted'));
 
   const workflow = factoryConfigCard('Workflow y límites','Origen: .crew/workflow.json. Los flujos fijan sus etapas y rutas al inicio; esta sección muestra las reglas actuales, no un registro de ejecuciones anteriores.');
   workflow.append(factoryConfigBadge(data.workflow.status,data.workflow.status === 'missing' ? 'Valores predeterminados' : undefined));
@@ -165,9 +165,13 @@ function renderFactoryConfiguration(data) {
       ['Factor respecto a mediana',limit('ticketMedianRatio')],['Límite de caracteres de salida',limit('commandOutputChars')],
     ]));
     const details = element('details'); details.append(element('summary','Reglas avanzadas y rutas de roles'));
+    const routing = data.workflow.routing;
+    details.append(factoryConfigMeta([['Proveedor predeterminado del workflow',routing?.provider ?? 'claude · valor de Crew'],
+      ['Modelo predeterminado del workflow',routing?.model ?? 'sonnet · valor de Crew'],['Esfuerzo predeterminado del workflow',routing?.effort ?? 'Valor del proveedor']]));
+    const ladder = rungs => rungs.map((rung,index) => (index+1)+'. '+[rung.provider,rung.model,rung.effort].filter(Boolean).join(' · ')).join(' → ');
     if (data.workflow.retry) details.append(element('p','Retornos: '+data.workflow.retry.from.join(', ')+' → '+data.workflow.retry.to+' (límite '+data.workflow.retry.limit+'); después '+data.workflow.retry.escalate+'.'));
     else details.append(element('p','Sin regla global de retornos declarada. Cada plantilla puede definir retornos propios.'));
-    for (const role of data.workflow.roles) details.append(element('p',role.status+' · '+role.agent+' · '+[role.route?.provider,role.route?.model,role.route?.effort].filter(Boolean).join(' · ') + (role.route?.escalate?.length ? ' · Escalado: '+role.route.escalate.length+' niveles' : '')));
+    for (const role of data.workflow.roles) details.append(element('p',role.status+' · '+role.agent+' · '+[role.route?.provider,role.route?.model,role.route?.effort].filter(Boolean).join(' · ') + (role.route?.escalate?.length ? ' · Escalado: '+ladder(role.route.escalate) : '')));
     for (const [status,keys] of Object.entries(g.evidence)) details.append(element('p','Evidencia '+status+': '+keys.join(', ')));
     details.append(element('p','Comandos de agente autorizados: '+g.commandCount+' · Etapas locales: '+g.localStageCount+'. No se muestran argumentos.','muted'));
     workflow.append(details);
@@ -185,9 +189,9 @@ function renderFactoryConfiguration(data) {
       const row = element('section',undefined,'factory-config-row'); row.append(element('h3',step.status+' · '+step.agent));
       row.append(factoryConfigMeta([
         ['Motor',step.engine === 'agent' ? 'Agente Crew' : step.engine === 'factory' ? 'Crew Factory' : 'Comando local'],
-        ['Modelo previsto',step.model ?? 'Lo define el motor'],['Origen de modelo',factoryConfigSource(step.modelOrigin)],
+        ['Proveedor previsto',step.provider ?? 'Lo define el motor'],['Modelo previsto',step.model ?? 'Lo define el motor'],['Origen de modelo',factoryConfigSource(step.modelOrigin)],
         ['Esfuerzo',step.effort ?? 'Predeterminado del motor o proveedor'],['Origen de esfuerzo',factoryConfigSource(step.effortOrigin)],
-        ['Escalado',step.escalate.length ? step.escalate.length+' niveles' : 'No declarado'],
+        ['Escalado',step.escalate.length ? step.escalate.map((rung,index) => (index+1)+'. '+[rung.provider,rung.model,rung.effort].filter(Boolean).join(' · ')).join(' → ') : 'No declarado'],
         ['Retorno ante rechazo',step.onRejected ? step.onRejected+' · hasta '+step.maxReturns : 'Detiene'],
       ])); rows.append(row);
     }

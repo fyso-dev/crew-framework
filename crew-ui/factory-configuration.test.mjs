@@ -8,6 +8,8 @@ import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import {promisify} from 'node:util'
 import {readFactoryConfiguration} from './factory-configuration.mjs'
+import {factoryPolicy} from './factory-target.mjs'
+import {taskPolicy} from '../factory/src/inbox.js'
 import {startGlobalUi} from './server.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
 
@@ -155,4 +157,15 @@ test('template form changes only staged model/effort, never silently discards a 
   button.onclick()
   assert.equal(drafts.length,1)
   assert.ok(form.all().some(node => node.textContent.includes('ya tiene un borrador')))
+})
+
+test('a Factory policy requiring offline checks is invalid in the same adapter guard even if core syntax accepts it',async t => {
+  const project = await fixture(t)
+  const wrong = {scope:{allow:['src/**'],protected:['test/**']},checks:[['npm','test','--offline']],workflow:{worker:{provider:'claude',model:'sonnet'}}}
+  assert.doesNotThrow(() => taskPolicy(wrong))
+  await project.write('factory.json',{task:wrong})
+  await assert.rejects(factoryPolicy(project.state),/--offline/)
+  const data = await readFactoryConfiguration(project)
+  assert.equal(data.factory.policies[0].status,'invalid')
+  assert.ok(!JSON.stringify(data).includes('--offline'))
 })
