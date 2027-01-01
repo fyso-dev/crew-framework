@@ -327,6 +327,42 @@ test('each stage runs with the model and effort of the project, pinned when the 
     [{provider:'claude',model:'haiku',effort:'high'},{provider:'claude',model:'opus',effort:'low'}])
 })
 
+test('each retry of an attempt the agent failed climbs one rung of the pinned ladder', async t => {
+  const p = await project(t,[dev,review])
+  const config = escalate => writeFile(join(p.state,'workflow.json'),JSON.stringify({
+    roles:{dev:{agent:'developer',model:'haiku',effort:'low',escalate},review:'reviewer'}}))
+  await config([{effort:'high'},{model:'opus'}])
+  await startFlow(p.options)
+  await config([{model:'fable'}])
+  for (const result of ['BLOCKED','BLOCKED','BLOCKED']) {
+    await p.tick(result)
+    await advanceFlows(p.state)
+    await p.retry((await p.view()).attemptId)
+  }
+  for (let stage = 0; stage < 2; stage++) {
+    await p.tick()
+    await advanceFlows(p.state)
+  }
+  assert.deepEqual(routes(p),[['haiku','low'],['haiku','high'],['opus','high'],['opus','high'],['sonnet',undefined]])
+  const run = await p.view()
+  assert.equal(run.status,'completed')
+  assert.deepEqual(run.routes,[{provider:'claude',model:'opus',effort:'high'},{provider:'claude',model:'sonnet'}])
+  assert.deepEqual(run.timeline.filter(event => event.event === 'escalated').map(event => [event.reason,event.source]),
+    [['haiku · low → haiku · high','ui'],['haiku · high → opus · high','ui']])
+})
+
+test('a missing result climbs a rung too', async t => {
+  const p = await project(t)
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({roles:{dev:{agent:'developer',escalate:[{model:'opus'}]}}}))
+  await startFlow(p.options)
+  await p.tick(() => 'No verdict\n')
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).reason,'Missing or ambiguous result')
+  await p.retry((await p.view()).attemptId)
+  await p.tick()
+  assert.deepEqual(routes(p),[['sonnet',undefined],['opus',undefined]])
+})
+
 test('a run saved before routes still advances with its step and launch models', async t => {
   const p = await project(t,[{...dev,model:'haiku'},review])
   await startFlow(p.options)

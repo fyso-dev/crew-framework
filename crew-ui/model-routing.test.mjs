@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { agentRoute, effortArgs, frontmatterRoute, parseRouting, resolveRoute } from './model-routing.mjs'
+import { agentRoute, climbRoute, effortArgs, frontmatterRoute, parseRouting, resolveRoute, routeLabel } from './model-routing.mjs'
 import { workflow } from './task-status.mjs'
 
 test('each level of the order wins over the ones below it', () => {
@@ -53,6 +53,35 @@ test('an unknown provider, effort, model or key is refused and named', () => {
     [{dev:{model:'opus'}},undefined,/roles/],
     [{},'opus',/routing: expected an object/],
   ]) assert.throws(() => parseRouting(roles,routing), message)
+})
+
+test('a role ladder is parsed, pinned with its route and climbed one rung at a time', () => {
+  const escalate = [{effort:'high'},{model:'opus'}]
+  const {routes} = parseRouting({dev:{agent:'developer',effort:'medium',escalate}})
+  assert.deepEqual(routes,{dev:{effort:'medium',escalate}})
+  const base = resolveRoute({role:routes.dev})
+  assert.deepEqual(base,{provider:'claude',model:'sonnet',effort:'medium',escalate})
+  const first = climbRoute(base), second = climbRoute(first)
+  assert.deepEqual(first,{provider:'claude',model:'sonnet',effort:'high',escalate:[{model:'opus'}]})
+  assert.deepEqual(second,{provider:'claude',model:'opus',effort:'high'})
+  assert.equal(climbRoute(second),undefined)
+  assert.equal(base.effort,'medium','climbing leaves the earlier route as it was')
+  assert.deepEqual([routeLabel(base),routeLabel({model:'opus'})],['sonnet · medium','opus'])
+})
+
+test('a ladder that is not one to five valid rungs is refused and named', () => {
+  const ladder = escalate => () => parseRouting({dev:{agent:'developer',escalate}})
+  for (const [escalate,message] of [
+    [[],/roles\.dev\.escalate: expected a list of 1 to 5 rungs/],
+    [{effort:'high'},/roles\.dev\.escalate: expected a list/],
+    [Array(6).fill({effort:'high'}),/roles\.dev\.escalate: expected a list/],
+    [[{}],/roles\.dev\.escalate\[0\]: expected provider, model or effort/],
+    [['opus'],/roles\.dev\.escalate\[0\]: expected an object/],
+    [[{effort:'high'},{effort:'max'}],/roles\.dev\.escalate\[1\]\.effort "max"/],
+    [[{provider:'openai'}],/roles\.dev\.escalate\[0\]\.provider "openai"/],
+    [[{agent:'developer'}],/roles\.dev\.escalate\[0\]: unknown option agent/],
+  ]) assert.throws(ladder(escalate),message)
+  assert.throws(() => parseRouting({},{escalate:[{effort:'high'}]}),/routing: unknown option escalate/)
 })
 
 test('workflow.json keeps role names apart from their routes', () => {

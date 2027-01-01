@@ -151,6 +151,23 @@ test('a returned review goes on in its conversation and is asked only for what c
   assert.equal((await p.run()).board.current,'Review')
 })
 
+test('a review whose retry climbed its ladder is continued on the stronger route', async t => {
+  const p = await project(t)
+  const path = join(p.state,'workflow.json')
+  await writeFile(path,JSON.stringify({...await json(path).catch(() => ({})),
+    roles:{dev:'developer', review:{agent:'reviewer', escalate:[{model:'opus',effort:'high'}]}}}))
+  await p.start()
+  await p.tick(ok)
+  await p.tick('Cannot tell.\nCREW_RESULT: BLOCKED\n')
+  await retryFlow({state:p.state,task,attemptId:(await p.view()).attemptId,source:'ui'})
+  for (const text of [rejected,ok,'Approved.\nCREW_RESULT: OK\n']) await p.tick(text)
+  assert.equal((await p.view()).status,'completed')
+  const last = (await p.launched()).at(-1)
+  assert.equal(last.resume,true)
+  assert.equal(last.args[last.args.indexOf('--model')+1],'opus')
+  assert.equal(last.args[last.args.indexOf('--effort')+1],'high')
+})
+
 test('a review starts a new session when the cache of the earlier one expired', async t => {
   const p = await secondRound(t,{},async (p,sessionId) => writeFile(p.transcript(sessionId),cacheRow(56*minute)))
   const run = await p.run()
