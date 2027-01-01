@@ -499,7 +499,7 @@ test('an interrupted check or read-only review resumes without relaunching the w
     const closed = once(child,'close')
     try {
       for (let i=0; i<200; i++) {
-        if (statSync(marker,{throwIfNoEntry:false}) && fx.calls().length === (stage==='check' ? 1 : 2)) break
+        if (statSync(marker,{throwIfNoEntry:false})?.size === 1 && fx.calls().length === (stage==='check' ? 1 : 2)) break
         await delay(20)
       }
       assert.equal(readFileSync(marker,'utf8'),'x')
