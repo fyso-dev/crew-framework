@@ -102,6 +102,11 @@ function chatEvidence({ api, config, runs }) {
       ${entry('Prueba inicial', smoke?.outcome === 'ok' ? real ? 'Respuesta OK · ' + value(smoke.total, ' tokens') : 'Respuesta OK simulada' : 'Sin confirmar')}
       ${entry('Protocolo', api.length + ' de hasta 7 operaciones reservadas, incluida la prueba inicial.' + (real ? '' : ' Sin conexión con Groq.'))}
       ${entry('Presupuesto', 'Hasta ' + number.format(config.reservationTokens ?? config.limits.pairTokens) + ' tokens en total. Se reserva margen de formato y se incluye el razonamiento en la salida. En modo real hay al menos 61 s entre solicitudes y 30 s de espera máxima por respuesta. Sin reintentos.')}
+      ${config.limits.reviewPrefix ? entry('Revisión completa', 'Se verifican los primeros 2.059 bytes y se reservan 659 tokens para ese texto fijo. Cada byte posterior se cuenta como un token. El máximo es de 7.600 bytes y 7.608 tokens con formato y salida.') : ''}
+      ${api.filter(row => row.stage === 'review' && row.budgetTokens !== null).map(row =>
+        entry(row.arm === 'baseline' ? 'Revisión de la base' : 'Revisión de la candidata',
+          value(row.inputBytes) + ' bytes · ' + value(row.budgetTokens) + ' tokens reservados · ' +
+          (real ? value(row.total) + ' tokens observados.' : 'Respuesta programada.'))).join('')}
       ${entry('Ritmo del piloto', 'Siete solicitudes ocupan al menos 366 s entre el primer y el último inicio. Es una pausa programada por cuota.')}
       ${real ? entry('Límites observados', last ? value(last.rpd) + ' solicitudes por día y ' + value(last.tpm) + ' tokens por minuto. ' +
         value(last.remaining) + ' solicitudes diarias restantes en el último recibo.' : unknown) : ''}

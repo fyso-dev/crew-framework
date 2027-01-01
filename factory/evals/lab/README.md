@@ -65,7 +65,7 @@ El control devuelve 0. En el segundo ejemplo, tanto la ejecución como la
 consulta devuelven 1 por diseño. Buscá `opaque-pairs` en los resultados y abrí
 `report.html`. El defecto pasa el check visible y la revisión programada. El
 control externo detecta que dos combinaciones de cliente y clave colisionan.
-El tercer ejemplo devuelve 2 por diseño. La revisión supera 6.200 bytes y
+El tercer ejemplo devuelve 2 por diseño. La revisión supera 7.600 bytes y
 se detiene antes del envío. Verificá `api[3].dispatch` en `receipts.json`.
 Debe decir `pre-dispatch`, con motivo `size-limit`, tamaños en bytes y sin
 consumo atribuido a esa etapa. La candidata queda sin iniciar. Conservá
@@ -76,8 +76,11 @@ El control positivo incluye regresiones con comillas, caracteres multibyte
 y formato legible. Reproduce el problema de tamaño del
 [primer piloto](https://github.com/fyso-dev/crew-framework/actions/runs/53061104300)
 con un ejemplo sintético. El tamaño exacto de aquella respuesta quedó sin
-registrar. Con este ejemplo, el formato anterior ocupaba 6.821 bytes y el
-actual ocupa 6.116. Ambos lados usan la misma tarea, semilla y evaluador.
+registrar. En el [segundo piloto](https://github.com/fyso-dev/crew-framework/actions/runs/53065626370)
+los recibos de ambos runners registraron 6.923 bytes y un corte local a los
+6.200. El control actual reproduce los 6.923 bytes con un caso adicional
+de cantidad ausente. No conserva el texto generado en los pilotos.
+Ambos lados usan la misma tarea, semilla y evaluador.
 
 El adaptador local interpreta solicitudes Chat Completions y respuestas de
 texto o JSON con una sola opción. Un intercambio inicial y hasta tres por
@@ -149,9 +152,9 @@ contexto del otro lado. La posición de la base es fija y la muestra es de un ca
 | Prueba inicial, una vez | 96 | 128 |
 | Plan, por motor | 3.072 | 768 |
 | Implementación, por motor | 4.608 | 2.304 |
-| Revisión, por motor | 6.200 | 896 |
+| Revisión, por motor | 7.600 | 896 |
 
-Antes de enviar se presupuesta un token por byte de texto y se reservan
+Antes de enviar se presupuesta un token por byte de texto variable y se reservan
 512 tokens para el formato del chat. Con la salida completa, incluido el
 razonamiento, son hasta 736, 4.352, 7.424 y 7.608 tokens respectivamente.
 La prueba inicial y los dos lados suman como máximo
@@ -165,7 +168,49 @@ El revisor recibe el contrato completo, el módulo original y los tres
 archivos de la solución sin recortes. Se omiten el README inicial y la lista
 vacía de regresiones de la semilla. El adaptador mide el mensaje en UTF-8
 después de serializarlo. Los bytes de comillas y saltos de línea escapados
-cuentan para el límite.
+cuentan para el límite. Los primeros 2.059 bytes de la revisión son constantes
+y terminan en la palabra `stock` del módulo original, antes de un espacio.
+La huella SHA-256 y el separador se verifican antes del envío. Si cambian,
+el piloto se detiene. Se reservan 659 tokens para ese prefijo. Los 5.541 bytes
+restantes reciben un token por byte, incluidos todos los archivos entregados.
+El máximo sigue en `659 + 5.541 + 512 + 896 = 7.608`. Para los 6.923 bytes
+del segundo piloto la reserva sería de 6.931 tokens. El consumo se obtiene
+solo del recibo del proveedor. Los manifiestos anteriores conservan sus límites.
+
+#### Comprobar el prefijo sin inferencia
+
+[GPT-OSS](https://github.com/openai/gpt-oss/blob/main/gpt_oss/tokenizer.py)
+usa los rangos de `o200k_base` para texto ordinario. El prefijo fijo da 436
+tokens. Incluso contando un token por byte en cada fragmento que no tenga
+entrada propia en el vocabulario, la cota da 593. El margen adicional de 66
+tokens es independiente de los 512 para el formato. Si cambiás el modelo,
+el texto o la segmentación, recalculá y revisá la cota antes de habilitarlo.
+
+Para reproducir la cota desde la raíz, usá una copia local del
+[vocabulario de referencia](https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py)
+en `o200k_base.tiktoken`. El cálculo siguiente se limita al prefijo ASCII.
+El piloto y la CI no descargan ni ejecutan tokenizadores.
+
+```sh
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { hash, limits, requestFor } from './factory/evals/lab/chat/policy.mjs'
+const ranks = readFileSync('o200k_base.tiktoken')
+assert.equal(hash(ranks), '446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d')
+const words = new Set(ranks.toString().trim().split('\n').map(row => row.split(' ')[0]))
+const content = requestFor('review', { edits: {} }).messages[0].content
+const prefix = content.slice(0, limits.reviewPrefix.bytes)
+assert.equal(Buffer.byteLength(prefix), prefix.length)
+assert.equal(hash(prefix), limits.reviewPrefix.sha256)
+const parts = prefix.match(/[^\r\na-zA-Z0-9]?[A-Z]*[a-z]+|[^\r\na-zA-Z0-9]?[A-Z]+[a-z]*|[0-9]{1,3}| ?[^\sa-zA-Z0-9]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+/g)
+assert.equal(parts.join(''), prefix)
+const bound = parts.reduce((n, s) => n + (words.has(Buffer.from(s).toString('base64')) ? 1 : s.length), 0)
+assert.equal(bound, 593)
+assert.ok(bound <= limits.reviewPrefix.tokens)
+console.log(bound)
+JS
+```
 
 El proveedor envía únicamente los datos sintéticos fijados por huella y las
 respuestas previas necesarias del mismo lado a

@@ -31,7 +31,8 @@ test('the large offline service reaches review intact with the full task and ori
   assert.ok(previous > 6200)
   const body = requestFor('review', { edits: solution })
   const content = body.messages[0].content
-  assert.ok(Buffer.byteLength(content) <= 6200)
+  assert.equal(Buffer.byteLength(content), 6923)
+  assert.ok(Buffer.byteLength(content) <= limits.inputBytes.review)
   assert.deepEqual(JSON.parse(content.slice(content.lastIndexOf('\n') + 1)), {
     task, original: seed['service.mjs'], solution,
   })
