@@ -37,6 +37,7 @@ import { processGone, processIdentity } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
 import {fallback} from './log-once.mjs'
+import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
 
 const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
@@ -127,7 +128,8 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
     return 'Dagu workflow state conflicts with Crew.'
   if (!eligible || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
-  if (run.steps[run.step-1].retryable === false) return 'Manual retry disabled'
+  // A limit stopped the stage before it launched, so continuing it repeats nothing.
+  if (run.steps[run.step-1].retryable === false && !limitReasons.includes(run.reason)) return 'Manual retry disabled'
   if (run.version !== runVersion(run)) return 'Pinned template changed'
   if (current !== run.steps[run.step-1].status) return 'Task status changed'
   if (!authorizing && exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId)
@@ -165,6 +167,8 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     ...(run.issue ? {issue:{key:run.issue.key,url:run.issue.url,created:run.issue.created}} : {}),
     ...(status === 'waiting-human' && run.publishError ? {publishError:publishFailure(run)} : {}),
     ...(status === 'blocked' && reason === planChanged ? {canRestorePlan:true} : {}),
+    ...(status === 'blocked' && limitReasons.includes(reason) && run.limit ?
+      {limit:{kind:run.limit.kind,used:run.limit.used,cap:run.limit.cap}} : {}),
     ...(run.stagePlan ? {stagePlan:{stage:run.stagePlan.status,at:run.stagePlan.at,attemptId:run.stagePlan.attemptId}} : {}), status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
     returnLimitReached:exhausted(run), retryAuthorization:run.retryAuthorization,
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
@@ -671,6 +675,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         delete run.grant
         // A publication error belongs to the wait it happened in.
         delete run.publishError
+        delete run.limit
         delete run.ciResume
         if (ciResume) run.ciResume = ciResume
         else delete run.ciWait
@@ -950,6 +955,9 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     const {recovery,eligible} = await retryProof(state,run)
     const problem = retryProblem(run, current, eligible)
     if (problem) throw Error(problem)
+    // Only a person accepts spending over a limit: never the autopilot or an unnamed caller.
+    const overLimit = limitReasons.includes(run.reason)
+    if (overLimit && !['ui','operator','mcp'].includes(source)) throw Error(run.reason)
     await validate(dirname(state), state, run.flow, run.steps)
     await requireIdle(state,run)
     await verifyFlowCheckpoint(state,run)
@@ -969,6 +977,10 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     else run.ownerNote = ownerNote
     record(run, 'retry', run.reason, actor)
     if (attended) run.timeline.at(-1).attended = true
+    if (overLimit) {
+      const accepted = acceptLimit(run)
+      if (accepted) record(run,'limit-accepted',accepted,actor)
+    }
     // The person was told the copy was lost. Their retry writes it again from the record.
     if (run.reason === lostStagePlan) {
       if (!await restoreStagePlan(state,run)) throw Error(lostStagePlan)
@@ -1095,6 +1107,8 @@ async function verifyClaimedJob(state, job, snapshot) {
   const afterDesign = design >= 0 && run.step > design + 1
   if (afterDesign && !await hasApprovedPlan(state,run)) throw Error(planChanged)
   if (followsPlan(run) && !await stagePlanIntact(state,run)) throw Error(lostStagePlan)
+  const breach = await currentBreach(state,run)
+  if (breach) throw Error(breach.kind === 'session' ? sessionCapReason : ticketBudgetReason)
   await requireIdle(state,run)
   await verifyReservedJob(state,job)
   if (afterDesign) await writeIssueBack(state,run)
@@ -1113,6 +1127,26 @@ async function verifyClaimedJob(state, job, snapshot) {
       throw Error('Task status changed before launch')
     await verifyFlowCheckpoint(state,run)
   }
+}
+
+// Limits are read at each launch, not pinned, so a change applies to open flows. Measuring never blocks a flow by failing.
+async function currentBreach(state, run) {
+  const limits = (await readWorkflow(state)).taskLimits
+  if (!limits) return null
+  try { return limitBreach(state,run,limits) }
+  catch {
+    console.error('Crew: token limits could not be measured')
+    return null
+  }
+}
+
+async function stopOverLimit(state, run, reason) {
+  const breach = await currentBreach(state,run)
+  if (breach) run.limit = breach
+  const stopped = await stop(state,run,reason,true)
+  // The flow stays paused even when the proposal cannot be stored.
+  if (breach?.kind === 'ticket') await proposeSplit(state,run).catch(() => console.error('Crew: could not propose splitting the ticket'))
+  return stopped
 }
 
 // Review and QA judge against issue.md, which every agent of the task can write, so it is written again from Crew's
@@ -1156,6 +1190,8 @@ async function check(state, run, identity = processIdentity) {
     return stop(state,run,planChanged)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === lostStagePlan)
     return stop(state,run,lostStagePlan,true)
+  if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && limitReasons.includes(job.error))
+    return stopOverLimit(state,run,job.error)
   // Nothing was launched. The person removes what is in the way, or puts the copy back, and retries the stage.
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
       (job.error === issueUnwritable || job.error?.startsWith(issueCopyLost + '. Restore '))) return stop(state,run,job.error,true)

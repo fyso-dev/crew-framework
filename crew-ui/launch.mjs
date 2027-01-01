@@ -30,6 +30,8 @@ import { restoreSession } from './session-archive.mjs'
 import { isStewardSession, stewardSessionNames, stewardSettings } from './steward-sessions.mjs'
 import { refreshStewardAudit } from './steward-audit.mjs'
 import {fallback} from './log-once.mjs'
+import { readWorkflow } from './task-status.mjs'
+import { launchLimits } from './token-limits.mjs'
 
 /** Lock name of a scope. Etendo keeps its ticket lock; every other scope has its own namespace, never shared with ticket locks. */
 export const scopeLock = (adapter, scope) => adapter.id === 'etendo' ? scope : 'session-' + scope
@@ -291,9 +293,15 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const allowed = [...sessionTools,...commands.map(command => 'Bash(' + command + ':*)'),
       ...(planFile ? ['Read(/' + literal(planFile) + ')'] : [])]
     const denied = agentCommands.length || ownTask.configured ?await protectedRules(state) : []
+    // Read at every launch, resumes included. An unreadable workflow sets no limits here.
+    const limits = engine === 'factory' ? {compactWindow:null, settings:null} :
+      launchLimits((await readWorkflow(state).catch(() => ({}))).taskLimits)
+    // One --settings only: repeating it is undocumented. An adapter that brings its own keeps it unchanged.
+    const settings = !prepared.flags.includes('--settings') && (steward || limits.settings)
+      ? {...(steward ? stewardSettings() : {}), ...limits.settings} : null
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, ...effortArgs(effort), '--permission-mode', 'acceptEdits', '--mcp-config', config,
-      ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
+      ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(settings ? ['--settings', JSON.stringify(settings)] : []), ...prepared.flags, ...(resume ? ['--resume', id] : ['--session-id', id])]
     const command = engine === 'factory' ? [process.execPath, factoryStage, '--session-id', id] : claude
     const run = adapter.invocation({workspace, scope, label, claude:command, target:{...target, cwd}, env})
     const flowJobId = flow && flowJob?.flow === true ? flowJob.id : undefined
@@ -304,6 +312,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     delete childEnv.CREW_TASK
     delete childEnv.CREW_STAGE
     if (link) Object.assign(childEnv, {CREW_TASK:link.task, ...(link.stage ? {CREW_STAGE:link.stage} : {})})
+    // A window already set in the environment is the person's choice.
+    if (limits.compactWindow) childEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW ||= String(limits.compactWindow)
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), outputFlags, 0o600)
     let offsets, child, spawnedAt
     try {

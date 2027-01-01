@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "causes": [
     {"id": "push-authorization-mismatch", "re": "authoriz|autoriz|board-state row|push refused|rechazo|fila \\d+ del board"},
     {"id": "ci-red", "re": "\\bci\\b.*(red|fail|rojo)|checks? .*fail|1 failed|failing|compilejava|sonar"},
@@ -17,6 +17,7 @@
     "Missing or invalid structured evidence", "Missing or ambiguous result", "No verified successful stage exit",
     "Workflow redirected the stage", "Dagu workflow state conflicts with Crew.",
     "Return limit reached", "Missing rejection evidence", "Invalid return target", "Task status changed",
+    "Session input cap exceeded", "Ticket token budget exceeded",
     "passed", "failed", "timeout"
   ],
   "detectors": {

@@ -73,16 +73,19 @@ export function classify(text, rules) {
 
 // ---------- flow inputs ----------
 
-/** Reads flows/*.json, flows/completed and every file in flows-archive, in sorted order. Contents are returned raw so they can be hashed. */
-export function readFlowInputs(crew) {
+/**
+ * Reads flows/*.json, flows/completed and every file in flows-archive, in sorted order. Contents are returned raw so
+ * they can be hashed. `discarded` adds flows/discarded: its tokens were spent, but it is not part of the report.
+ */
+export function readFlowInputs(crew, {discarded = false} = {}) {
   const files = []
   // A completed run replaced by a new one still delivered its work, so its figures stay.
-  for (const dir of ['flows', 'flows/completed', 'flows-archive']) {
+  for (const dir of ['flows', 'flows/completed', 'flows-archive', ...(discarded ? ['flows/discarded'] : [])]) {
     let names
     try { names = readdirSync(join(crew, dir)).sort() } catch (error) { if (error.code === 'ENOENT') continue; throw error }
     for (const name of names) {
       if (dir !== 'flows-archive' && !name.endsWith('.json')) continue
-      if (dir === 'flows/completed' && name.endsWith('.design.json')) continue
+      if (dir !== 'flows-archive' && dir !== 'flows' && name.endsWith('.design.json')) continue
       const path = join(crew, dir, name)
       if (!statSync(path).isFile()) continue
       files.push({path: `${dir}/${name}`, raw: readFileSync(path)})
@@ -770,9 +773,9 @@ export function renderMarkdown(insights) {
     `Rules ${insights.rulesVersion} · input ${insights.inputHash.slice(0, 16)} · window ${insights.window.since ?? 'start'} to ${insights.window.until ?? 'end'}`, '',
     `Tickets ${insights.counts.tickets} (delivered ${insights.counts.deliveredTickets}) · attempts ${insights.counts.attempts} · blocked flows ${insights.counts.blockedFlows}`, '',
     `Telemetry: transcript ${pct(insights.coverage.transcriptRate)}, model ${pct(insights.coverage.modelRate)}, effort ${pct(insights.coverage.effortRate)}`, '',
-    '## Stages', '', '| Stage | Attempts | First-pass yield | Owner wait mean (min) | Wait share | Tokens | Cache-write share | Peak p90 |', '|---|---|---|---|---|---|---|---|']
+    '## Stages', '', '| Stage | Attempts | First-pass yield | Owner wait mean (min) | Wait share | Tokens | Cache-write share | Peak p50 | Peak p90 | Peak max | Over cap |', '|---|---|---|---|---|---|---|---|---|---|---|']
   for (const [stage, s] of Object.entries(insights.stages)) {
-    lines.push(`| ${stage} | ${s.attempts} | ${pct(s.firstPass.fpy)} (${s.firstPass.passed}/${s.firstPass.tickets}) | ${num(s.ownerWait.meanMin)} | ${pct(s.ownerWait.share)} | ${s.tokens.total} | ${pct(s.cacheWriteShare)} | ${num(s.peakInput.p90)} |`)
+    lines.push(`| ${stage} | ${s.attempts} | ${pct(s.firstPass.fpy)} (${s.firstPass.passed}/${s.firstPass.tickets}) | ${num(s.ownerWait.meanMin)} | ${pct(s.ownerWait.share)} | ${s.tokens.total} | ${pct(s.cacheWriteShare)} | ${num(s.peakInput.p50)} | ${num(s.peakInput.p90)} | ${num(s.peakInput.max)} | ${s.peakInput.overCap}/${s.peakInput.n} over ${s.peakInput.cap} |`)
   }
   lines.push('', '## Block causes', '', '| Cause | Flows | Attempts |', '|---|---|---|')
   const causes = [...new Set([...Object.keys(insights.blockCauses.flows), ...Object.keys(insights.blockCauses.attempts)])].sort()
@@ -800,7 +803,7 @@ export function renderTicketText(sheet) {
     `Providers ${s.providers.join(', ') || 'n/a'} · models ${s.models.join(', ') || 'n/a'} · efforts ${s.efforts.join(', ') || 'n/a'}`,
     `Tokens ${s.tokens.total} (input ${s.tokens.input}, cache read ${s.tokens.cacheRead}, cache write ${s.tokens.cacheWrite}, output ${s.tokens.output}) · cost ${s.costUsd ?? 'n/a'}`,
     `Block causes: ${Object.entries(s.blockCauses).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}`, '', '## Attempts', '']
-  for (const a of sheet.attempts) lines.push(`- ${a.stage} #${a.tryIndex} ${a.outcome} ${a.model ?? ''} ${a.effort ?? ''} tokens=${a.tokens?.total ?? 'n/a'} wait=${a.ownerWaitMin ?? 'n/a'} ${a.blockCause ?? ''} (${a.source.file}#${a.source.index})`)
+  for (const a of sheet.attempts) lines.push(`- ${a.stage} #${a.tryIndex} ${a.outcome} ${a.model ?? ''} ${a.effort ?? ''} tokens=${a.tokens?.total ?? 'n/a'} peak=${a.peakInput ?? 'n/a'} wait=${a.ownerWaitMin ?? 'n/a'} ${a.blockCause ?? ''} (${a.source.file}#${a.source.index})`)
   lines.push('', '## Recommendations', '')
   for (const rec of sheet.recommendations) lines.push(`- ${rec.title}: ${rec.action}`)
   return lines.join('\n') + '\n'

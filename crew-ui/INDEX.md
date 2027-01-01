@@ -24,6 +24,8 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 `flow-errors.mjs` decides which [errors of a flow](../docs/flows.md#errors-while-crew-checks-a-flow) are retried, and words their timeline cause and log line.
 
+`token-limits.mjs` pauses a flow over its [token limits](../docs/flows.md#token-limits) before the next agent starts.
+
 `autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules; `autopilot-merge.mjs` merges it when the owner allowed that, `autopilot-parts.mjs` finds a pull request that does only part of an issue, and `autopilot-enqueue.mjs` is the one-shot `crew autopilot enqueue`. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
 
 `factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
