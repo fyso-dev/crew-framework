@@ -1,6 +1,6 @@
 # Pull request feed
 
-`crew pr-feed` looks at the cards of a GitHub project that are assigned to you and starts, one at a time, a [validation of an existing pull request](flows.md#validating-an-existing-pull-request) and, with a [ticket queue](#ticket-queue), the development of the tickets you list. It judges nothing: Crew Factory works and validates, and you approve each plan and merge.
+`crew pr-feed` looks at the cards of a GitHub project that are assigned to you and starts, one at a time, a [validation of an existing pull request](flows.md#validating-an-existing-pull-request) and, with a [ticket queue](#ticket-queue), the development of the tickets you list. It judges nothing: Crew Factory works and validates, and you merge. You also approve each plan, unless the policy or the ticket makes [plan approval automatic](flows.md#running-a-stage-with-crew-factory).
 
 It never merges, approves, closes or comments on a pull request, never edits issues or the board, never pushes, never approves a plan and never stops or retries a run. It writes only under `.crew`.
 

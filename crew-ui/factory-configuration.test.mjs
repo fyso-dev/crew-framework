@@ -10,6 +10,7 @@ import {promisify} from 'node:util'
 import {readFactoryConfiguration} from './factory-configuration.mjs'
 import {factoryPolicy} from './factory-target.mjs'
 import {taskPolicy} from '../factory/src/inbox.js'
+import {pullRequestPolicy,validation} from '../factory/test-support/flow.js'
 import {startGlobalUi} from './server.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
 
@@ -157,6 +158,47 @@ test('template form changes only staged model/effort, never silently discards a 
   button.onclick()
   assert.equal(drafts.length,1)
   assert.ok(form.all().some(node => node.textContent.includes('ya tiene un borrador')))
+})
+
+test('each policy row shows its plan approval and whether a pull request publishes, and nothing else of it',async t => {
+  const project = await fixture(t)
+  const task = {scope:{allow:['src/**'],protected:['test/**']},checks:[['node','--test']],workflow:{worker:{provider:'claude',model:'sonnet'}}}
+  const pullRequest = push => ({...task,workflow:{flow:validation()},
+    pullRequest:{...pullRequestPolicy(),push,commitTitle:secret,criteria:[secret]}})
+  await project.write('factory.json',{repositories:{
+    service:{task,pullRequest:{planApproval:'automatic',task:pullRequest(true)}},
+    web:{planApproval:'automatic',task,pullRequest:{task:pullRequest(false)}},
+    wrong:{planApproval:'auto',task,pullRequest:{planApproval:null,task:pullRequest(true)}},
+  }})
+  const data = await readFactoryConfiguration(project)
+  assert.deepEqual(data.factory.policies.map(row => [row.name,row.status,row.planApproval,row.publishes]),[
+    ['service','valid','manual',undefined],['service · PR','valid','automatic',true],
+    ['web','valid','automatic',undefined],['web · PR','valid','manual',false],
+    ['wrong','invalid',undefined,undefined],['wrong · PR','invalid',undefined,undefined],
+  ])
+  const json = JSON.stringify(data)
+  for (const hidden of [secret,'--test','src/**','github.com/owner']) assert.ok(!json.includes(hidden),hidden)
+
+  class Node {
+    constructor(tag,text = '') { this.tag = tag; this.textContent = text; this.children = [] }
+    append(...children) { this.children.push(...children) }
+    replaceChildren(...children) { this.children = children }
+    setAttribute() {}
+    text() { return [this.textContent,...this.children.map(child => child instanceof Node ? child.text() : String(child))].join('|') }
+  }
+  const nodes = new Map(), document = {querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector,new Node('div'))
+    return nodes.get(selector)
+  }}
+  const context = {document,element:(...args) => new Node(...args),Option:Node,navigator:{}}
+  runInNewContext(await readFile(new URL('./scripts/factory-configuration.js',import.meta.url),'utf8'),context)
+  // Templates have their own test.
+  context.renderFactoryConfiguration({...data,templates:{status:'missing',rows:[]},workflow:{status:'missing'}})
+  const text = nodes.get('#factory-config-content').text()
+  const shown = label => [...text.matchAll(new RegExp(label + '\\|\\|([^|]+)','g'))].map(match => match[1])
+  assert.deepEqual(shown('Aprobación del plan'),
+    ['Manual · una persona aprueba','Automática','Automática','Manual · una persona aprueba'])
+  assert.deepEqual(shown('Publicación de correcciones'),['Publica sin que intervenga una persona','No publica'])
 })
 
 test('a Factory policy requiring offline checks is invalid in the same adapter guard even if core syntax accepts it',async t => {
