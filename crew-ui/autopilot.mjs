@@ -9,7 +9,7 @@ import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {caseView,causes,chooseCases,parseCase,personCauses,readCases,settleTrials} from './autopilot-cases.mjs'
-import {checkOutputView,ownSnapshot,readSnapshot} from './factory-state.mjs'
+import {checkOutputView,factoryView,ownSnapshot,readSnapshot,waitsForPerson} from './factory-state.mjs'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
@@ -1496,6 +1496,51 @@ export async function agentBusy(state,task) {
     if ((await readFlows(state)).some(run => run.task !== task && agentAtWork(run))) return true
     return (await listJobs({workspace:dirname(state),state})).some(job => job.autopilot && unfinished(job))
   } catch { return true }
+}
+
+// Since when a flow waits for the agent slot, or nothing. A CI result waits from when it was recorded; a flow whose
+// agent ended a stage waits from then (`turn`), and only for that attempt.
+function inLineSince(run) {
+  if (run.status === 'advancing') return run.turn && run.turn.attemptId === run.jobId ? run.turn.at : undefined
+  if (run.status === 'waiting-ci' && run.ciWait?.result)
+    return run.timeline?.findLast(event => event.event === 'ci-result' && event.jobId === run.jobId)?.at ?? run.updatedAt
+}
+
+// How long a free slot is kept for an older flow that does not start. Tests shorten it.
+export const turnWait = {limit:60_000}
+// When each older flow was first seen not taking a free slot. In memory: a restart only starts the count again.
+const passedOver = new Map()
+
+/**
+ * May this flow, which waits in line, take the agent slot? Not while another agent or an unblock job is at work, nor
+ * ahead of an older flow in line, unless that one leaves the slot free too long. Records that cannot be read count as no.
+ */
+export async function hasTurn(state,run) {
+  const busy = () => {
+    for (const key of passedOver.keys()) if (key.startsWith(state + ':')) passedOver.delete(key)
+    return false
+  }
+  try {
+    const others = (await readFlows(state)).filter(other => other.task !== run.task)
+    for (const other of others) {
+      if (!agentAtWork(other) || inLineSince(other)) continue
+      // A stage paused for a person holds no agent.
+      const factory = await factoryView(state,other)
+      if (!waitsForPerson(factory) && !factory?.decisions.includes('resume')) return busy()
+    }
+    if ((await listJobs({workspace:dirname(state),state})).some(job => job.autopilot && unfinished(job))) return busy()
+    const since = inLineSince(run) ?? ''
+    const ahead = others.filter(other => {
+      const at = inLineSince(other)
+      return at && (at < since || (at === since && other.task < run.task))
+    })
+    const now = Date.now()
+    return ahead.map(other => {
+      const key = state + ':' + other.task + ':' + other.jobId
+      if (!passedOver.has(key)) passedOver.set(key,now)
+      return now - passedOver.get(key) >= turnWait.limit
+    }).every(Boolean)
+  } catch { return false }
 }
 
 // --- Doing -----------------------------------------------------------------------------------------------------------

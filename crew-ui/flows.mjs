@@ -837,6 +837,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         delete run.grant
         // A publication error belongs to the wait it happened in.
         delete run.publishError
+        delete run.turn
         delete run.limit
         // A decision belongs to the attempt it answered.
         delete run.noChange
@@ -1209,7 +1210,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
       run.status = 'running'
       run.reason = ''
       run.retryAllowed = false
-      await acceptOutput(state,run)
+      await acceptOutput(state,run,undefined,!person)
       return view(await read(file(state,task)))
     }
     const {changedNote} = await import('./autopilot.mjs')
@@ -2037,7 +2038,7 @@ async function blockOnInvalidBoardEvidence(state,run,evidence,accepted) {
   }
 }
 
-async function acceptOutput(state,run,receipt) {
+async function acceptOutput(state,run,receipt,inLine = true) {
   const {session,task,sessionId:id,steps,step} = run
   const {status} = steps[step-1]
   const launch = receipt?.launch ?? (continuationOf(run) && await flowLaunch(state,session,id,run.jobId))
@@ -2201,7 +2202,7 @@ async function acceptOutput(state,run,receipt) {
     }
   }
   if (data) run.results = {...run.results, [status]:savedResult(data,run.jobId)}
-  return finishStage(state,run,last,false,measured?.base,declared)
+  return finishStage(state,run,last,false,measured?.base,declared,inLine)
 }
 
 // Runs the stage again with its agent, on the same open checkpoint as a manual retry. The handoff stays as the command
@@ -2950,8 +2951,10 @@ function grantSmallFix(run,next,findings) {
   return false
 }
 
-async function finishStage(state,run,last,ownerRejected = false,base,declared = null) {
+// `agentDone`: the stage ends with its agent's own answer. A person's decision or recovery is never held in line.
+async function finishStage(state,run,last,ownerRejected = false,base,declared = null,agentDone = false) {
   const {task,steps,step} = run
+  delete run.turn
   delete run.needsApproval
   delete run.blockedReport
   delete run.baseRefresh
@@ -3015,6 +3018,11 @@ async function finishStage(state,run,last,ownerRejected = false,base,declared = 
     run.reason = ''
     run.dagu.pending = {kind:last === 'CREW_RESULT: REJECTED' ? 'push-back' : 'complete',
       jobId:run.jobId,expectedStatus:stage.status}
+    // The next stage waits its turn behind whoever was already waiting for the agent slot.
+    if (agentDone && next <= steps.length) {
+      const {oneAgentOnly} = await import('./autopilot.mjs')
+      if (await oneAgentOnly(state,run)) run.turn = {attemptId:run.jobId,at:new Date().toISOString()}
+    }
     // Persist the verified receipt and its intent together. Reconciliation
     // can resume without re-reading the worker output or repeating approval.
     await writeRun(state,run)
@@ -3166,9 +3174,10 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
       (start ? next !== from : kind === 'complete' ? next !== step+1 :
         next >= step || steps[next-1].status !== steps[step-1].onRejected))
     return disagreement()
+  const queue = () => enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
+    kind === 'push-back' ? run : null,null,expectedStatus)
   try {
-    return await enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
-      kind === 'push-back' ? run : null,null,expectedStatus)
+    return await inTurn(state,run,queue)
   } catch (error) {
     if (error.code === 'queue-full') return deferDagu(state,run,'Scheduler queue is full. Workflow reconciliation will retry.')
     if (error.code === 'status_changed') return stop(state,run,'Task status changed')
@@ -3184,6 +3193,26 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (proof !== 'proven') return daguConflict(state,run,cause)
     await replaceDaguRun(state,run,cause)
     return reconcileDagu(state,run,{freshEvidence})
+  }
+}
+
+// Queues the next stage of a flow in line when its turn comes; until then the saved transition is tried again.
+async function inTurn(state,run,queue) {
+  // A first launch has neither a turn nor a job.
+  if (!run.turn || run.turn.attemptId !== run.jobId) return queue()
+  const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
+  if (!await oneAgentOnly(state,run)) return queue()
+  const wait = () => deferDagu(state,run,'Waiting for the agent slot. Workflow reconciliation will retry.')
+  let reserved = false
+  try {
+    // Under the reservation claim, so nothing starts between look and launch.
+    return await withTaskClaim(state,':reserve',async () => {
+      reserved = true
+      return await hasTurn(state,run) ? queue() : wait()
+    })
+  } catch (error) {
+    if (reserved || error.code !== 'busy') throw error
+    return wait()
   }
 }
 
@@ -3397,10 +3426,10 @@ async function advanceCiWait(state,task,now,ensureDagu) {
       await requireIdle(state,run)
       const ciResume = {sessionId:run.sessionId,previousJobId:run.jobId}
       const resume = () => enqueue(state,run,'',true,null,null,run.steps[run.step-1].status,ciResume)
-      const {agentBusy,oneAgentOnly} = await import('./autopilot.mjs')
+      const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
       if (!await oneAgentOnly(state,run)) await resume()
       // It waits its turn with the result saved. Under the reservation claim, so nothing starts between look and launch.
-      else await withTaskClaim(state,':reserve',async () => { if (!await agentBusy(state,run.task)) await resume() })
+      else await withTaskClaim(state,':reserve',async () => { if (await hasTurn(state,run)) await resume() })
     } catch (error) {
       if (['busy','queue-full'].includes(error.code)) return
       if (error.code === 'status_changed') return stop(state,run,'Task status changed')
