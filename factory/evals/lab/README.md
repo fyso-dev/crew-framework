@@ -28,6 +28,40 @@ pidas `--merge-if-valid` y pase la segunda verificación del mismo commit.
 Al agregar `--pr-per-task` a esa combinación, cada flujo de Crew abre,
 valida e integra su PR antes de iniciar la tarea siguiente.
 
+## Ejecutar variantes en bloque
+
+Prepará un manifiesto privado con las variantes en el orden en que querés
+ejecutarlas. Usá comandos de confianza y rutas absolutas para los scripts.
+
+```json
+{
+  "version": 1,
+  "variants": [
+    {
+      "id": "sin-memoria",
+      "exec": ["node", "/ruta/ejecutar.mjs", "--memory", "off"],
+      "evaluate": ["node", "/ruta/evaluar.mjs"]
+    },
+    {
+      "id": "con-memoria",
+      "exec": ["node", "/ruta/ejecutar.mjs", "--memory", "on"],
+      "evaluate": ["node", "/ruta/evaluar.mjs"]
+    }
+  ]
+}
+```
+
+```sh
+node factory/evals/lab/block.mjs --manifest "$manifiesto" --out "$salida"
+```
+
+Cada comando se ejecuta en el directorio privado de su variante. El runner
+termina todas las ejecuciones antes de iniciar la evaluación. Cada evaluación
+es opcional y solo se ejecuta si su variante terminó con código cero. Los
+logs y recibos quedan en cada directorio y el resultado del bloque queda en
+`block.json`. Los flujos que abren o integran PR siguen aplicando sus propios
+controles durante la ejecución.
+
 ## Suite de inventario
 
 La [suite de seis sesiones](inventory/README.md#suite-de-seis-sesiones) usa
