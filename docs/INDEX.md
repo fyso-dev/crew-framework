@@ -32,6 +32,8 @@ The [autopilot](autopilot.md) takes one board task at a time to a pull request t
 
 [Good practices](good-practices.md) collects what to do about tests, red checks, stages and pull requests when agents develop, in any project.
 
+[How Crew builds itself](how-crew-builds-itself.md) tells how this repository is developed with Crew: the loop, measured results, failures, and what people still do.
+
 [Implementing a flow](implementing-flows.md) is the step-by-step guide for an agent that adds a flow to a project or makes the plan visible there. [Task flows](flows.md) describes the operator contract, including how a person [stops and relaunches a flow](flows.md#stopping-and-relaunching-a-flow). [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
 
 [Usage insights](insights.md) defines the deterministic metrics, rules file and `crew insights --ticket` fact sheet that feed token-saver and continuous improvement.
