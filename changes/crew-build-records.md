@@ -1,0 +1,1 @@
+- Publish this repository's own build records under `.crew/built/`, with its delivery flow and roles.

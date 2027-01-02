@@ -19,7 +19,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | `templates/` | Prompts and flow templates that projects adapt | `templates/INDEX.md` | live |
 | `docs/` | Operator guides, designs and measurements | `docs/INDEX.md` | live |
 | `tests/` | Test selection, shared fixtures, CLI, tools and package tests. Dashboard tests live in `crew-ui/` | `tests/INDEX.md` | live |
-| `.crew/` | This repository's own Crew project configuration | `.crew/INDEX.md` | live |
+| `.crew/` | This repository's own Crew project configuration, with its flow, roles and [build records](.crew/built/INDEX.md) | `.crew/INDEX.md` | live |
 | `.github/` | CI runs the full Framework and Factory suites on pull requests and pushes to main | `.github/workflows/INDEX.md` | live |
 | `debug.mjs` | Read-only Codex turn with private tracing | `debug.mjs` | live |
 | `watch` | Shows public agent messages or a private session trace | `watch` | live |
