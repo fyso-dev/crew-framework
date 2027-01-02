@@ -13,7 +13,7 @@ import {taskPolicy} from '../factory/src/inbox.js'
 import {baseChecksOf, describeFailure, ensureBaseChecks, forgetBaseChecks, knownBaseChecks, originCommit} from './base-checks.mjs'
 import {fetchBoardItems, fetchDeliveryPullRequest, fetchOpenPullRequests} from './board-source.mjs'
 import {designMessage} from './design-messages.mjs'
-import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
+import {etendoCheckout, etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
 import {agentAtWork, flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
 import {ticketPattern, writeJson} from './operator.mjs'
@@ -332,14 +332,15 @@ async function stillStuck(workspace, config, stuck, cards) {
 
 /**
  * The source repositories the worktrees of other tickets take this Factory repository from. bin/worktree chooses that
- * checkout from settings Crew is not told about.
+ * checkout from settings Crew is not told about. A folder that cannot run a stage, such as a sparse one, still tells
+ * where its repository comes from.
  */
 async function sourcesOf(workspace, repository) {
   const names = await readdir(join(workspace,'worktrees'))
     .catch(error => { if (error.code !== 'ENOENT') throw error; return [] })
   const found = new Set()
   for (const ticket of names.filter(name => ticketPattern.test(name))) {
-    const target = await etendoFactoryTarget(workspace,ticket,repository).catch(() => null)
+    const target = await etendoCheckout(workspace,ticket,repository).catch(() => null)
     if (target) found.add((await git(target.cwd,['rev-parse','--path-format=absolute','--git-common-dir'])).trim())
   }
   return [...found]

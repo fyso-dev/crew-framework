@@ -1,0 +1,1 @@
+- The ticket queue finds each source repository from partial or sparse ticket folders, instead of stopping when no complete one exists (#198).
