@@ -266,7 +266,8 @@ function rows({ directory, root }, state, selectedBase, {
     } else if (runPhase === 'review') {
       reason = state.accepted[runId]
         ? 'El commit registrado ya no está en la base o no coincide con el candidato revisado'
-        : 'Requiere crew queue accept'
+        : runState(directory, runId).read()?.outcome?.noChange ? 'Terminó sin cambios: no hay commit para aceptar'
+          : 'Requiere crew queue accept'
     } else if (!runPhase && state.reserved[runId]) {
       status = 'intervention'
       reason = 'Reserva sin estado de ejecución. Inspeccioná la ejecución antes de continuar.'

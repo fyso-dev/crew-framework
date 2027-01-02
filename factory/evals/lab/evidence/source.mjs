@@ -51,7 +51,7 @@ function agentTools(config, run) {
 
 function visibleValidation(run) {
   const status = run.visible === true ? 'passed' :
-    ['check-exhausted', 'check-repeated', 'worker-no-changes'].includes(run.reason) ? 'failed' : 'not-run'
+    ['check-exhausted', 'check-repeated', 'worker-no-changes', 'no-change-needed'].includes(run.reason) ? 'failed' : 'not-run'
   return { id: 'factory-visible', tools: status === 'not-run' ? [] : ['Node.js'], status,
     ...(status !== 'not-run' && { command: [...visibleCommand] }) }
 }

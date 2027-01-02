@@ -1321,6 +1321,9 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (crowded(unit)) return ask(crowded(unit),crowdedStep)
   if (!run) return start(unit.key)
   const next = () => unit.key + '-r' + (roundOf(run.task,unit.key) + 1)
+  // A person accepted that nothing had to change: another round would only repeat it.
+  if (run.status === 'completed' && run.noChange && !pr && !unit.targets.length)
+    return ask('Se aceptó que no hacía falta ningún cambio, así que no hay PR.','Cierra el issue o mueve su tarjeta.')
   // Only excluded pull requests are still open: they are waited for, with no round for them.
   if (run.status === 'completed' && !unit.targets.length && unit.open.length) return null
   // What was merged of the issue, when the rest is still to be done.

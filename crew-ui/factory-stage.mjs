@@ -116,7 +116,7 @@ async function snapshotCommit(applied,plan) {
 async function closePrevious(snapshot) {
   if (!snapshot?.id || snapshot.finished) return
   const row = await describe(snapshot.id)
-  if (row?.action === 'approve') await crew(['reject',snapshot.id]).done
+  if (['approve','accept'].includes(row?.action)) await crew(['reject',snapshot.id]).done
   if (row?.action === 'pause') await crew(['pause',snapshot.id]).done
 }
 
@@ -157,9 +157,10 @@ function flowContext(run, configured) {
     run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
 }
 
-async function follow(run,id,applied,policy,plan,automatic) {
+// `unsettled` says that the directory holds uncommitted or applied changes, which accepting would close over.
+async function follow(run,id,applied,policy,plan,automatic,unsettled) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied,approvalMode:automatic ? 'automatic' : 'manual'}
-  let shown = '', failure = '', unread = 0, approved = false
+  let shown = '', failure = '', unread = 0, approved = false, accepted = false
   const publish = async fields => {
     const snapshot = {...base,...fields}
     if (JSON.stringify(snapshot) === shown) return
@@ -193,7 +194,19 @@ async function follow(run,id,applied,policy,plan,automatic) {
         environment.code + ': dependencias, red o autenticación), no por el cambio de código. Corrige el entorno y pulsa ' +
         'Reanudar: los controles se repiten sin lanzar otro worker.'
       : (row.action !== 'approve' && row.reason) || failure || null
+    // Read again on every pass and after the acceptance: the person can edit the directory while the result waits.
+    if (!running && (row.action === 'accept' || row.noChange) && unsettled()) {
+      if (row.action === 'accept') await crew(['reject',id]).done
+      await publish({...fields,action:null,reason,finished:true})
+      blocked(named(run,'El directorio tiene cambios sin confirmar, así que no se puede aceptar el resultado sin cambios. ' +
+        (row.reason ?? '') + (row.noChange ? ' Evidencia: «' + row.noChange.evidence + '».' : '')))
+    }
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
+    if (finished && row.noChange && row.status === 'review') {
+      if (accepted) return {row,publish}
+      await publish({...fields,reason,finished:true})
+      blocked(named(run,'El resultado sin cambios se aceptó fuera del panel de Crew.'))
+    }
     if (finished && row.status === 'review') {
       // A pull request that passed as it is has no changes, so there was nothing to approve.
       if (approved || automatic || (run.pullRequest && !row.changedFiles?.length)) return {row,publish}
@@ -209,11 +222,13 @@ async function follow(run,id,applied,policy,plan,automatic) {
         answersFor(fields.action).includes(decision.decision)) {
       if (decision.decision === 'pause') await crew(['pause',id]).done
       else if (decision.decision === 'reject') {
-        if (row.action === 'approve') await crew(['reject',id]).done
+        if (['approve','accept'].includes(row.action)) await crew(['reject',id]).done
         await publish({...fields,status:'rejected',action:null,reason:decision.comment || null,finished:true})
-        blocked('La persona rechazó el plan de Crew Factory.' + (decision.comment ? ' Comentario: ' + decision.comment : ''))
+        blocked((row.action === 'accept' ? 'La persona devolvió el resultado sin cambios de Crew Factory.'
+          : 'La persona rechazó el plan de Crew Factory.') + (decision.comment ? ' Comentario: ' + decision.comment : ''))
       } else {
         approved ||= decision.decision === 'approve'
+        accepted ||= decision.decision === 'accept'
         running = crew([decision.decision,id])
       }
     }
@@ -321,13 +336,17 @@ try {
     git(['worktree','add','--detach','--quiet',checkout,base])
   }
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
-  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto')
-  if (!run.pullRequest) await apply(id)
+  const unsettled = () => !run.pullRequest && (applied.length > 0 || Boolean(git(['status','--porcelain','--untracked-files=no']).trim()))
+  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto',unsettled)
+  if (!run.pullRequest && !row.noChange) await apply(id)
   const {task:_,time:__,...fields} = row
   await publish({...fields,finished:true,applied:run.pullRequest ? applied : [...new Set([...applied,...row.changedFiles ?? []])]})
   const files = row.changedFiles?.length ? row.changedFiles.join(', ') : 'ninguno'
   let summary
-  if (!run.pullRequest) {
+  if (row.noChange) {
+    summary = ('Crew Factory · ' + (row.title ?? id) + '. No hubo ningún cambio: una persona aceptó que no hacía falta. Evidencia: ' +
+      row.noChange.evidence).replace(/\s+/g,' ')
+  } else if (!run.pullRequest) {
     summary = ('Crew Factory · ' + (row.title ?? id) + '. Archivos: ' + files).replace(/\s+/g,' ').slice(0,700) +
       '. Pasó los controles y la revisión. El cambio quedó sin confirmar en el directorio.'
   } else {
@@ -340,7 +359,8 @@ try {
       : ' validado sin cambios.') + ' ' + row.pullRequest.url
   }
   say(summary)
-  if (run.policy?.strict) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
+  // Nothing was checked or reviewed, so no evidence is claimed. Crew closes the flow on the person's decision.
+  if (run.policy?.strict && !row.noChange) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
     .map(field => [field,field === 'tests' ? 'passed' : summary]))))
   finish('OK')
 } catch (error) {

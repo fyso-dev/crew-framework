@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, resolve, sep } from 'node:path'
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
-import { validateRolePrompts } from './agent-process.js'
+import { noChangeMarker, validateRolePrompts } from './agent-process.js'
 import { checkOutputCollector } from './check-output.js'
 import { plainOutput, redactOutput } from './redact.js'
 import { validateDelivery } from './delivery.js'
@@ -288,6 +288,26 @@ export function workerExplanation(message) {
   return text.length > 1000 ? text.slice(0, 999) + '…' : text || undefined
 }
 
+// The evidence above a final CREW_NO_CHANGE_NEEDED line. Without evidence it declares nothing.
+export function noChangeEvidence(message) {
+  if (typeof message !== 'string') return
+  const lines = message.trimEnd().split(/\r?\n/)
+  if (lines.pop()?.trim() !== noChangeMarker) return
+  return workerExplanation(lines.join('\n'))
+}
+
+// An empty result keeps its prefix and shows what the worker, or each worker, said last.
+export function noChangesError(...messages) {
+  const said = messages.map(({ stage, explanation } = {}) => explanation &&
+    (stage ? 'Etapa "' + stage + '": ' : '') + '«' + explanation + '»').filter(Boolean)
+  return new Error('No changes to review' + (said.length ? '. Último mensaje del worker: ' + said.join(' ') : ''))
+}
+
+// The page shows this message as it is, so it uses neutral Spanish and names no command.
+export function noChangeMessage(evidence) {
+  return 'El worker indica que no hace falta ningún cambio y espera la decisión de una persona. Evidencia: «' + evidence + '».'
+}
+
 // The page shows this message as it is, so it uses neutral Spanish and names no command.
 export function idleWorkerMessage(explanation) {
   return 'El worker no cambió nada después del control fallido, así que los controles no se repitieron. ' +
@@ -438,7 +458,7 @@ export async function runChecks({
 
 export async function runAttempt({
   task, workspace, agent, log, control, checkInterruption = () => {},
-  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck, failedCandidate,
+  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck, failedCandidate, explainEmpty = true,
 }) {
   const allowed = new Set(task.files)
   checkInterruption()
@@ -450,6 +470,11 @@ export async function runAttempt({
   // The same content would fail the same check again.
   if (failedCandidate && expected.candidate.digest === failedCandidate.digest) {
     return { unchanged: true, expected, explanation: workerExplanation(message) }
+  }
+  if (!expected.files.length && !task.pullRequest) {
+    const evidence = task.allowNoChange && noChangeEvidence(message)
+    if (evidence) return { noChange: true, expected, evidence }
+    throw noChangesError(explainEmpty ? { explanation: workerExplanation(message) } : undefined)
   }
   return runChecks({
     task, workspace, expected, scope, log, control, checkInterruption, onCheckBoundary, repairChecks, runCheck,

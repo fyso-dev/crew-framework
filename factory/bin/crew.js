@@ -13,7 +13,7 @@ import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/proje
 import { showProjectStatus } from '../src/project-status.js'
 import { showUsage } from '../src/usage.js'
 import { runIds, showRuns, watchRun } from '../src/events.js'
-import { approveRun, diffRun, pauseRun, publishRun, recoverRuns, rejectRun, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
+import { acceptRun, approveRun, diffRun, pauseRun, publishRun, recoverRuns, rejectRun, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
 const help = `Crew Factory
 
@@ -62,7 +62,8 @@ Uso: crew [-C <ruta>] <comando>
                      Cada bloque es un plan, un archivo, un control o una revisión
                      Se actualiza cada segundo. Salí con Ctrl+C
   approve <id>       Aprobar el plan e iniciar la implementación
-  reject <id>        Rechazar el plan pendiente y cerrar la ejecución
+  accept <id>        Aceptar que no hace falta ningún cambio y cerrar la ejecución, sin controles ni publicación
+  reject <id>        Rechazar el plan pendiente, o un resultado sin cambios, y cerrar la ejecución
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
   resume <id>        Retomar el trabajo existente en el worktree
@@ -122,7 +123,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['flow', [3]], ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['webhook', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['webhook', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['accept', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
@@ -242,6 +243,7 @@ async function main(args) {
     process.exitCode = await publishRun({ directory, root, id: input })
     return
   }
+  if (command === 'accept') return acceptRun(directory, root, input)
   if (command === 'reject') return rejectRun(directory, input)
   if (command === 'pause') return pauseRun(directory, input)
   if (command === 'steer') return steerRun(directory, input, instruction)

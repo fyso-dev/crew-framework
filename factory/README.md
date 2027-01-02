@@ -118,6 +118,8 @@ Un fallo con el mismo digest del candidato, número de control y código de sali
 
 Si el worker que debía corregir un control fallido deja el candidato con el mismo digest, Crew no repite ningún control: pausa con `worker-no-changes`, aunque fuera el último intento. El motivo de la pausa muestra el último mensaje del worker, recortado a 1000 caracteres. Ese texto sale del modelo, que pudo copiar la salida del control: el ocultamiento de secretos usa patrones y es de mejor esfuerzo. Corregí la causa y usá `crew resume <id>`, o **Reanudar** en el panel: si el candidato no cambió, Crew repite los controles sin lanzar el worker, incluso con `maxAttempts` agotado, y si el mismo control vuelve a fallar pausa con `check-repeated`. Si editaste el worktree, retoma como cualquier otra pausa y necesita un intento disponible. En un flujo, la comparación se hace al llegar a `checks` y el mensaje es el de la etapa `work` que recibió el fallo.
 
+Un requisito puede no necesitar ningún cambio. En el primer paso por el requisito, sin devoluciones de controles, revisión o CI, fuera de bloques y sin un PR existente, el prompt le pide al worker que lo declare: evidencia y, como última línea, exactamente `CREW_NO_CHANGE_NEEDED`. Si el candidato no tiene archivos, la ejecución pausa con `no-change-needed` y la evidencia, sin controles ni revisión. Solo una persona decide: `crew accept <id>` la cierra sin publicar ni registrar controles o revisión como aprobados, y `crew reject <id>` la cierra como fallida. `crew steer` y `crew resume` lanzan otro worker. En un flujo, todas las etapas `work` que corrieron tienen que declararlo. Cualquier otro resultado vacío falla con `No changes to review` y el último mensaje del worker, o de cada etapa.
+
 ### Preparación del worktree y entorno del worker
 
 Un worktree nuevo no trae las dependencias instaladas. Una tarea con `workflow` puede declarar `task.setup`, una lista no vacía de comandos con la misma forma que `checks`:
@@ -854,8 +856,9 @@ Crew Factory no tiene interfaz web: [Crew Framework](https://github.com/fyso-dev
 
 | Comando | Qué entrega |
 | --- | --- |
-| `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
-| `crew reject <id>` | Rechaza el plan pendiente y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
+| `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `accept`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
+| `crew accept <id>` | Acepta que no hace falta ningún cambio y cierra la ejecución. |
+| `crew reject <id>` | Rechaza el plan pendiente, o un resultado sin cambios, y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
 | `crew patch <id>` | El parche binario, listo para `git apply`, del cambio que aprobó la revisión. Falla si el pedido no está en `review` o si el worktree cambió después. |
 
 Solo incluyen pedidos de `crew request` y MCP, nunca otras ejecuciones del repositorio.

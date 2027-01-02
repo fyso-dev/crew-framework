@@ -57,6 +57,13 @@ function run(prompt) {
     }
     return emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 } })
   }
+  if (scenario.startsWith('nothing-')) {
+    const secret = 'API_TOKEN=' + 'sk-' + 'a'.repeat(24)
+    const text = { 'nothing-declared': 'Already done in app.txt line 1.\nCREW_NO_CHANGE_NEEDED',
+      'nothing-bare': 'CREW_NO_CHANGE_NEEDED', 'nothing-said': 'The requirement is unclear.\n' + secret }[scenario]
+    if (name === 'codex') emit({ type: 'item.completed', item: { type: 'agent_message', text } })
+    return emit(name === 'codex' ? { type: 'turn.completed' } : { type: 'result', subtype: 'success', is_error: false, result: text })
+  }
   if (scenario === 'scope' && readFileSync('app.txt', 'utf8') === 'baseline') writeFileSync('outside.txt', 'outside')
   const needsFix = scenario === 'review-retry' || scenario === 'review-exhausted'
   const receivedFindings = prompt.includes('Replace the draft with implemented.')
@@ -1279,6 +1286,41 @@ for (const provider of ['codex', 'claude']) {
     // Planner, two workers and the reviewer.
     assert.equal(turns().length, 4)
   })
+}
+
+for (const provider of ['codex', 'claude']) {
+  const start = (t, scenario) => {
+    const f = fixture(t, scenario)
+    const result = f.run({ mode: 'auto', maxAttempts: 2, ...(provider === 'claude' && { worker: { provider } }) })
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    return { ...f, result, history: () => f.events().trim().split('\n').map(JSON.parse) }
+  }
+
+  test('waits for a person when a ' + provider + ' worker declares that nothing is needed', t => {
+    const { crew, state, calls, history } = start(t, 'nothing-declared')
+    const paused = state()
+    assert.equal(paused.outcome.reason, 'no-change-needed', paused.outcome.message)
+    assert.equal(paused.outcome.evidence, 'Already done in app.txt line 1.')
+    assert.ok(calls().some(call => call.prompt.includes('CREW_NO_CHANGE_NEEDED')))
+    succeeded(crew('accept', 'flow'))
+    assert.equal(state().phase, 'review')
+    assert.equal(state().outcome.noChange, true)
+    assert.equal(state().publication, undefined)
+    assert.equal(state().lastReview, undefined)
+    assert.deepEqual(history().filter(event => ['check', 'reviewing', 'publication'].includes(event.type)), [])
+    assert.equal(crew('accept', 'flow').status, 1)
+  })
+
+  for (const [scenario, said] of [['nothing-bare', /«CREW_NO_CHANGE_NEEDED»/], ['nothing-said', /requirement is unclear\. API_TOKEN=\[oculto\]/]]) {
+    test('fails an empty ' + provider + ' result and shows its last message: ' + scenario, t => {
+      const { crew, state, result, events } = start(t, scenario)
+      assert.equal(state().phase, 'failed')
+      assert.match(state().outcome.message, /^No changes to review\. Último mensaje del worker: /)
+      assert.match(state().outcome.message, said)
+      assert.doesNotMatch(result.stdout + events() + JSON.stringify(state()), /sk-aaaa/)
+      assert.equal(crew('accept', 'flow').status, 1)
+    })
+  }
 }
 
 for (const [scenario, reason, attempts] of [

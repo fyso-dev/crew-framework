@@ -105,6 +105,36 @@ test('work stages that change nothing after a failed check pause without repeati
   assert.equal(f.launches().length, 4)
 })
 
+test('work stages that all declare that nothing is needed wait for a person, and a resume launches a worker again', t => {
+  const f = flowFixture(t)
+  const flow = example()
+  flow.stages.shift()
+  delete stage(flow, 'docs').worker
+  f.script({ say: { codigo: ['Already there.\nCREW_NO_CHANGE_NEEDED'], docs: ['Already documented.\nCREW_NO_CHANGE_NEEDED'] } })
+  const result = f.crew('run', f.contract(flow))
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.equal(f.state().outcome.reason, 'no-change-needed', f.state().outcome.message)
+  assert.equal(f.state().outcome.evidence, 'codigo: Already there. · docs: Already documented.')
+  assert.equal(f.checksRun(), 0)
+
+  assert.equal(f.crew('steer', 'flow', 'Look again.').status, 0)
+  assert.equal(f.crew('resume', 'flow').status, 1)
+  assert.equal(f.state().outcome.reason, 'no-change-needed')
+  assert.deepEqual(f.launches(), ['codigo', 'docs', 'codigo', 'docs'])
+})
+
+test('one work stage that declares nothing is not enough to wait for a person', t => {
+  const f = flowFixture(t)
+  const flow = example()
+  flow.stages.shift()
+  delete stage(flow, 'docs').worker
+  f.script({ say: { codigo: ['Already there.\nCREW_NO_CHANGE_NEEDED'], docs: ['I could not open the docs.'] } })
+  const result = f.crew('run', f.contract(flow))
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.equal(f.state().phase, 'failed')
+  assert.match(f.state().outcome.message, /^No changes to review.*"codigo": «Already there.*"docs": «I could not open the docs\.»/)
+})
+
 test('a change outside the scope in the first work stage stops the flow before the next one', t => {
   const f = flowFixture(t)
   const flow = example()

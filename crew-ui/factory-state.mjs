@@ -30,12 +30,13 @@ async function readOptional(path) {
 }
 
 // What the core offers now decides what a person can answer.
-const answers = {approve:['approve','reject'],pause:['pause'],resume:['resume','reject']}
+const answers = {approve:['approve','reject'],accept:['accept','reject'],pause:['pause'],resume:['resume','reject']}
 export const answersFor = action => Object.hasOwn(answers,action) ? answers[action] : []
 
 /** Binds a decision to what the person saw: another plan, scope or state needs another decision. */
-export const requestDigest = ({id,action,title,files,criteria,plan}) => createHash('sha256')
-  .update(JSON.stringify([id,action ?? null,title ?? null,files ?? null,criteria ?? null,plan ?? null])).digest('hex')
+export const requestDigest = ({id,action,title,files,criteria,plan,noChange}) => createHash('sha256')
+  .update(JSON.stringify([id,action ?? null,title ?? null,files ?? null,criteria ?? null,plan ?? null,
+    ...(noChange ? [noChange.evidence] : [])])).digest('hex')
 
 export const readSnapshot = (state,task) => readOptional(snapshotFile(state,task))
 export const writeSnapshot = (state,snapshot) => writeJson(snapshotFile(state,snapshot.task),snapshot)
@@ -119,6 +120,7 @@ async function factoryJournal(directory, id) {
         case 'verifying': stage = 'check'; break
         case 'reviewing': stage = 'review'; break
         case 'plan-approved': add('approval','Plan aprobado'); break
+        case 'no-change-accepted': add('approval','Resultado sin cambios aceptado'); break
         case 'scope':
           if (Array.isArray(event.files)) add('file','Archivos detectados',event.files.map(text).filter(Boolean).slice(0,30).join(', '))
           break
@@ -299,14 +301,16 @@ export async function factoryView(state,run) {
     ? {pullRequest:{number:snapshot.pullRequest.number,url:snapshot.pullRequest.url}} : {}
   const checkFailure = snapshot.checkFailure
     ? {checkFailure:{checkNumber:snapshot.checkFailure.checkNumber,...checkOutputView(snapshot.checkFailure)}} : {}
-  return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,...pullRequest,...checkFailure,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
+  const noChange = snapshot.noChange
+    ? {noChange:{evidence:displayText(snapshot.noChange.evidence),accepted:Boolean(snapshot.noChange.accepted)}} : {}
+  return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,...pullRequest,...checkFailure,...noChange,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
     files:displayList(snapshot.files),criteria:displayList(snapshot.criteria),plan:displayText(snapshot.plan),changedFiles:displayList(snapshot.changedFiles),
     blocks:(blocks ?? []).map(({kind,label,state}) => ({kind,label:displayText(label),state})),usage:usage ?? [],evidence,previous,...factoryRequestDetails(request,history),
     digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending)}
 }
 
-/** The plan waits for a person: the run shows as pending approval although its stage process is alive. */
-export const waitsForPerson = view => Boolean(view?.live && view.decisions.includes('approve'))
+/** A plan or a result without changes waits for a person: the run shows as pending approval although its stage process is alive. */
+export const waitsForPerson = view => Boolean(view?.live && ['approve','accept'].some(decision => view.decisions.includes(decision)))
 
 
 const projectPromptPath = kind => 'factory-prompts/' + kind + '.md'

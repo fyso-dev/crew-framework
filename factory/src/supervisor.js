@@ -9,7 +9,7 @@ import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { ensureSetup, environmentMessage, idleWorkerMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { ensureSetup, environmentMessage, idleWorkerMessage, noChangeMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
 import { enterStage, flowStage, initialFlowState, pauseIfTouched, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
@@ -484,14 +484,40 @@ export async function approveRun({ directory, root, id, agent }) {
   }, { execution: true })
 }
 
+const awaitsNoChange = state => state.phase === 'paused' && state.outcome?.reason === 'no-change-needed'
+
 export async function rejectRun(directory, id) {
   const store = runState(directory, id)
   knownState(store)
   return store.withOwner(async () => {
     const state = knownState(store)
-    if (state.phase !== 'awaiting-approval') throw new Error('La ejecución no tiene un plan pendiente de aprobación')
+    const noChange = awaitsNoChange(state)
+    if (state.phase !== 'awaiting-approval' && !noChange) {
+      throw new Error('La ejecución no tiene un plan pendiente de aprobación')
+    }
     reconcileEventTail(directory, id)
-    logOutcome(state, store, continueRun(directory, id), { type: 'failed', message: 'Plan rechazado por el operador' })
+    logOutcome(state, store, continueRun(directory, id), {
+      type: 'failed', message: noChange ? 'El operador no aceptó terminar sin cambios' : 'Plan rechazado por el operador',
+    })
+  }, { execution: true })
+}
+
+// A person accepts that the requirement needs no change. Nothing is recorded as checked or reviewed, and nothing is published.
+export async function acceptRun(directory, root, id) {
+  const store = runState(directory, id)
+  knownState(store)
+  return store.withOwner(async () => {
+    const state = knownState(store)
+    if (!awaitsNoChange(state)) throw new Error('La ejecución no espera que se acepte un resultado sin cambios')
+    reconcileEventTail(directory, id)
+    verifyWorkspace(root, state.workspace)
+    const { candidate, files } = captureCandidate(state.workspace)
+    if (files.length) throw new Error('El worktree ya tiene cambios, así que no se puede aceptar: ' + files.join(', '))
+    const { evidence } = state.outcome
+    const { cwd, branch } = state.workspace
+    const log = continueRun(directory, id)
+    log({ type: 'no-change-accepted', evidence })
+    logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate, noChange: true, evidence })
   }, { execution: true })
 }
 
@@ -800,6 +826,9 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
               validSessionId(event.sessionId)) workerSessionId = event.sessionId
           log(event)
         }
+        // Only a first pass over the requirement may end with nothing to change.
+        if (workflow && !block && !remoteRepair && !inBlocks && !task.pullRequest &&
+            !attemptTask.checkFeedback && !attemptTask.reviewFeedback) attemptTask.allowNoChange = true
         // Confirming the launch drops the pending repair, so it is kept for the comparison.
         const repairing = state.pendingCheckRepair
         checked = await runAttempt({
@@ -811,6 +840,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
           runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
+          // A block keeps the plain message.
+          explainEmpty: !block && !inBlocks,
           onExecuting(scopeBaseline, scopeAncestors) {
             // No worker is launched, so there is nothing to reserve.
             if (recheck) {
@@ -859,6 +890,14 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
             workspace, workspaceIdentity, candidate: checked.expected?.candidate ?? checked.candidate,
           }
           store.save(state)
+        }
+        if (checked.noChange) {
+          const { expected: { candidate }, evidence } = checked
+          logOutcome(state, store, log, {
+            type: 'paused', reason: 'no-change-needed', attempt: state.workerAttempts, candidate, evidence,
+            cwd: workspace.cwd, message: noChangeMessage(evidence),
+          })
+          return 1
         }
         if (checked.unchanged) {
           const { expected: { candidate }, explanation } = checked

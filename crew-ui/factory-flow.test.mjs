@@ -39,13 +39,16 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
     process.exitCode = 1
     return
   }
+  // With nothing-needed, the worker declares that the requirement needs no change.
+  const nothing = role === 'worker' && fs.existsSync(dir + '/nothing-needed')
   // With edit-once, a second worker finds its edit done and changes nothing.
-  if (role === 'worker' && !(fs.existsSync(dir + '/edit-once') && fs.readFileSync('src/list.txt','utf8').includes('edited'))) {
+  if (role === 'worker' && !nothing && !(fs.existsSync(dir + '/edit-once') && fs.readFileSync('src/list.txt','utf8').includes('edited'))) {
     fs.appendFileSync('src/list.txt','edited\n')
     fs.appendFileSync('src/new.txt','new\n')
   }
   const text = {scope:'{"title":"Update the list","files":["src/list.txt","src/new.txt"],"criteria":["The list has the item."]}',
-    planner:'Edit the list\nCREW_RESULT: OK',worker:'The service the check needs is down.',reviewer:'{"verdict":"approved","findings":[]}'}[role]
+    planner:'Edit the list\nCREW_RESULT: OK',worker:nothing ? 'The list already has the item.\nCREW_NO_CHANGE_NEEDED' : 'The service the check needs is down.',
+    reviewer:'{"verdict":"approved","findings":[]}'}[role]
   if (text) console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
   console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:7,output_tokens:3}}))
 })
@@ -232,6 +235,69 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   assert.equal(conflict.status,'blocked')
   assert.equal(await p.read('src/list.txt'),'other\n')
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
+})
+
+test('a result without changes waits for a person, and accepting it completes the strict flow with no later stage', async t => {
+  const p = await project(t,{steps:[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],
+    flowPolicy:{strict:true,requiredEvidence:{dev:['tests']}},planApproval:'automatic'})
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  const waiting = await p.offers('accept')
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'approval')
+  assert.equal(waiting.factory.noChange.evidence,'The list already has the item.')
+  await p.decide(waiting,'accept',{person:'owner'})
+  const done = await p.settle()
+  assert.deepEqual([done.status,done.step,done.reason],['completed',1,'Una persona aceptó que no hacía falta ningún cambio'])
+  assert.deepEqual(done.noChange,{evidence:'The list already has the item.',by:'owner'})
+  assert.equal(done.timeline.find(event => event.event === 'factory-accept').person,'owner')
+  assert.ok(!done.timeline.some(event => event.event === 'succeeded'))
+  assert.equal(p.git('status','--porcelain','--','src'),'')
+  assert.ok(!(await p.agents()).some(agent => agent.role === 'reviewer'))
+})
+
+test('a result without changes needs a comment to go back, and the retry receives it', async t => {
+  const p = await project(t)
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const waiting = await p.offers('accept')
+  await assert.rejects(p.decide(waiting,'reject'),{status:409})
+  await p.decide(waiting,'reject',{comment:'The second item is missing'})
+  const stopped = await p.settle()
+  assert.deepEqual([stopped.status,stopped.canRetry],['blocked',true])
+  await rm(join(p.root,'nothing-needed'))
+  await retryFlow({state:p.state,task,attemptId:stopped.attemptId,source:'ui'})
+  await p.dispatch()
+  await p.offers('approve')
+  assert.match((await p.agents()).filter(agent => agent.role === 'scope').at(-1).prompt,/The second item is missing/)
+})
+
+test('a result without changes over earlier uncommitted work cannot be accepted', async t => {
+  const p = await project(t,{planApproval:'automatic'})
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  const blocked = await p.settle()
+  assert.equal(blocked.status,'blocked')
+  const run = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  assert.match(run.blockedReport,/cambios sin confirmar[^]*The list already has the item\./)
+  assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
+})
+
+test('an edit made while a result without changes waits takes the acceptance away', async t => {
+  const p = await project(t,{planApproval:'automatic'})
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  await p.offers('accept')
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  const blocked = await p.settle()
+  assert.deepEqual([blocked.status,blocked.factory.decisions],['blocked',[]])
+  assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
 })
 
 test('a blocked check or a refused review asks for Reanudar, which continues without another worker', async t => {

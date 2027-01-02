@@ -40,7 +40,7 @@ import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, pl
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
-import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
+import { factoryView, readSnapshot, saveDecision, waitsForPerson } from './factory-state.mjs'
 import {fallback} from './log-once.mjs'
 import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
 import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
@@ -251,6 +251,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     ...(halted(run) && run.stop ? {stop:{at:run.stop.at,source:run.stop.source,...(run.stop.by ? {by:run.stop.by} : {})}} : {}),
     ...(run.ownerInstruction ? {ownerInstruction:{text:run.ownerInstruction.text,at:run.ownerInstruction.at}} : {}),
     ...(run.mergedOutside ? {mergedOutside:true} : {}),
+    ...(run.noChange?.closed ? {noChange:{evidence:run.noChange.evidence,...(run.noChange.by ? {by:run.noChange.by} : {})}} : {}),
     sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}),
     ...(run.pullRequest ? {pullRequest:run.pullRequest} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run) || status === 'stopped',
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
@@ -510,6 +511,7 @@ async function legacyMetadata(state, run) {
 }
 
 const factoryPlanReady = 'Crew Factory plan waits for approval'
+const factoryNoChange = 'Crew Factory found nothing to change and waits for a decision'
 
 export async function flowViews(state, {task} = {}) {
   // A long-running MCP wait reads only its own run, including live Factory gates.
@@ -548,7 +550,8 @@ export async function flowViews(state, {task} = {}) {
     if (factory) {
       result.factory = factory
       // The stage process is alive, but nothing advances until a person answers.
-      if (waitsForPerson(factory)) Object.assign(result,{status:'approval',reason:factoryPlanReady})
+      if (waitsForPerson(factory)) Object.assign(result,{status:'approval',
+        reason:factory.decisions.includes('accept') ? factoryNoChange : factoryPlanReady})
     }
     return result
   }))
@@ -821,6 +824,8 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         // A publication error belongs to the wait it happened in.
         delete run.publishError
         delete run.limit
+        // A decision belongs to the attempt it answered.
+        delete run.noChange
         delete run.ciResume
         if (ciResume) run.ciResume = ciResume
         else delete run.ciWait
@@ -1287,7 +1292,7 @@ async function relaunchedRun(state,run,{change,from,handoff,current,of,instructi
   for (const key of ['returnRule','localStages','planPattern','plan'])
     if (next[key] === undefined) delete next[key]
   // mergedOutside (#168) would end the flow after one stage.
-  for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','smallFix',
+  for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','noChange','smallFix',
     'approval','grant','ciWait','ciResume','humanWait','humanResume','roundResume','retryAuthorization','publishError'])
     delete next[field]
   if (from < run.step) delete next.evidence
@@ -1370,9 +1375,13 @@ export async function decideFactory({state,task,attemptId,id,digest,decision,com
     const shown = await factoryView(state,run)
     if (!shown?.decisions.includes(decision) || shown.attemptId !== attemptId || shown.id !== id || shown.digest !== digest) conflict()
     const note = redact(comment.trim())
+    const noChange = shown.decisions.includes('accept')
+    if (noChange && decision === 'reject' && !note) conflict()
     // History first: the stage never acts on a decision nobody can trace.
-    record(run,'factory-' + decision,note,'local-ui')
+    record(run,noChange && decision === 'reject' ? 'factory-return' : 'factory-' + decision,note,'local-ui')
     if (person) run.timeline.at(-1).person = person
+    // Only this person's decision on this attempt lets the flow end without changes.
+    if (decision === 'accept') run.noChange = {jobId:run.jobId,evidence:shown.noChange?.evidence ?? '',...(person ? {by:person} : {})}
     await writeRun(state,run)
     await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
     return {task,decision}
@@ -1994,6 +2003,11 @@ async function acceptOutput(state,run,receipt) {
   // Its pull requests were merged while this stage ran: the flow ends here, unless the stage asks a person.
   if (run.mergedOutside && ![...output,last].some(line => humanRecord.test(line) || /^\s*CREW_APPROVAL_REQUEST\b/.test(line)))
     return endMerged(state,run)
+  // A person accepted this attempt's result without changes, and Factory confirms it: no evidence is owed or made up.
+  if (run.noChange?.jobId === run.jobId && last === 'CREW_RESULT: OK' && steps[step-1].engine === 'factory') {
+    const snapshot = await readSnapshot(state,task)
+    if (snapshot?.attemptId === run.jobId && snapshot.finished && snapshot.noChange?.accepted) return endNoChange(state,run)
+  }
   // Only the command of a local stage with `fallback` may leave its case undecided: from anyone else it is no result.
   if (last === 'CREW_RESULT: UNDECIDED' && steps[step-1].fallback && currentEngine(run) === 'local')
     return handToAgent(state,run,output)
@@ -2986,12 +3000,25 @@ async function endMerged(state,run) {
   }
   if (run.policy?.strict) return stop(state,run,mergedOutsideReason + '. El proyecto pide pruebas de la etapa ' +
     run.steps[run.step-1].status + ', así que no se da por completada.')
+  return completeEarly(state,run,mergedOutsideReason)
+}
+
+export const noChangeReason = 'Una persona aceptó que no hacía falta ningún cambio'
+
+// A person's answer, not a stage result, ends this flow: no stage is recorded as passed and nothing follows it.
+async function endNoChange(state,run) {
+  run.noChange.closed = true
+  delete run.grant; delete run.approval
+  return completeEarly(state,run,noChangeReason)
+}
+
+async function completeEarly(state,run,reason) {
   if (usesDagu(run)) {
     await endDagu(state,run)
     delete run.dagu.pending
   }
-  record(run,'completed',mergedOutsideReason)
-  Object.assign(run,{status:'completed',reason:mergedOutsideReason,retryAllowed:false,completionJobs:[]})
+  record(run,'completed',reason)
+  Object.assign(run,{status:'completed',reason,retryAllowed:false,completionJobs:[]})
   delete run.needsApproval; delete run.ciResume; delete run.humanResume; delete run.roundResume
   await writeRun(state,run)
   await rm(pinnedMark(state,run.task),{force:true}).catch(() => { /* A mark that stays is ignored for completed runs. */ })
