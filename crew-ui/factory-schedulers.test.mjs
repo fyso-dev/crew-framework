@@ -1,7 +1,7 @@
 // Real Factory tasks and real scheduler processes around a paused stage. Only Dagu's API and the Codex binary are
 // fixtures. This file imports nothing that came with parking, so that it also measures the revision before it.
 import assert from 'node:assert/strict'
-import {spawn} from 'node:child_process'
+import {execFileSync, spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {readFile, rm, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -19,6 +19,12 @@ const fixture = name => fileURLToPath(new URL('../tests/fixtures/' + name,import
 const check = 'const fs=require("node:fs"), dir=process.env.FACTORY_TEST; ' +
   'fs.appendFileSync(dir + "/checks.log",JSON.stringify({at:Date.now(),list:fs.readFileSync("src/list.txt","utf8")}) + "\\n"); ' +
   'if (fs.existsSync(dir + "/offline")) { console.error("npm error code ENOTCACHED"); process.exit(1) }'
+
+// The stages of a killed scheduler are orphans: where nothing reaps them they stay as zombies, which a signal still finds.
+const executing = pid => {
+  try { return !execFileSync('ps',['-o','stat=','-p',String(pid)],{encoding:'utf8'}).trim().startsWith('Z') }
+  catch { return false }
+}
 
 async function scene(t) {
   const p = await project(t,{planApproval:'automatic',checks:[[process.execPath,'-e',check]]})
@@ -125,7 +131,7 @@ for (const pause of ['check-environment','provider-error']) test('two schedulers
   const runs = [await p.ended(task),await p.ended('sample-8')]
   await p.until(() => c.accepted,'C to be accepted')
   runs.push(await p.ended('sample-9'))
-  await p.until(() => !p.pids.some(p.alive),'the stages to end')
+  await p.until(() => !p.pids.some(executing),'the stages to end')
 
   const agents = await p.agents()
   const expected = {scope:1,planner:1,worker:1,reviewer:1}
