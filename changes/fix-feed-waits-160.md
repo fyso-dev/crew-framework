@@ -1,1 +1,2 @@
 - `crew pr-feed` now starts nothing while the flow of another task is at work, including one the autopilot left running after it was switched off. It still starts beside a flow that is blocked or waits for CI or a person.
+- Project setup now ignores `.crew/pr-feed/`, a completed run with queued follow-ups is no longer replaced, and the audit summary of a large flow archive stays readable.

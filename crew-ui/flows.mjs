@@ -1028,11 +1028,12 @@ function checkPrompts(state, run, spec) {
   }
 }
 
-// A completed run may give way to a new validation. Follow-ups it has not scheduled yet would be lost with it.
+// A completed run may give way to a new validation. Follow-ups not yet dispatched would be lost with it:
+// a queued job is checked against this record when it runs.
 async function completedRun(state,task) {
   const run = await read(file(state,task))
   if (run?.task !== task || run.status !== 'completed') return null
-  if (run.completionJobs?.some(job => job.status === 'pending'))
+  if (run.completionJobs?.some(waiting))
     throw Error('The completed flow still has follow-up jobs to schedule. Try again in a moment.')
   return run
 }

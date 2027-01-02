@@ -7,7 +7,7 @@ import test from 'node:test'
 import { initialize, status, update } from '../tools/project.mjs'
 
 const version = '0.2.0'
-const ignoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/', '/human-actions/']
+const ignoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/', '/human-actions/', '/pr-feed/']
 
 function inProject(work) {
   const previous = process.cwd()
