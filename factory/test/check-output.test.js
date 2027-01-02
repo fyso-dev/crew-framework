@@ -35,6 +35,11 @@ test('hides secrets, including a private key or a line that was cut', () => {
   assert.deepEqual(result.failures, ['✖ sends [oculto]'])
   assert.doesNotMatch(JSON.stringify(result), /K3yBody|ghp_a1B2/)
 
+  // A key that never ends, longer than the window.
+  const unterminated = checkOutputCollector()
+  unterminated.add('out', marker('BEGIN') + '\n' + (body + '\n').repeat(600))
+  assert.deepEqual(unterminated.result(['out']), { outputTail: '[oculto]' })
+
   const clipped = checkOutputCollector()
   clipped.add('out', 'z'.repeat(20_000) + token)
   assert.deepEqual(clipped.result(['out']), {})

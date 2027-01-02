@@ -1,5 +1,5 @@
 // A bounded, redacted record of what a failed check printed: the lines that name the failures and the end of the output.
-import { plainOutput, redactOutput } from './redact.js'
+import { hidden, plainOutput, redactOutput } from './redact.js'
 
 const windowLimit = 16 * 1024
 const tailLimit = 1500
@@ -63,7 +63,9 @@ export function checkOutputCollector() {
           const newline = window.indexOf('\n')
           window = newline === -1 ? '' : window.slice(newline + 1)
         }
-        const clean = redactOutput(plainOutput(window)).trim()
+        const plain = plainOutput(window)
+        // A key still open whose BEGIN line left the window: all that remains is its body.
+        const clean = state.inKey && !keyBegin.test(plain) ? hidden : redactOutput(plain).trim()
         if (clean) tails.push(clean)
       }
       // Two streams share the limit; a short one leaves its room to the other.
