@@ -711,28 +711,31 @@ export const dropFactoryAnswer = (state,{task,attemptId}) => changePark(state,ta
  */
 export async function reserveFactory(state,{task,attemptId,generation,receipt}) {
   const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
-  return withTaskClaim(state,task,async () => {
-    const settled = await receipt()
-    return withTaskClaim(state,':reserve',async () => {
-      const run = await read(file(state,task))
-      const park = parkable(run,attemptId) && validPark(run)
-      if (park?.state !== 'parked' || park.generation !== generation || !same(park.settled,settled)) return null
-      // Projects that run in parallel reserve at once, unless a run that wants to be alone holds the slot.
-      const single = run.alone || await oneAgentOnly(state,run) ||
-        (await runs(state)).some(other => other.task !== task && other.alone && holdsSlot(other))
-      if (single && !await hasTurn(state,run)) {
-        if (!park.waiting) {
-          park.waiting = true
-          await writeRun(state,run)
-        }
-        return null
+  // A pause already told to wait takes no claim until its turn may have come.
+  const seen = await read(file(state,task))
+  if (validPark(seen)?.waiting && !await hasTurn(state,seen)) return null
+  // Read before the claim, so that a call to the core never makes a person's decision meet it. The claim would not stop
+  // what can change the request anyway: only this stage and the core's own CLI execute it.
+  const settled = await receipt()
+  return withTaskClaim(state,task,() => withTaskClaim(state,':reserve',async () => {
+    const run = await read(file(state,task))
+    const park = parkable(run,attemptId) && validPark(run)
+    if (park?.state !== 'parked' || park.generation !== generation || !same(park.settled,settled)) return null
+    // Projects that run in parallel reserve at once, unless a run that wants to be alone holds the slot.
+    const single = run.alone || await oneAgentOnly(state,run) ||
+      (await runs(state)).some(other => other.task !== task && other.alone && holdsSlot(other))
+    if (single && !await hasTurn(state,run)) {
+      if (!park.waiting) {
+        park.waiting = true
+        await writeRun(state,run)
       }
-      delete park.waiting
-      Object.assign(park,{state:'reserved',dispatchId:randomUUID(),reservedAt:new Date().toISOString()})
-      await writeRun(state,run)
-      return park.dispatchId
-    })
-  })
+      return null
+    }
+    delete park.waiting
+    Object.assign(park,{state:'reserved',dispatchId:randomUUID(),reservedAt:new Date().toISOString()})
+    await writeRun(state,run)
+    return park.dispatchId
+  }))
 }
 
 export async function dispatchedFactory(state,{task,attemptId,dispatchId,pid}) {
@@ -1496,7 +1499,8 @@ async function commitRelaunch(state,next,{source,person,attended,reason}) {
 export async function decideFactory({state,task,attemptId,id,digest,decision,comment = '',person}) {
   const conflict = () => { throw Object.assign(Error('Invalid or stale Factory decision'),{status:409}) }
   if (!name(task) || !uuidPattern.test(attemptId) || typeof comment !== 'string' || comment.length > 500 || comment.includes('\0')) conflict()
-  return withTaskClaim(state,task,async () => {
+  // The stage holds the claim for a moment to record or take back its pause: that is no reason to refuse a person.
+  return patiently(() => withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
     if (run?.task !== task || !['queued','running'].includes(run.status) || run.jobId !== attemptId) conflict()
     const shown = await factoryView(state,run)
@@ -1519,7 +1523,7 @@ export async function decideFactory({state,task,attemptId,id,digest,decision,com
     await writeRun(state,run)
     await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
     return {task,decision}
-  })
+  }))
 }
 
 export async function decideApproval({state,task,requestId,attemptId,decision,comment = '',person}) {

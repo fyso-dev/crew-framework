@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os'
 import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
+import {isDeepStrictEqual} from 'node:util'
 
 import {ciFailures} from './ci-wait.mjs'
 import {baseChecksFailed, baseChecksOf, describeFailure, ensureBaseChecks} from './base-checks.mjs'
@@ -202,7 +203,9 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) 
     if (running && row.action !== 'pause') fields.action = null
     // A settled pause gives up the slot before anyone is offered an answer to it, as the answer names the pause.
     if (!running && settled && launching.includes(row.action)) {
-      const record = await unlessBusy(parkFactory(state,{...attempt,requestId:id,settled}),false)
+      // The same pause is already recorded: no claim is taken, so a person's decision does not meet one on every pass.
+      const record = parked && isDeepStrictEqual(parked.settled,settled) ? parked :
+        await unlessBusy(parkFactory(state,{...attempt,requestId:id,settled}),false)
       if (record === false) {
         await delay(poll)
         continue
@@ -264,13 +267,12 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) 
         approved ||= decision.decision === 'approve'
         accepted ||= decision.decision === 'accept'
         running = crew([decision.decision,id])
-        if (dispatchId) {
-          parked = undefined
-          // Without this record the reservation stands, which holds the slot just the same.
-          await unlessBusy(dispatchedFactory(state,{...attempt,dispatchId,pid:running.child.pid}))
-        }
+        // Without this record the reservation stands, which holds the slot just the same.
+        if (dispatchId) await unlessBusy(dispatchedFactory(state,{...attempt,dispatchId,pid:running.child.pid}))
       }
     }
+    // A reservation that launched nothing: the next pass records the pause again, as a new generation.
+    if (dispatchId) parked = undefined
     await delay(poll)
   }
 }

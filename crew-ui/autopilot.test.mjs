@@ -1525,6 +1525,33 @@ test('a paused Factory stage asks for a person once, frees the slot and is clear
   assert.equal(card.status,'Dev')
 })
 
+test('a parked pause whose comment was created without a response is not commented again',async t => {
+  const p = await setup(t)
+  const card = p.board.card('issue',1,'Dev')
+  const jobId = randomUUID()
+  const run = runFile(p.state,'app-1',{status:'running',reason:'',handoff:'',jobId,timeline:[{jobId}],
+    prompt:'Autopilot task app-1',steps:[{status:'dev',agent:'developer',engine:'factory'}]})
+  await p.save('app-1',{...run,park:{version:1,task:'app-1',jobId,step:1,runId:run.dagu?.runId ?? null,requestId:'flow-1',
+    settled:{checkpoint:'abc'},generation:1,state:'parked'}})
+  await writeSnapshot(p.state,{task:'app-1',attemptId:jobId,action:'resume',reason:'El control 1 falló.'})
+  let lost = true, clock = Date.now()
+  // Each one is a scheduler that starts again.
+  const autopilot = () => createAutopilot({workspace:p.workspace,state:p.state,env:{},api:p.api,now:() => clock,
+    gh:async (query,variables) => {
+      const result = await p.board.gh(query,variables)
+      if (lost && query.includes('addComment(')) { lost = false; throw Error('connection reset') }
+      return result
+    }})
+  const first = autopilot()
+  await first.tick()
+  assert.equal(lost,false)
+  clock += 3 * 60000
+  await first.tick()
+  clock += 3 * 60000
+  await autopilot().tick()
+  assert.equal(p.board.comments.get(card.id).length,1)
+})
+
 test('a start refused because another agent took the turn costs no attempt',async t => {
   const p = await setup(t)
   p.board.card('issue',1,'Dev')
