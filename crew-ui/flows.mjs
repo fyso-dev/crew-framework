@@ -529,6 +529,8 @@ export async function flowViews(state, {task} = {}) {
     if (recovery && result.canRetry) result.recoverExit = true
     if (run.status === 'stopped') result.relaunchFrom = run.engine === 'dagu' ?
       relaunchableSteps(run,current[run.task],taskTransitions,change) : []
+    // Over a changed definition those positions name its stages, not the pinned ones.
+    if (change && result.relaunchFrom?.length) result.relaunchStages = change.steps.map(step => step.status)
     const factory = await factoryView(state,run)
     if (factory) {
       result.factory = factory
@@ -1298,7 +1300,10 @@ async function relaunchedRun(state,run,{change,from,handoff,current,of,instructi
   }
   const at = new Date().toISOString()
   if (instruction) next.ownerInstruction = {text:instruction.text,at,...(instruction.person ? {by:instruction.person} : {})}
-  next.relaunch = {of,from,at,...(change ? {cause:change.cause} : {}),...(automatic ? {automatic:true} : {})}
+  // The autopilot's own relaunch keeps when a person last asked for one.
+  const personAt = run.relaunch && (run.relaunch.automatic ? run.relaunch.personAt : run.relaunch.at)
+  next.relaunch = {of,from,at,...(change ? {cause:change.cause} : {}),
+    ...(automatic ? {automatic:true,...(personAt ? {personAt} : {})} : {})}
   if (change) next.relaunchOf = of
   const long = instruction ? 'The instructions do not fit beside the request of this task. Shorten them.' :
     'Flow prompt too large'

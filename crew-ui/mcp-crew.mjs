@@ -273,6 +273,7 @@ const compactFlow = run => ({
   task:run.task,flow:run.flow,step:run.step,status:run.status,attemptId:run.attemptId,
   stage:run.steps[run.step-1].status,agent:run.steps[run.step-1].agent,canRetry:run.canRetry,
   runId:run.runId,canStop:run.canStop,...(run.relaunchFrom ? {relaunchFrom:run.relaunchFrom} : {}),
+  ...(run.relaunchStages ? {relaunchStages:run.relaunchStages} : {}),
   ...(run.retryReason ? {retryReason:run.retryReason} : {}),
   ...(run.canRelaunch ? {canRelaunch:true} : {}),
   ...(run.definitionChanged ? {definitionChanged:run.definitionChanged} : {}),

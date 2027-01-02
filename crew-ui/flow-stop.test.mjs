@@ -887,6 +887,24 @@ test('a stopped flow relaunched after a template change runs the new template', 
   assert.equal(run.steps[1].instruction,'Read the diff')
   assert.equal(run.relaunch.cause,'template')
   assert.equal(run.ownerInstruction.text,'Use the existing endpoint')
+
+  // The autopilot's relaunch over a later change keeps when the person asked.
+  p.dagu.queueCompletions = false
+  await p.finish('BLOCKED')
+  await template(p,[{...edited[0],instruction:'Start over'},edited[1]])
+  await retry(p,'autopilot')
+  const again = await p.run()
+  assert.equal(again.relaunch.automatic,true)
+  assert.equal(again.relaunch.personAt,run.relaunch.at)
+})
+
+test('a stopped flow offers the stages of the new template by their own names', async t => {
+  const p = await blockedAtReview(t)
+  await p.stop()
+  await template(p,[{status:'planned',agent:'planner'},...edited])
+  const shown = await p.view()
+  assert.deepEqual(shown.relaunchStages,['planned','dev','review'])
+  assert.deepEqual(shown.relaunchFrom,[1])
 })
 
 test('a relaunched flow runs all its stages, also when its pull request had been merged elsewhere', async t => {
