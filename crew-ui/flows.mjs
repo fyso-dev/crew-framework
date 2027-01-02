@@ -1268,7 +1268,11 @@ async function relaunchedRun(state,run,{change,from,handoff,current,of,instructi
   if (from < run.step) delete next.evidence
   delete next.baseRefresh
   delete next.undecided
-  if (change) delete next.coldRound
+  if (change) {
+    delete next.coldRound
+    // What later positions were handed belongs to the old stages.
+    if (next.received) next.received = Object.fromEntries(Object.entries(next.received).filter(([step]) => step <= from))
+  }
   if (from - 1 <= next.steps.findIndex(step => step.status === next.policy?.baseSync?.stage)) delete next.base
   const planned = next.steps.findIndex(step => step.plan)
   // From the plan stage or before it, the plan is made again. After it, the earlier plan goes on with the instructions.
@@ -2842,12 +2846,18 @@ async function finishStage(state,run,last,ownerRejected = false,base,declared = 
     // before reserving the return so the supervisor can retry the rejected step.
     const rule = run.returnRule
     let exhausted = false
+    // Counted by the stage's status, not its position: a changed template may have moved it.
+    const stageOf = event => event.status ?? steps[event.step-1]?.status
     if (rule && rule.from.includes(stage.status) && stage.onRejected === rule.to) {
-      const rejected = sinceRelaunch(run).filter(event => event.event === 'rejected' &&
-        rule.from.includes(steps[event.step-1]?.status) && steps[event.step-1]?.onRejected === rule.to)
+      const rejected = sinceRelaunch(run).filter(event => {
+        if (event.event !== 'rejected' || !rule.from.includes(stageOf(event))) return false
+        const now = steps.find(s => s.status === stageOf(event))
+        // A stage the template no longer has still spent its rejection.
+        return !now || now.onRejected === rule.to
+      })
       exhausted = rejected.length >= rule.limit
     }
-    const returns = sinceRelaunch(run).filter(e => e.event === 'returned' && e.step === step).length
+    const returns = sinceRelaunch(run).filter(e => e.event === 'returned' && stageOf(e) === stage.status).length
     exhausted ||= returns >= (stage.maxReturns ?? 1)
     next = steps.findIndex(s => s.status === stage.onRejected) + 1
     // The project's own `retry.limit` counts the task history and would escalate the return.

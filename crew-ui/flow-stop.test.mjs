@@ -847,6 +847,23 @@ test('a changed policy restarts at the first stage, and the autopilot relaunch i
   assert.equal(run.timeline.find(event => event.event === 'relaunched').automatic,true)
 })
 
+test('a stage moved by the new template keeps the returns it used', async t => {
+  const steps = [{status:'dev',agent:'developer'},{status:'review',agent:'reviewer',onRejected:'dev'}]
+  const p = await project(t,{steps})
+  p.dagu.queueCompletions = false
+  await p.start()
+  await p.finish('OK')
+  await p.finish('REJECTED')
+  await p.finish('OK')
+  await p.finish('BLOCKED')
+  await template(p,[{status:'planned',agent:'planner'},...steps])
+  assert.equal((await retry(p,'autopilot')).step,1)
+  await p.finish('OK')
+  await p.finish('OK')
+  await p.finish('REJECTED')
+  assert.equal((await p.run()).reason,'Return limit reached')
+})
+
 test('a refused move or an invalid new definition leaves the blocked run as it was', async t => {
   const p = await blockedAtReview(t)
   const before = await p.run()
