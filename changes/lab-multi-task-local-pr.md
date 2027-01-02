@@ -4,3 +4,4 @@
 - Crew checks the queue as soon as a flow starts a stage or a local command exits. This reduces the delay between consecutive local stages.
 - Crew Lab can [run a block of variants](factory/evals/lab/README.md#ejecutar-variantes-en-bloque), then evaluate completed executions and write one report.
 - The [inventory order extension](factory/evals/lab/inventory/order-extension.md) specifies a harder memory experiment with migration, lot allocation, and durable retries.
+- Factory can run with [OpenCode Go](factory/README.md), using the supported GLM and DeepSeek models.

@@ -46,8 +46,15 @@ Cada ejecución necesita un ID nuevo. El evento `plan` muestra los valores de `p
 | --- | --- | --- |
 | `codex` (predeterminado) | `gpt-6.2-sol` | `gpt-6-luna` |
 | `claude` | `sonnet` | `opus`, `haiku` |
+| `opencode-go` | `deepseek-v4.1-flash` | `glm-5.3-flash`, `deepseek-v4-pro` |
 
 Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional. Requiere una sesión local de Claude.ai iniciada con `claude auth login` y una versión con los flags de ejecución restringida que usa Crew, comprobados con Claude Code 2.1.358. La disponibilidad de los alias depende de la cuenta. Crew ejecuta Claude en el worktree con herramientas de lectura y edición de archivos. Crew registra la falla si el proveedor no completa la tarea.
+
+Para usar OpenCode Go configurá `"provider": "opencode-go"` y elegí uno de
+los modelos de la tabla. El CLI `opencode` usa las credenciales locales de
+OpenCode Go. Usá un checkout sin configuración de proyecto de OpenCode.
+La integración de Factory está probada con un CLI simulado. El acceso real
+depende de que la suscripción tenga una credencial vigente.
 
 La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código y los comandos antes de correrlos.
 

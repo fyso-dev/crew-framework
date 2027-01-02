@@ -11,7 +11,7 @@ import { candidateInputs } from './git.js'
 const maxEvidenceBytes = 48 * 1024
 const maxFileBytes = 96 * 1024
 const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-const fail = () => new Error('No se pudo preparar un diff completo y verificable para la revisión de Claude')
+const fail = () => new Error('No se pudo preparar un diff completo y verificable para la revisión de solo lectura')
 const env = {
   PATH: process.env.PATH, LANG: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0',

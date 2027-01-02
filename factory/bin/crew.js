@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { codex } from '../src/codex.js'
 import { claude } from '../src/claude.js'
+import { openCodeGo } from '../src/opencode-go.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
 import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
@@ -80,7 +81,7 @@ Uso: crew [-C <ruta>] <comando>
   -h, --help         Mostrar esta ayuda
   -v, --version      Mostrar la versión`
 
-const agents = { codex, claude }
+const agents = { codex, claude, 'opencode-go': openCodeGo }
 const runAgent = input => agents[input.task.provider](input)
 
 // Present only when a server started this command and waits for its admission.
