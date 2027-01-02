@@ -20,6 +20,7 @@ import { errorCause, logError, transientError } from './flow-errors.mjs'
 import { authorizationMissing, captureRepositories, checkRun, gateApplies, requestAuthorization } from './authorizations.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, returnLimitReached, setTaskStatus, taskStatusOf, taskView } from './task-status.mjs'
+import { backupFile } from '../tools/backups.mjs'
 import { readTaskLinks } from '../tools/task-links.mjs'
 import { smallFixOffer, smallFixRefused, smallFixSection, smallFixUsed, takeSmallFix } from './small-fix.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
@@ -362,6 +363,7 @@ export function validateFlowSteps(steps, roles, policy) {
 async function storeTemplate(state, definitions, flow, steps, roles) {
   definitions[flow] = roles.length === defaults.length ? steps : {steps, after:roles}
   if (Buffer.byteLength(JSON.stringify(definitions)) > 262144) throw Error('Flow definitions too large')
+  await backupFile(state,templates(state)).catch(missing)
   await writeJson(templates(state), definitions)
   return {flow, after:roles, version:templateVersion(steps, roles)}
 }
