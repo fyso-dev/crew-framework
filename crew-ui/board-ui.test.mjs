@@ -205,6 +205,20 @@ test('Flujos highlights overdue jobs and stale attempts without exposing prompts
   assert.doesNotMatch(JSON.stringify(root('schedule-jobs')),/private prompt/)
 })
 
+test('Flujos shows the next chain task and its dependency without inventing a due date or scheduler warning', () => {
+  const {root,ctx} = fixture()
+  ctx.usePreview([{kind:'flow-chain',session:'stock',flow:'delivery',after:'catalog',status:'queued',prompt:'private prompt'}])
+  assert.equal(root('scheduled-work').hidden,false)
+  assert.equal(root('scheduler-warning').hidden,true)
+  assert.equal(root('schedule-count').textContent,'1 en cola')
+  const rows = JSON.stringify(root('schedule-jobs'))
+  assert.match(rows,/stock/)
+  assert.match(rows,/catalog/)
+  assert.doesNotMatch(rows,/private prompt|Invalid Date|Sin reserva activa/)
+  ctx.usePreview([])
+  assert.equal(root('scheduled-work').hidden,true)
+})
+
 test('unchanged events move a due job to Vencidas without disturbing focus or a decision draft', async () => {
   const {root,ctx} = fixture([[304,{}]])
   let now = Date.parse('2030-12-24T11:59:59Z')

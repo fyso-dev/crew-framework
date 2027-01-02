@@ -2,11 +2,13 @@
 // The chain owns no scheduler or approvals. Dagu owns the currently running task.
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { git } from '../factory/src/github.js'
 import { checkStart, flowSpec, flowTaskKeys, promptMaxBytes, startFlow, templateVersion } from './flows.mjs'
-import { identityPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
+import { area, identityPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
+import { processIdentity, sameProcess } from './processes.mjs'
+import { redact } from './redact.mjs'
 import { checkDeliveryFlow } from './operator-delivery.mjs'
 import { maxWaitSeconds, waitForFlow } from './session-wait.mjs'
 
@@ -61,12 +63,13 @@ function summary({ chainId, status, tasks }) {
     ({ task, status, ...(runId && { runId }), ...(status === 'committed' && { commit, tree, review, checksPassed }) })) }
 }
 
-async function privateRecord(path, limit = 256 * 1024) {
+async function privateRecord(path, limit = 256 * 1024, since = 0) {
   let file
   try {
     file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const info = await file.stat()
     requireValid(info.isFile() && info.nlink === 1 && info.uid === process.getuid() && !(info.mode & 0o077) && info.size <= limit)
+    if (info.mtimeMs < since) return undefined
     const bytes = await file.readFile()
     requireValid(bytes.length === info.size)
     return JSON.parse(bytes.toString('utf8'))
@@ -74,6 +77,66 @@ async function privateRecord(path, limit = 256 * 1024) {
     if (!file && error.code === 'ENOENT') return undefined
     throw Error('Invalid private delivery record')
   } finally { await file?.close() }
+}
+
+const displayKey = key => !id(key.toLowerCase()) && !oid(key.toLowerCase()) && redact(key) === key
+
+// jobs.json can contain many retained conversations. Cache only the active
+// identities until its next atomic replacement or metadata change.
+let lastTurns
+async function directTurns(state, workspace) {
+  const path = join(area(state), 'jobs.json')
+  const info = await lstat(path, { bigint: true })
+  const version = [workspace, info.dev, info.ino, info.ctimeNs, info.size].join('\0')
+  if (lastTurns?.version === version) return lastTurns.active
+  const data = await privateRecord(path, 32 * 1024 * 1024)
+  requireValid(data?.workspace === workspace && Array.isArray(data.jobs) && Array.isArray(data.sessions))
+  const active = new Map()
+  for (const job of data.jobs) {
+    if (job?.status !== 'running' || job.scope !== 'global' || job.spawned !== true || job.cancelling ||
+        job.scheduled || job.delegated || job.autopilot || job.actionId || job.appliesAction || job.task || job.etendo) continue
+    const { sessionId, pid, started, startedAt } = job
+    requireValid(id(job.id) && id(job.thread) && id(sessionId) && data.sessions.includes(sessionId) && !active.has(sessionId))
+    active.set(sessionId, { sessionId, pid, started, startedAt })
+  }
+  lastTurns = { version, active }
+  return active
+}
+
+// Only the unreserved tail belongs in the queue. Active tasks are already
+// represented by their flows. No Git reads, mutexes or scheduler calls on a poll.
+export async function deliveryQueue(state) {
+  const directory = join(state, 'delivery-chains')
+  try {
+    const folder = await lstat(directory)
+    if (!folder.isDirectory() || folder.uid !== process.getuid() || folder.mode & 0o077) return []
+    const workspace = await realpath(dirname(state))
+    if (await realpath(area(state)) !== join(workspace, '.crew', 'operator-chat')) return []
+    const active = await directTurns(state, workspace)
+    if (!active.size) return []
+    // Global sessions are unique per turn. Skip historical contents and probe
+    // only the processes that have at least one live queue item.
+    const since = Math.min(...Array.from(active.values(), job => job.startedAt ?? 0))
+    const visible = new Map()
+    const rows = []
+    for (const file of await readdir(directory)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(file)) continue
+      try {
+        const chain = await privateRecord(join(directory, file), undefined, since)
+        const job = active.get(chain?.sessionId)
+        if (!job || chain.status === 'completed') continue
+        validateRecord(chain, job.sessionId, file.slice(0, -5))
+        if (!displayKey(chain.flow) || !chain.tasks.every(row => displayKey(row.task))) continue
+        if (!chain.tasks.some(row => row.status === 'queued')) continue
+        if (!visible.has(job)) visible.set(job, sameProcess(job, await processIdentity(job.pid)))
+        if (!visible.get(job)) continue
+        for (const [index, row] of chain.tasks.entries()) if (row.status === 'queued') {
+          rows.push({ task: row.task, flow: chain.flow, after: chain.tasks[index - 1]?.task ?? null, blocked: chain.status === 'blocked' })
+        }
+      } catch { /* An unreadable or invalid record is not work to display. */ }
+    }
+    return rows
+  } catch { return [] }
 }
 
 function repository(workspace) {
@@ -263,7 +326,7 @@ async function run(options, operations, path, chainId, deadline, permit) {
 export async function runDeliveryChain(options, operations = native) {
   const { workspace, state, sessionId, authorize, args } = options
   const permit = async () => {
-    try { if (await authorize() === true) return } catch {}
+    try { if (await authorize() === true) return } catch { /* Authority lookup failures are denials. Never expose their details. */ }
     throw new Denied('Factory delivery is no longer authorized')
   }
   await permit()

@@ -44,6 +44,7 @@ import { setTaskStatus } from './task-status.mjs'
 import { inspectionBindingChanges, inspectionEventLinks, inspectionRegistryOwners, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
+import { deliveryQueue } from './delivery-chain.mjs'
 import { declareDaguService, delegated, externalDagu } from './dagu-external.mjs'
 import { serveDaguRequests } from './dagu-requests.mjs'
 import { projectDagu } from './dagu-service.mjs'
@@ -827,12 +828,21 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     recentMarkers = native.filter(event => event.marker && event.sessionId)
     agentSummaries?.observe(native,instructions)
     await flowApi.enrichFlowHistory(state, taskData.taskHistory, runs, claude.events.filter(visible))
-    const [boardMonitor, scheduled, catalog, repoPlans] = await Promise.all([
+    const [boardMonitor, scheduled, catalog, repoPlans, chainTasks] = await Promise.all([
       boardMetadata(),
       schedulePreview(state).catch(fallback('schedule preview', [])),
       flowCatalog(state,workspace).catch(fallback('flow catalog', {flowTemplates:null,flowAfter:{},flowVersions:{},completionRoles:[]})),
       planAvailability(),
+      deliveryQueue(state).catch(fallback('delivery queue', [])),
     ])
+    // A dependency has no due time or dispatchable scheduler job. Only expose the
+    // waiting tasks here, never reserve a flow or let the scheduler claim them.
+    const represented = new Set((runs ?? []).map(run => run.task))
+    for (const {task,flow,after,blocked} of chainTasks) {
+      if (represented.has(task)) continue
+      represented.add(task)
+      scheduled.push({kind:'flow-chain',status:'queued',session:task,flow,after,blocked})
+    }
     const flowData = {schedulerControl:schedulerControl?.(), ...catalog, flows:runs, flowNames:Object.keys(catalog.flowTemplates ?? {})}
     const taskInspection = await inspectionTargets({...feed, events:feed.localEvents, nativeLinks:feed.inspection.nativeLinks},boardMonitor)
     // Counts only: the proposals themselves are loaded by the page on demand.

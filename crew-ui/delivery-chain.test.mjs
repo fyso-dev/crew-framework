@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { git } from '../factory/src/github.js'
-import { runDeliveryChain } from './delivery-chain.mjs'
+import { deliveryQueue, runDeliveryChain } from './delivery-chain.mjs'
 import { flowViews, startFlow } from './flows.mjs'
 import { waitForFlow } from './session-wait.mjs'
 import { writeJson } from './operator.mjs'
+import { processIdentity } from './processes.mjs'
 
 const sha = text => createHash('sha256').update(text).digest('hex')
 const spec = { steps: [{ status: 'build', agent: 'developer', engine: 'factory' }], after: [] }
@@ -160,6 +163,57 @@ test('an existing reservation differing only by case prevents the entire chain f
   assert.deepEqual(events, [])
   await assert.rejects(stat(file), { code: 'ENOENT' })
   assert.deepEqual((await flowViews(options.state)).map(row => row.runId), [prior.runId])
+})
+
+test('the queue exposes only unstarted task keys from a live direct global turn in this workspace', async t => {
+  const { run, operations, options: { workspace, state, sessionId }, chainId, file, saved } = await fixture(t)
+  const queue = () => deliveryQueue(state)
+  assert.deepEqual(await queue(), [])
+  // No provider. This child provides the same PID + start + session binding as the native operator.
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()', sessionId], { stdio: ['pipe', 'ignore', 'ignore'] })
+  await once(child, 'spawn')
+  const closed = once(child, 'close')
+  t.after(async () => { child.stdin.end(); await closed })
+  const { started } = await processIdentity(child.pid)
+  const job = { id: randomUUID(), thread: randomUUID(), sessionId, pid: child.pid, started, startedAt: Date.now(),
+    status: 'running', spawned: true, scope: 'global', text: 'Private operator instructions' }
+  const writeJob = (overrides, root = workspace) => writeJson(join(state, 'operator-chat/jobs.json'),
+    { workspace: root, sessions: [sessionId], jobs: [{ ...job, ...overrides }] })
+  await writeJob()
+  const first = { task: 'one', flow: 'delivery', after: null, blocked: false }
+  const second = { task: 'two', flow: 'delivery', after: 'one', blocked: false }
+  const { startFlow, waitForFlow } = operations
+  const beforeStart = []
+  operations.startFlow = async args => {
+    beforeStart.push(await queue())
+    return startFlow(args)
+  }
+  operations.waitForFlow = async (...args) => ({ ...await waitForFlow(...args), timedOut: true })
+  await run()
+  assert.deepEqual(beforeStart, [[first, second]])
+  assert.deepEqual(await queue(), [second])
+  await writeJob({}, dirname(workspace))
+  assert.deepEqual(await queue(), [])
+  for (const change of [{ scope: 'thread' }, { delegated: true }, { scheduled: true }, { cancelling: true },
+    { status: 'done' }, { started: 'reused PID' }, { sessionId: randomUUID() }]) {
+    await writeJob(change)
+    assert.deepEqual(await queue(), [])
+  }
+  await writeJob()
+  const original = await saved()
+  await writeJson(file, { ...original, flow: 'changed' })
+  assert.deepEqual(await queue(), [])
+  await writeJson(file, original)
+  await chmod(file, 0o644)
+  assert.deepEqual(await queue(), [])
+  await chmod(file, 0o600)
+  operations.waitForFlow = async (...args) => ({ ...await waitForFlow(...args), status: 'approval' })
+  await run({ chainId })
+  assert.deepEqual(await queue(), [{ ...second, blocked: true }])
+  operations.waitForFlow = waitForFlow
+  assert.equal((await run({ chainId })).status, 'completed')
+  assert.deepEqual(beforeStart.at(-1), [second])
+  assert.deepEqual(await queue(), [])
 })
 
 test('a case collision arising after preflight blocks the reservation inside the launch guard', async t => {

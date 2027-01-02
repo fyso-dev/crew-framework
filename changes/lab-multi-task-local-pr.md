@@ -1,2 +1,3 @@
-- The [global operator](docs/flows.md#restricted-factory-delivery) can submit dependent Factory tasks together and advance after each reviewed local commit.
+- The [global operator](docs/flows.md#restricted-factory-delivery) can submit dependent Factory tasks together and advance after each reviewed local commit. Crew shows queued tasks and their dependencies in the task list and **Flujos**.
 - Crew Lab verifies what each task added. It can create a [separate Gitea repository per run](factory/evals/lab/inventory/README.md#varias-tareas-y-pr-local) and merge the pull request after independent verification of the exact delivery.
+- The live Lab browser follows the Chrome window when you resize it.

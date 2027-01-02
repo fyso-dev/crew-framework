@@ -335,6 +335,8 @@ For dependent tasks, ask the global operator to submit the entire sequence at on
 
 Crew checks all 2–14 task keys and prompts before launching the first flow on a clean branch. Each prompt can use up to 1800 UTF-8 bytes. The next task starts only after the previous review, checks and verified local commit. Each run appears in **Flujos**. A block leaves the remaining tasks queued and preserves previous commits. Approval still belongs to the owner when the project requires it.
 
+While the operator runs the chain, the task list shows **En cola** and the position of each pending task. In **Flujos**, **Ejecuciones programadas** shows which task must finish first. The chain owns those dependencies, so the scheduler cannot dispatch them a second time.
+
 On `waiting` the same active operator session calls `crew_continue_flow_chain` with the returned `chainId`. Both calls take an optional `timeout_s` of 1–600 seconds, default 500. The timeout bounds one call. A continuation reuses the existing run and verifies the original template, policy, branch and commit receipts. The private record in `.crew/delivery-chains/` includes the prompts. A closed operator session cannot authorize new work in the background.
 
 ### Validating an existing pull request

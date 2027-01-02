@@ -18,7 +18,7 @@ function sidebarRow(key,status,run,count) {
     hint += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + name;
     if (run.status === 'waiting-ci' && run.ciWait) hint += '\n' + flowCiNotice(run.ciWait);
     if (task !== undefined && task !== 'unset' && task !== step.status) hint += '\nEstado local: ' + (taskStatusLabels[task] ?? task);
-  } else if (task !== undefined) {
+  } else if (task !== undefined && !(status.code === 'queued' && task === 'unset')) {
     // Without a flow, a status taken from the task stage already says it: do not repeat the stage.
     if (status.code === 'task') label = '';
     if (!(status.attention && status.code === task)) stage = taskStatusLabels[task] ?? '';

@@ -57,14 +57,16 @@ function fixture(t, { jobs = [], draft = '', receipt = {} } = {}) {
     },
   }
   const context = { pages: () => [page], newPage: () => page, route(_, callback) { guard = callback }, unroute() {} }
-  const browser = { newContext: () => context, close() { closed = true } }
+  let options
+  const browser = { newContext(settings) { options = settings; return context }, close() { closed = true } }
   createRequire(import.meta.url)(playwrightPath).chromium = { launch: async () => browser }
-  return { open: () => openOperator({ url, playwrightPath }), id, sent, isClosed: () => closed }
+  return { open: () => openOperator({ url, playwrightPath }), options: () => options, id, sent, isClosed: () => closed }
 }
 
 test('native operator confirms only the single global job created by the composer', async t => {
   const fx = fixture(t)
   const browser = await fx.open()
+  assert.equal(fx.options().viewport, null, 'the visible Crew page must follow the actual Chrome window on resize')
   assert.deepEqual(await browser.submit(' pedido '), { jobId: fx.id, threadId: fx.id, status: 'queued' })
   await assert.rejects(browser.submit('otra vez'), /ya intentó/)
   assert.deepEqual(fx.sent, [{ text: 'pedido', scope: 'global' }])

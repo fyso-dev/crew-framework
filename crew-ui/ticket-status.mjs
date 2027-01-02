@@ -23,7 +23,7 @@ export function stageResults(timeline = []) {
 export const stageResult = (timeline, sessionId) => stageResults(timeline).get(sessionId) ?? ''
 
 /** What needs the person wins over the flow, and the flow over the local task and its processes. */
-export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = [], autopilot}) {
+export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = [], autopilot, chainPosition}) {
   // A person stopped it: that comes first, whatever the autopilot had listed.
   if (['stopping','stopped'].includes(flow?.status)) return namedStatus(flow.status,true)
   // What the autopilot will take, at its position. A stopped flow it resumes by itself does not need a person.
@@ -33,7 +33,8 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   if (flow?.mergedOutside && ['starting','queued','running','advancing','waiting-ci','completed'].includes(flow.status)) return statusOf('merged','Mergeada','ok')
   if (locks.some(lock => lock.state === 'unknown')) return statusOf('uncertain','Estado incierto','warn',true)
   if (queue?.status === 'waiting') return statusOf('queue-waiting','Requiere intervención','warn',true)
-  if (position) return statusOf('queued',flowStates.queued + ' · ' + position)
+  const queuedAt = flow ? position : chainPosition || position
+  if (queuedAt) return statusOf('queued',flowStates.queued + ' · ' + queuedAt)
   if (autopilot?.merged && (!flow || flow.status === 'completed')) return statusOf('merged','Mergeada','ok')
   if (flow) return namedStatus(flow.status)
   if (taskStatus === 'blocked' || taskStatus === 'approval') return namedStatus(taskStatus,true)
