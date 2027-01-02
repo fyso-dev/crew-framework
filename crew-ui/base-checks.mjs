@@ -132,7 +132,7 @@ async function run({source,commit,checks,env,timeoutMs}) {
  * told about it asks again, which is a retry.
  */
 export async function ensureBaseChecks({state,name,source,commit,checks,task,recheck = false,env = process.env,
-  timeoutMs = minutes * 60_000}) {
+  timeoutMs = minutes * 60_000,onRun}) {
   const key = keyOf(name,commit,checks)
   const prior = await readRecord(state,name)
   const told = prior?.tasks ?? []
@@ -140,6 +140,7 @@ export async function ensureBaseChecks({state,name,source,commit,checks,task,rec
     if (!prior.ok && task) await save(state,name,{...prior,tasks:[...told,task].slice(-50)})
     return result(prior)
   }
+  onRun?.()
   const record = {version:1,key,commit,...await run({source,commit,checks,env,timeoutMs}),at:new Date().toISOString(),
     tasks:[...new Set([...prior?.key === key ? told : [],...task ? [task] : []])].slice(-50)}
   await save(state,name,record)

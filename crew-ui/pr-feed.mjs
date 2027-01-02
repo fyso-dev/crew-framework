@@ -443,10 +443,12 @@ async function baseGate(turn, ticket, repository, base) {
     : turn.looked.branches.sources.find(item => item.name === repository).source
   const commit = await originCommit(source,base,{fetch:!dryRun})
   const known = dryRun ? await knownBaseChecks({state,name:repository,commit,checks}) : null
-  const verdict = dryRun ? known.failure ?? {ok:true} : await ensureBaseChecks({state,name:repository,source,commit,checks,recheck,env})
+  let ran = false
+  const verdict = dryRun ? known.failure ?? {ok:true}
+    : await ensureBaseChecks({state,name:repository,source,commit,checks,recheck,env,onRun:() => { ran = true }})
   if (verdict.ok) {
     turn.looked.base = {cause:''}
-    return dryRun ? {base:known.status} : {}
+    return dryRun ? {base:known.status} : {ran}
   }
   const cause = 'la cola está detenida: los controles fallan en la base sin cambios de ' + repository + ' (' +
     commit.slice(0,12) + '). ' + describeFailure(verdict,repository) + ' Corrige la base; si la causa está fuera de Git, ' +
@@ -458,9 +460,10 @@ async function baseGate(turn, ticket, repository, base) {
 
 /**
  * What starting this queued ticket gives, or nothing to go on with the next. It is started once: repeating it is a
- * person's decision. `ahead` is what a dry run already found would start.
+ * person's decision. `ahead` is what a dry run already found would start, and `gated` says the base was just checked.
  */
-async function tryTicket(turn, {ticket,repository,brief}, ahead) {
+async function tryTicket(turn, entry, ahead, gated = false) {
+  const {ticket,repository,brief} = entry
   const {config,workspace,state,dryRun,env,start,now,readOpenPulls,data,cards,runs,skipped,refused,reread,lowDisk,
     openPulls} = turn
   const drop = (reason, url) => { skipped.push({ticket,...(url ? {url} : {}),reason:inert(reason)}) }
@@ -493,11 +496,16 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
   if (pull) { drop('ya tiene el PR abierto ' + pull.url,card.url); return }
   const low = await lowDisk()
   if (low) return low
-  const gate = await baseGate(turn,ticket,repository,target.base)
+  const gate = gated ? {} : await baseGate(turn,ticket,repository,target.base)
   // No other ticket is tried, and nothing was created for this one. Pull requests are still validated.
   if (gate.failed) {
     turn.held = gate.failed
     return
+  }
+  // Checks take long enough for the card or its pull requests to change, so everything is asked again.
+  if (gate.ran) {
+    turn.forget()
+    return tryTicket(turn,entry,ahead,true)
   }
   if (dryRun) return {result:'started',ticket,...gate}
 
@@ -657,7 +665,9 @@ async function selectAndStart(input,data,runs,skipped) {
   const pulls = cards.flatMap(card => card.prs.map(pr => ({card,pr,mark:pullMark(pr,pr.head)})))
   const halt = halted(data.problems)
   const queue = (halt ? [] : config.tickets?.queue ?? []).map(entry => ({entry,mark:ticketMark(entry.ticket)}))
-  const turn = {...input,data,cards,runs,skipped,refused,reread,lowDisk,repositories,seen,openPulls:new Map()}
+  const openPulls = new Map()
+  const forget = () => { second = undefined; openPulls.clear() }
+  const turn = {...input,data,cards,runs,skipped,refused,reread,forget,lowDisk,repositories,seen,openPulls}
   let chosen
   // The sort is stable: pull requests go before tickets, and each keep their own order.
   for (const candidate of [...pulls,...queue].sort((a,b) => rank(a) - rank(b))) {

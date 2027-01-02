@@ -13,7 +13,7 @@ import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {setSwitch} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
-import {factoryRepositories} from './factory-target.mjs'
+import {factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
 import {describeFeed, noteFailure, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
@@ -899,6 +899,42 @@ test('a base that fails its checks holds the queue, said once, until the base or
   await gitIn(origin,'commit','-qm','Fix the base')
   const next = await pass()
   assert.deepEqual([next.result,next.ticket],['started','ETP-2'])
+})
+
+test('a ticket that stops being eligible while its base is checked is not started, and "off" skips the check', async t => {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  const queue = ['ETP-1','ETP-2','ETP-3'].map(queued)
+  await writeFile(join(state,'pr-feed.json'),JSON.stringify({...settings,tickets:{flow:'validate',queue}}))
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  for (const {brief} of queue) await writeFile(join(root,brief),'Build it')
+  await exec(join(root,'bin','worktree'),['ETP-90'],{cwd:root})
+  const policy = extra => writeFile(join(state,'factory.json'),JSON.stringify({repositories:{'schema-forge':{
+    ...factory.repositories['schema-forge'],...extra}}}))
+  // The check leaves a mark, which is when the board and the pull requests change.
+  const mark = join(root,'checked')
+  await policy({task:{...task,checks:[[process.execPath,'-e',
+    'require("node:fs").writeFileSync(' + JSON.stringify(mark) + ',"")']]}})
+  const source = github([{ticket:'ETP-1'},{ticket:'ETP-2'},{ticket:'ETP-3'}])
+  const checked = () => readFile(mark).then(() => true,() => false)
+  source.reads.onBoard = async () => { if (await checked()) source.board[0].state = 'CLOSED' }
+  const readOpenPulls = async () => await checked()
+    ? [{head:'feature/ETP-2',title:'Change',url:url(81)}] : []
+  const started = []
+  const pass = () => runFeed({workspace:root,state,...source,notify:() => true,readOpenPulls,
+    start:async ({ticket}) => { started.push(ticket); return {sessionId:'run-' + ticket} }})
+  await pass()
+  assert.deepEqual(started,['ETP-3'])
+
+  await rm(join(state,'pr-feed','state.json'))
+  await policy({baseChecks:'off',task:{...task,checks:[[process.execPath,'-e','process.exit(1)']]}})
+  await pass()
+  assert.deepEqual(started,['ETP-3','ETP-3'])
+
+  await rm(join(state,'pr-feed','state.json'))
+  await policy({baseChecks:'no'})
+  await assert.rejects(factoryPolicy(state,'schema-forge'),/baseChecks solo admite "off"/)
 })
 
 test('the feed and the autopilot do not both start work', async t => {
