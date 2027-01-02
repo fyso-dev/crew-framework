@@ -83,6 +83,8 @@ test('a preview writes nothing, and --yes removes only ignored node_modules befo
   symlinkSync(outside, at('linked/node_modules'))
 
   const before = { files: files(f.run), diff: f.succeeded('diff', 'one') }
+  // Gone from the index, it is still a file of the base. The file itself is not written: resume watches it.
+  f.git('-C', cwd, 'rm', '-q', '--cached', 'vendor/node_modules/kept.js')
   const preview = f.succeeded('clean')
   assert.match(preview, /^one · paused\n {2}node_modules · [\d,]+ MB\n {2}pkg\/node_modules · [\d,]+ MB\nTotal:/)
   assert.match(preview, /No se borró nada.*crew-factory clean --yes/)
@@ -97,6 +99,9 @@ test('a preview writes nothing, and --yes removes only ignored node_modules befo
   for (const name of ['src/new.js', 'src/staged.js', '.env', 'vendor/node_modules/kept.js', 'linked/node_modules/precious']) {
     assert.ok(existsSync(at(name)), name)
   }
+  assert.ok(existsSync(at('vendor/node_modules/kept.js')))
+  // Back in the index, so that the resume finds nothing out of scope.
+  f.git('-C', cwd, 'reset', '-q', '--', 'vendor')
   assert.equal(f.succeeded('diff', 'one'), before.diff)
   assert.equal(f.read().setupReady, undefined)
 

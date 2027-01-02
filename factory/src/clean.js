@@ -17,15 +17,17 @@ const git = (cwd, ...args) => execFileSync('git', args,
   { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean)
 
 // Only real directories that Git ignores as a whole. A link is neither followed nor removed.
-function dependencies(cwd) {
+function dependencies({ cwd, base }) {
+  // The index is not enough: a file removed from it can still be part of the base or of a commit of the run.
+  const tracked = name => git(cwd, '--literal-pathspecs', 'ls-files', '-z', '--', name).length > 0 ||
+    [base, 'HEAD'].some(tree => git(cwd, 'ls-tree', '--name-only', '-z', tree, '--', name).length > 0)
   return git(cwd, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')
     .filter(entry => entry.endsWith('/') && basename(entry) === 'node_modules')
     .map(entry => entry.slice(0, -1))
     .filter(name => {
       const path = join(cwd, name)
       // The real path differs when a link is on the way, which could lead outside the worktree.
-      return lstatSync(path).isDirectory() && realpathSync(path) === path &&
-        !git(cwd, '--literal-pathspecs', 'ls-files', '-z', '--', name).length
+      return lstatSync(path).isDirectory() && realpathSync(path) === path && !tracked(name)
     })
 }
 
@@ -69,7 +71,7 @@ function found(root, state, blocks) {
   const notes = []
   const directories = []
   const add = (workspace, prefix) => {
-    for (const name of dependencies(workspace.cwd)) {
+    for (const name of dependencies(workspace)) {
       const path = join(workspace.cwd, name)
       directories.push({ path, label: prefix + name, bytes: diskUsage(path, seen) })
     }
