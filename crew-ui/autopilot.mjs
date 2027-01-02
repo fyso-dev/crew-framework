@@ -8,6 +8,8 @@ import {mkdir,open,readdir,realpath,rm} from 'node:fs/promises'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
+import {caseView,causes,chooseCases,parseCase,personCauses,readCases,settleTrials} from './autopilot-cases.mjs'
+import {checkOutputView,ownSnapshot,readSnapshot} from './factory-state.mjs'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
@@ -128,7 +130,9 @@ const emptyMemory = () => ({current:null,passes:0,attempts:{},totals:{},blocks:{
   // requests that did only part of their issue.
   verified:{},rework:{},merged:{},parts:{},mergeFails:{},mergeWaits:{},brakes:{},
   // Merges whose outcome could not be read yet, and the finished tasks found to hold nothing more (autopilot-parts.mjs).
-  unsettled:{},quiet:{},resume:{}})
+  unsettled:{},quiet:{},resume:{},
+  // Retries after an unblock job, until it is known whether its fix worked (autopilot-cases.mjs).
+  trials:{}})
 export async function readMemory(state) { return {...emptyMemory(),...await readJson(memoryPath(state))} }
 
 /** What the page shows. It reads the saved state only: it never calls GitHub. */
@@ -600,7 +604,8 @@ const notPlain = [localPath,longId,/(?:^|\s)\.{0,2}\/\S|[a-z_.-]\/[\w.-]*[a-z_-]
 
 /** What an unblock job asks a person to do: its PASO line, or else the first sentence of its answer. '' for no answer. */
 export function personStep(answer) {
-  const lines = String(answer ?? '').trim().split('\n')
+  // The diagnosis line is for Crew, never for a person.
+  const lines = String(answer ?? '').split('\n').filter(line => !/^[\s*`]*CREW_CASE\b/.test(line)).join('\n').trim().split('\n')
   const paso = /^PASO:(.*)$/.exec(unmarked(lines.at(-1)))?.[1].trim()
   // search() reads a global pattern from its start.
   if (paso && paso.length <= 200 && !lines.at(-1).includes('`') && notPlain.every(pattern => paso.search(pattern) < 0))
@@ -1079,16 +1084,24 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       const run = flowFor(flows,current.key)
       const outcome = applyOutcome(job)
       memory.current.job = null
+      const diagnosis = parseCase(outcome.stdout,(pending.data?.cases ?? []).map(item => item.id))
+      // What is a defect of Crew, a missing decision or a task to drop is a person's, also when the job says it is done.
+      const forPerson = personCauses.includes(diagnosis?.cause) &&
+        (outcome.success || outcome.reason === applyReasons.needsPerson)
       if (run?.status !== 'blocked' || run.jobId !== pending.attemptId) note(memory,current.key + ': el flujo cambió mientras se destrababa',now)
       // A person put a card in Blocked meanwhile: the stage is not retried.
       else if (outcome.success && stoppedBy(config,memory,current.cards)) note(memory,current.key + ': está en Blocked, no se reintenta',now)
-      else if (outcome.success) {
+      else if (outcome.success && !forPerson) {
         for (const id of pending.proposals ?? []) memory.resolved[id] = {key:current.key,at:now}
         note(memory,current.key + ': causa resuelta, se reintenta la etapa',now)
-        actions.push({type:'retry',key:current.key,task:run.task,attemptId:run.jobId,head:headOf(current,pulls)})
+        const trial = diagnosis && {task:run.task,createdAt:run.createdAt ?? '',stage:run.steps[run.step - 1].status,
+          blockCode:pending.data?.blockCode ?? '',attemptId:run.jobId,seen:run.timeline?.length ?? 0,diagnosis}
+        actions.push({type:'retry',key:current.key,task:run.task,attemptId:run.jobId,head:headOf(current,pulls),
+          ...(trial ? {trial} : {})})
         view.now = {task:current.key,stage:run.steps[run.step - 1].status}
-      } else if (outcome.reason === applyReasons.needsPerson) {
-        actions.push(needs(current,pulls,'Hace falta un paso tuyo.',personStep(outcome.stdout) || lookStep(run)))
+      } else if (forPerson || outcome.reason === applyReasons.needsPerson) {
+        const why = forPerson ? causes[diagnosis.cause] + ' ' : ''
+        actions.push(needs(current,pulls,why + 'Hace falta un paso tuyo.',personStep(outcome.stdout) || lookStep(run)))
         memory.current = null
         current = null
       } else note(memory,current.key + ': no se pudo destrabar (' + outcome.reason + ')',now)
@@ -1388,6 +1401,8 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (seen >= 2) return ask('Se repite sin avanzar. ' + reasonText(run),lookStep(run))
   if (seen === 0 && blocked) {
     if (exhausted(2)) return spent(run)
+    const explanation = run.blockedReport ?? String(run.handoff ?? '').slice(-2000)
+    const lastMessage = String(run.handoff ?? '').slice(-2000)
     const manual = (proposals ?? []).filter(item => item.kind === 'manual' && item.status === 'proposed' &&
       item.task === run.task && item.createdBy?.session === run.task).slice(0,3)
     return {type:'unblock',key:unit.key,task:run.task,attemptId:run.jobId,head,signature,
@@ -1397,7 +1412,9 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
         ...(many ? {prs:reads.map(item => ({repository:config.board.owner + '/' + item.repo,number:item.number,head:item.pr?.head,
           branch:item.pr?.headRef}))} : {}),
         stage:run.steps[run.step - 1].status,stageInstruction:run.steps[run.step - 1].instruction,
-        blockedExplanation:run.blockedReport ?? String(run.handoff ?? '').slice(-2000),
+        stopReason:plain(run.reason,300),blockCode:run.timeline?.findLast(event => event.event === 'blocked')?.blockCode ?? '',
+        blockedExplanation:explanation,
+        ...(lastMessage && lastMessage !== explanation ? {lastMessage:redact(lastMessage)} : {}),
         requests:manual.map(({title,why,payload,expectedProof}) => ({title,why,instructions:payload?.instructions,expectedProof}))}}
   }
   if (exhausted(1)) return spent(run)
@@ -1490,6 +1507,9 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       memory = await readMemory(state)
       if (memory.error?.until > now()) return
       const flows = await readFlows(state)
+      // Before deciding: whether the fixes tried earlier got their stage past its block.
+      await settleTrials({state,trials:memory.trials,flows,read:readJson,now:now()})
+        .catch(fallback('autopilot case memory'))
       const names = await readdir(requestPath(state)).catch(() => [])
       const requests = names.filter(name => name.endsWith('.json')).map(name => ({key:name.slice(0,-5),name}))
       const shape = JSON.stringify(flows.map(run => [run.task,run.status,run.step,run.jobId]))
@@ -1688,13 +1708,15 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       if (action.type === 'start') { await launch(action.task); log('flujo iniciado (' + action.task + ')') }
       else if (action.type === 'retry') {
         await api.retryFlow({state,task:action.task,attemptId:action.attemptId,source:'autopilot',alone:true})
+        if (action.trial) memory.trials[key] = action.trial
         log('etapa reintentada')
       } else if (action.type === 'restart') {
         await api.discardFlow({state,task:action.task,attemptId:action.attemptId,source:'autopilot'})
         await launch(action.task)
         log('flujo reiniciado con los hallazgos anteriores')
       } else if (action.type === 'unblock') {
-        memory.current.job = {id:null,attemptId:action.attemptId,commands:action.commands,data:action.data,proposals:action.proposals}
+        const data = await blockEvidence(action)
+        memory.current.job = {id:null,attemptId:action.attemptId,commands:action.commands,data,proposals:action.proposals}
         await save()
         // Under the claim of the task too: a person's stop is seen here, or comes once the job exists and ends it.
         const job = await withTaskClaim(state,':reserve',() => withTaskClaim(state,action.task,async () => {
@@ -1723,6 +1745,19 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       memory.view.now = null
     }
     cache.at = 0
+  }
+
+  // What the unblock job is given besides the decision's facts: the failed check of the blocked Factory attempt and
+  // earlier cases. Neither being unreadable stops the job.
+  async function blockEvidence({task,attemptId,data}) {
+    const run = (await readFlows(state)).find(item => item.task === task)
+    const factory = run?.steps[run.step - 1]?.engine === 'factory'
+    const snapshot = factory ? await readSnapshot(state,task).catch(() => null) : null
+    const failure = snapshot?.checkFailure && ownSnapshot(run,snapshot) && snapshot.attemptId === attemptId &&
+      snapshot.checkFailure
+    const cases = chooseCases(await readCases(state,readJson),data).map(caseView)
+    return {...data,...(failure ? {checkFailure:{checkNumber:failure.checkNumber,...checkOutputView(failure)}} : {}),
+      ...(cases.length ? {cases} : {})}
   }
 
   // The card says the task started as soon as it does, not at the next read of the board.

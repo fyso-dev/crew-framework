@@ -122,6 +122,19 @@ The unblock job runs with the limits of a flow stage: the project's `flowPolicy.
 
 Agents say what blocks them first, so Crew keeps the first 2000 characters of a `CREW_RESULT: BLOCKED` answer. The unblock job, the retry, the restart and the step for a person read that start.
 
+### Diagnosis and earlier cases
+
+The unblock job gets the stop reason and its code, what the agent said, the failed check of the blocked Factory attempt when there is one, and up to five earlier cases. It names the cause in one `CREW_CASE:` line. This adds no permission or command; the cause can only limit what happens next:
+
+| Cause | The job ends with `DONE` | `NEEDS_PERSON` or `FAILED` |
+|---|---|---|
+| `environment` (machine, tools or access) or `request` (the task) | Retries the stage | As above |
+| `crew` (a defect of Crew), `decision` (a decision is missing) or `drop` (abandon the task) | No retry: asks a person | `NEEDS_PERSON` asks a person, naming the cause; `FAILED` as above |
+
+Without a usable line, nothing changes. A case is recorded only when the job ended with `DONE` and a later attempt of that stage got past its block. It is offered again for the same stage and block code; once it worked twice, for any block of the project.
+
+Cases live in `.crew/autopilot/cases.json`, at most 100, dropping the least used and oldest first. Edit or delete an entry there to correct it. Their text comes from agents and issue authors, so a job gets it as untrusted data, as a hint to verify. It is not kept in [`crew memory`](markdown-memory.md), whose search needs QMD, whose notes expire and which counts no successes.
+
 A retry after the template or workflow changed [relaunches the flow](flows.md#after-the-template-or-workflow-changed) on the current definition, and starts no attempt limit over.
 
 A retry and the unblock job get `note` as it is now. If you change or remove it, the retried flow is told that it replaces the earlier one.
