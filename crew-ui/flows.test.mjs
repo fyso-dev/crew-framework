@@ -1032,6 +1032,10 @@ test('another wait needs a failed check and the same pull request',async t => {
     const blocked = await resumedCi(p,'a',waitAt('b',change),conclusion)
     assert.equal(blocked.reason,reason)
     assert.equal(blocked.canRetry,true)
+    // The retry is sent to the pull request that holds the work, not to the refused one.
+    await p.retry(blocked.attemptId)
+    await p.tick()
+    assert.ok(p.dispatched.at(-1).prompt.includes('Continue on the existing pull request example/repo#42.'))
   }
   const p = await waitingForCi(t)
   await p.remote({status:'IN_PROGRESS'})

@@ -2415,8 +2415,8 @@ async function registerCiWait(state,run,output,last,launch,exit) {
   const refusal = old && refusedCiAgain(old,wait)
   if (refusal) {
     // The retry starts a new conversation, so it has to learn which pull request already holds the work.
-    run.blockedReport = redact(('Continue on the existing pull request ' + wait.repo + '#' + wait.pr + ' (requested head ' +
-      wait.sha + ').\n' + output.join('\n').trim()).slice(0,8000)).slice(0,2000)
+    run.blockedReport = redact(('Continue on the existing pull request ' + old.repo + '#' + old.pr + '. The refused wait asked for ' +
+      wait.repo + '#' + wait.pr + ' at head ' + wait.sha + '.\n' + output.join('\n').trim()).slice(0,8000)).slice(0,2000)
     return stop(state,run,refusal,true)
   }
   if ((await taskView(state,[task])).taskStatuses[task] !== steps[step-1].status) return stop(state,run,'Task status changed')
