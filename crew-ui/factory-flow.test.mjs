@@ -424,19 +424,36 @@ test('a decision saved while the stage polls is never lost', async t => {
   }
 })
 
-test('project plan approval is explicit and cannot authorize a pull request or a repository policy', async t => {
+test('each policy has its own plan approval default, and a ticket override wins over it', async t => {
   const state = await mkdtemp(join(tmpdir(),'factory-approval-'))
   t.after(()=>rm(state,{recursive:true,force:true}))
-  const base = {task:{workflow:{mode:'auto'}},pullRequest:{task:{pullRequest:{}}}}
-  for (const planApproval of [undefined,'manual','automatic']) {
-    await writeFile(join(state,'factory.json'),JSON.stringify({...base,planApproval,repositories:{repo:base},
-      ticketOverrides:{authorized:{planApproval:'automatic'}}}))
-    const mode = async (repo,key,options) => (await factoryPolicy(state,repo,key,options)).task.workflow.mode
-    assert.equal(await mode(undefined,task),planApproval === 'automatic' ? 'auto' : 'supervised')
-    assert.equal(await mode(undefined,task,{pullRequest:true}),'supervised')
-    assert.equal(await mode('repo',task),'supervised')
-    assert.equal(await mode('repo','authorized'),'auto')
-    assert.equal(await mode('repo','authorized',{pullRequest:true}),'auto')
+  const write = data => writeFile(join(state,'factory.json'),JSON.stringify(data))
+  const mode = async (repo,key,options) => (await factoryPolicy(state,repo,key,options)).task.workflow.mode
+  // The top level never sets a repository's policy, and neither flow sets the other.
+  const places = [[undefined,false],[undefined,true],['repo',false],['repo',true]]
+  const ticketOverrides = {automatic:{planApproval:'automatic'},manual:{planApproval:'manual'},empty:{}}
+  const config = (at,planApproval) => {
+    const policy = index => ({task:{workflow:{mode:'auto'}},...(index === at && {planApproval})})
+    const pair = first => ({...policy(first),pullRequest:{...policy(first + 1),task:{pullRequest:{}}}})
+    return {...pair(0),repositories:{repo:pair(2)},ticketOverrides}
+  }
+  for (const [at] of places.entries()) for (const planApproval of [undefined,'manual','automatic']) {
+    await write(config(at,planApproval))
+    for (const [index,[repo,pullRequest]] of places.entries()) {
+      const expected = index === at && planApproval === 'automatic' ? 'auto' : 'supervised'
+      for (const key of [undefined,'unlisted','empty']) assert.equal(await mode(repo,key,{pullRequest}),expected,`${at} ${planApproval} ${index} ${key}`)
+      assert.equal(await mode(repo,'automatic',{pullRequest}),'auto')
+      assert.equal(await mode(repo,'manual',{pullRequest}),'supervised')
+    }
+  }
+  // An invalid value blocks, in the default even when an override would replace it.
+  for (const invalid of ['auto',null,true]) {
+    for (const [index,[repo,pullRequest]] of places.entries()) {
+      await write(config(index,invalid))
+      for (const key of ['unlisted','automatic']) await assert.rejects(mode(repo,key,{pullRequest}),/planApproval/)
+    }
+    await write({task:{},ticketOverrides:{broken:{planApproval:invalid}}})
+    await assert.rejects(mode(undefined,'broken'),/planApproval/)
   }
 })
 
@@ -498,7 +515,7 @@ test('a Factory stage runs the flow of .crew/factory.json unchanged, with the ap
 
 // The project of the flow, with a remote that holds an open pull request changing the list. GitHub and SSH are fixtures,
 // and the person's checkout never has the branch of the pull request.
-async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps} = {}) {
+async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps,planApproval} = {}) {
   const p = await project(t,{...(steps && {steps})})
   const remote = join(p.root,'remote'), author = join(p.root,'author'), bin = join(p.root,'bin')
   await appendFile(p.env.GIT_CONFIG_GLOBAL,'\tname = Test\n\temail = test@example.invalid\n')
@@ -519,7 +536,7 @@ async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push 
   writeFakeCli(join(bin,'gh'),gh)
   writeFakeCli(join(bin,'ssh'),ssh)
   await writeFile(join(p.root,'pr.json'),'{}')
-  await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{planApproval,task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
     checks,pullRequest:{...pullRequestPolicy(),push},workflow:{maxAttempts:3,flow:validation()}}}}))
   // The person's directory has work in progress that the validation must leave alone.
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
@@ -580,6 +597,18 @@ test('a Factory stage corrects a pull request only after the approval on the pag
   assert.deepEqual([pullRequest.head,pullRequest.validated,pullRequest.pushed],[head,p.remote('rev-parse',branch),true])
   assert.match(p.remote('show',branch + ':src/list.txt'),/edited/)
   assert.deepEqual(await p.directory(),before)
+})
+
+test('a Factory stage corrects and publishes an unlisted pull request when its policy approves plans', async t => {
+  const p = await pullRequestProject(t,{checks:[editedCheck],planApproval:'automatic'})
+  const head = p.remote('rev-parse',branch)
+  await p.start()
+  await p.dispatch()
+  const done = await p.settle()
+  assert.equal(done.status,'completed',await p.log())
+  assert.match(await p.log(),/PR #7 corregido y publicado/)
+  assert.equal(p.remote('rev-parse',branch + '^'),head)
+  assert.equal(await p.pushes(),1)
 })
 
 test('a Factory stage blocks with the reason when the pull request cannot end validated', async t => {

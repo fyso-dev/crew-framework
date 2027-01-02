@@ -44,7 +44,10 @@ export async function startRun({ directory, root, task, agent, deferInspection, 
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
     // The architecture of a pull request comes from the base it branched from, not from its own changes.
-    state.task.architecture = pinnedArchitecture(root, task.pullRequest?.source.mergeBase ?? workspace.base)
+    const architecture = pinnedArchitecture(root, task.pullRequest?.source.mergeBase ?? workspace.base)
+    // Publishing without a person compares this state in memory with its saved copy, which drops undefined fields.
+    if (architecture === undefined) delete state.task.architecture
+    else state.task.architecture = architecture
     if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)

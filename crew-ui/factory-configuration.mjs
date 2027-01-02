@@ -61,15 +61,19 @@ async function checkout(workspace) {
   } catch { return null /* Not a readable Git checkout. */ }
 }
 
-function factoryTask(task, pullRequest = false) {
+function factoryTask(owner, pullRequest = false) {
   try {
-    if (!record(task) || !Object.hasOwn(task,'scope') || Object.hasOwn(task,'delivery') || (pullRequest && !task.pullRequest))
+    const task = owner?.task
+    const planApproval = owner?.planApproval === undefined ? 'manual' : owner.planApproval
+    if (!record(task) || !Object.hasOwn(task,'scope') || Object.hasOwn(task,'delivery') || (pullRequest && !task.pullRequest) ||
+        !['automatic','manual'].includes(planApproval))
       throw Error('Invalid integrated Factory policy')
     requireOnlineChecks(task)
     const parsed = taskPolicy(task)
     const flow = resolveWorkflow({...parsed.workflow,mode:'supervised',criteria:parsed.pullRequest?.criteria ?? ['Pedido']},{pullRequest})
-    // Commands, criteria, role prompts, context text, scope globs and pull request values are never returned.
-    return {status:'valid',worker:flow.worker,planner:flow.planner,reviewer:flow.reviewer,mode:flow.mode,
+    // Commands, criteria, role prompts, context text and scope globs are never returned. Of the pull
+    // request values, only whether fixes are published.
+    return {status:'valid',planApproval,...(pullRequest ? {publishes:parsed.pullRequest.push === true} : {}),worker:flow.worker,planner:flow.planner,reviewer:flow.reviewer,mode:flow.mode,
       maxAttempts:flow.maxAttempts,checks:Array.isArray(parsed.checks) ? parsed.checks.length : 0,
       blocks:!!flow.blocks,flow:flow.flow?.stages.map(stage => ({id:safeText(stage.id),type:stage.type,
         ...(stage.worker ? {worker:stage.worker} : {}),...(stage.maxReturns ? {maxReturns:stage.maxReturns} : {})})) ?? [],
@@ -103,13 +107,13 @@ export async function readFactoryConfiguration({workspace,state,etendo = false,c
   const policyRows = []
   if (factory.status === 'configured') {
     const data = factory.value
-    if (data.task) policyRows.push({name:'project',...factoryTask(data.task)})
-    if (data.pullRequest?.task) policyRows.push({name:'project · PR',...factoryTask(data.pullRequest.task,true)})
+    if (data.task) policyRows.push({name:'project',...factoryTask(data)})
+    if (data.pullRequest?.task) policyRows.push({name:'project · PR',...factoryTask(data.pullRequest,true)})
     if (record(data.repositories)) for (const [name,entry] of Object.entries(data.repositories).slice(0,32)) {
       const id = safeText(name)
       if (!id) continue
-      policyRows.push({name:id,...factoryTask(entry?.task)})
-      if (entry?.pullRequest?.task) policyRows.push({name:id+' · PR',...factoryTask(entry.pullRequest.task,true)})
+      policyRows.push({name:id,...factoryTask(entry)})
+      if (entry?.pullRequest?.task) policyRows.push({name:id+' · PR',...factoryTask(entry.pullRequest,true)})
     }
   }
   const templates = []

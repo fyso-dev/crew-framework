@@ -229,7 +229,27 @@ The project needs Git, with the workspace as the root of the repository, and sig
 }
 ```
 
-For a generic single-repository development stage, the owner can add `"planApproval":"automatic"` beside `task` in this private file. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch. This setting applies only to the plan. Scope, checks, review, later approvals and publication authority stay in force. Repository-specific stages and pull request checks do not inherit it. A prompt or MCP request cannot set it.
+The owner can add `"planApproval":"automatic"` beside a policy's `task` in this private file, as the default for the tickets that policy serves. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch.
+
+| Flow | One repository | Several repositories |
+| --- | --- | --- |
+| Development | `planApproval` at the top level | `repositories.<name>.planApproval` |
+| Pull request | `pullRequest.planApproval` | `repositories.<name>.pullRequest.planApproval` |
+
+No policy inherits another's default: development does not set pull requests or the reverse, and the top level does not set a `repositories` entry. One ticket can differ: `"ticketOverrides": {"ETP-1234": {"planApproval": "manual"}}` wins over the default in either direction, `automatic` or `manual`, and covers both development and pull request validation of new attempts of that ticket. An entry without `planApproval`, like a ticket that is not listed, uses the default. The task shows the plan in Markdown in both modes. For example, this validates and corrects pull requests without a person, while development still asks:
+
+```json
+{
+  "repositories": {
+    "app": {
+      "task": { "...": "development policy" },
+      "pullRequest": { "planApproval": "automatic", "task": { "...": "pull request policy" } }
+    }
+  }
+}
+```
+
+**With `"push": true` in that pull request policy, fixes are pushed to the pull request's branch and no person sees the plan first.** This setting applies only to the plan. Scope, checks, review, protected branches, the refusal of forks, later approvals and publication authority stay in force. A prompt or MCP request cannot set it. [`crew profile export`](project-profile.md) leaves it out.
 
 `task.setup` is an optional list of commands, such as `[["npm","ci","--prefer-offline"]]`, that Factory runs once in each new worktree before the first worker or check. It cannot write versioned or unignored files, and a failure pauses the run with `setup-failed` without launching a worker. See [the Factory reference](../factory/README.md).
 
@@ -250,11 +270,6 @@ project instructions. Put optional Markdown instructions in
 `.crew/factory-prompts/scope.md`, `plan.md`, `worker.md`, or `review.md`.
 Each file can contain at most 8000 characters. The stage pins them when a
 request starts. The Factory rules and the approved task scope still apply.
-
-Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
-in `.crew/factory.json`. The override applies to new attempts of that ticket.
-Other tickets still require a person to approve the plan. The task shows the
-plan in Markdown in both modes.
 
 Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
 present in the Etendo ticket worktree. These reference files and any configured
@@ -373,7 +388,7 @@ A Factory stage can check an open pull request instead of writing a new change, 
 
 With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. With `"commitHooks": true` (needs `push: true`) the correction is made with `git commit`, so the repository's hooks run; for repositories that require in CI proof that they did. The publish push runs the repository's pre-push hook within a 30 second limit; `"prePush": "ci"` (needs `push: true`) declares that the pull request's CI does that validation, skips that hook and says so in the result. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
 
-The stage does not read, change or require a clean ticket directory: Factory works from the head of the pull request in its own worktree. Until a worker starts, that worktree must stay exactly at that head; if a check or a hand edit changed it, the run pauses with the files and the folder to clean before **Reanudar**. A pull request that passes ends without a plan, a worker or a commit. Otherwise the run shows **Por aprobar** with the plan of the fixes, and the page offers **Aprobar plan**, **Rechazar** and **Pausar** as usual. A `ticketOverrides` entry with `"planApproval": "automatic"` also applies here: with `push: true`, approved fixes are then published without a person.
+The stage does not read, change or require a clean ticket directory: Factory works from the head of the pull request in its own worktree. Until a worker starts, that worktree must stay exactly at that head; if a check or a hand edit changed it, the run pauses with the files and the folder to clean before **Reanudar**. A pull request that passes ends without a plan, a worker or a commit. Otherwise the run shows **Por aprobar** with the plan of the fixes, and the page offers **Aprobar plan**, **Rechazar** and **Pausar** as usual. With automatic plan approval, set [in the pull request policy or for the ticket](#running-a-stage-with-crew-factory), the run does not wait at **Por aprobar**: with `push: true`, the checked and reviewed fixes are then published without a person.
 
 The stage ends with «PR #N validado sin cambios» or «PR #N corregido y publicado». It blocks, with the reason, in every other case: the pull request is closed, from a fork or conflicting; its branch moved while it was validated; the fixes cannot be published; or `push` is off and there are fixes, which stay in the Factory worktree (`crew patch <id>` from the repository).
 

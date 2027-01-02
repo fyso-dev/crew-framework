@@ -52,13 +52,13 @@ export async function factoryPolicy(state, repository, ticket, {pullRequest = fa
   // Only the owner turns the check of the unchanged base off; no request can.
   if (policy.baseChecks !== undefined && policy.baseChecks !== 'off')
     throw Error('baseChecks solo admite "off" en .crew/factory.json.')
-  // Only the owner's top-level development policy can preauthorize a generic plan.
-  // Never inherit that choice for a pull request or a repository-specific task.
-  const projectApproval = repository === undefined && !pullRequest ? config.planApproval : undefined
-  const approval = repository !== undefined && ticket && Object.hasOwn(config.ticketOverrides ?? {},ticket)
-    ? config.ticketOverrides[ticket]?.planApproval : projectApproval
-  if (approval !== undefined && !['automatic','manual'].includes(approval))
+  // Only the owner's private file preauthorizes a plan: the ticket's override, else the default
+  // beside the policy in use, else manual. No policy inherits another's default.
+  const override = ticket && Object.hasOwn(config.ticketOverrides ?? {},ticket)
+    ? config.ticketOverrides[ticket]?.planApproval : undefined
+  if ([policy.planApproval,override].some(value => value !== undefined && !['automatic','manual'].includes(value)))
     throw Error('planApproval debe ser automatic o manual en .crew/factory.json.')
+  const approval = override === undefined ? policy.planApproval : override
   policy.task.workflow = {...policy.task.workflow,mode:approval === 'automatic' ? 'auto' : 'supervised'}
   return policy
 }
