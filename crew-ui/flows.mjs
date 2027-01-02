@@ -48,6 +48,10 @@ const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
 const file = (state, task) => join(folder(state), task + '.json')
 const name = s => typeof s === 'string' && identityPattern.test(s) && !Object.hasOwn(Object.prototype, s)
+const stageStatus = status => name(status) && !['unset','done','merge','merged','blocked'].includes(status)
+const matchesRole = (policy,status,agent) => !policy.taskRoles[status] || policy.taskRoles[status] === agent
+const managementRole = agent => ['supervisor','operator','crew-steward'].includes(agent)
+export const promptMaxBytes = 1800
 const legacySession = (task, status) => task + '-' + (status === 'docs' ? 'doc' : status)
 const missing = error => { if (error.code !== 'ENOENT') throw error; return null }
 const read = async path => {
@@ -191,8 +195,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
 
 function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
-      steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
-        ['unset','done','merge','merged','blocked'].includes(s.status) ||
+      steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !stageStatus(s.status) ||
         Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','smallFixes','interactive','model','effort','engine','fallback','plan'].includes(k)) ||
         // Only a command can leave a case undecided for the stage's agent.
         (s.fallback !== undefined && (typeof s.fallback !== 'boolean' || s.engine !== 'local')) ||
@@ -281,6 +284,22 @@ async function validate(workspace, state, flow, steps, limit = combinedInstructi
   validateFlowSteps(steps,roles,policy)
 }
 
+// Describe individual stages, including later stages of a required multi-step path.
+// The full template and launch still go through the project's normal validation.
+export async function deliveryChoices(workspace,policy) {
+  const {strict,allowedPaths} = policy.flowPolicy
+  const roles = (await developmentRoles(workspace)).filter(role =>
+    name(role) && role !== 'supervisor' && !(strict && managementRole(role)))
+  const stages = {}
+  const permitted = allowedPaths && new Set(allowedPaths.flat())
+  for (const status of Object.keys(policy.taskStatusLabels)) {
+    if (policy.taskWorkflowError || !stageStatus(status) || (permitted && !permitted.has(status))) continue
+    const agents = roles.filter(role=>matchesRole(policy,status,role))
+    if (agents.length) stages[status] = agents
+  }
+  return {stages,allowedPaths,promptMaxBytes}
+}
+
 export function validateFlowSteps(steps, roles, policy) {
   if (policy.taskWorkflowError) throw Error(policy.taskWorkflowError)
   for (const [i, {agent, status, interactive}] of steps.entries()) {
@@ -288,7 +307,7 @@ export function validateFlowSteps(steps, roles, policy) {
       throw Error('Crew writes the evidence of the ' + status + ' stage: requiredEvidence.' + status +
         ' accepts only plan, sha256, summary and head')
     if (!roles.includes(agent) || !Object.hasOwn(policy.taskStatusLabels, status) ||
-        (policy.taskRoles[status] && policy.taskRoles[status] !== agent)) throw Error('Unknown or mismatched flow role or status')
+        !matchesRole(policy,status,agent)) throw Error('Unknown or mismatched flow role or status')
     const rule = policy.taskRetry
     if (rule?.globalFlowLimit && rule.from.includes(status) && steps[i].onRejected !== rule.to)
       throw Error('Rejection must follow the project return path')
@@ -417,8 +436,10 @@ async function legacyMetadata(state, run) {
 
 const factoryPlanReady = 'Crew Factory plan waits for approval'
 
-export async function flowViews(state) {
-  const all = await runs(state)
+export async function flowViews(state, {task} = {}) {
+  // A long-running MCP wait reads only its own run, including live Factory gates.
+  if (task !== undefined && !name(task)) throw Error('Invalid flow task')
+  const all = task === undefined ? await runs(state) : [await read(file(state,task))].filter(run => run?.task === task)
   await Promise.all(all.map(run => legacyMetadata(state,run)))
   const blocked = all.filter(run => ['blocked','stopped'].includes(run.status)).map(run => run.task)
   const {taskStatuses:current = {}, taskTransitions = {}} = blocked.length ? await taskView(state, blocked) : {}
@@ -788,7 +809,7 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
     throw Error('The reviewed flow version changed')
   await validate(workspace, state, flow, steps)
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
-      typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
+      typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > promptMaxBytes ||
       (model !== undefined && (typeof model !== 'string' || !modelPattern.test(model)))) throw Error('Invalid flow launch')
   if (pullRequest !== undefined) {
     if (!Number.isSafeInteger(pullRequest) || pullRequest < 1) throw Error('Invalid pull request number')
@@ -829,7 +850,7 @@ export function validateFlowPath(steps, policy) {
   if (policy.allowedPaths && !policy.allowedPaths.some(path =>
       path.length === steps.length && path.every((status,i) => status === steps[i].status)))
     throw Error('Stage sequence not permitted by this project')
-  if (policy.strict && steps.some(s => ['supervisor','operator','crew-steward'].includes(s.agent)))
+  if (policy.strict && steps.some(s => managementRole(s.agent)))
     throw Error('Management roles cannot execute strict stages')
 }
 
@@ -948,7 +969,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       // The autopilot runs one agent at a time.
       if (alone && await othersAtWork(state,task)) throw anotherWorking()
       // A caller refuses here on what may have changed since it decided, as while a worktree was created.
-      await guard?.()
+      await guard?.({steps,after,plan:spec.plan,localStages})
       // Counted inside the reservation claim: two starts cannot both take the last place.
       if (outside && (await runs(state)).filter(r => r.source === outsideSource && r.status !== 'completed').length >= outsideLimit)
         throw Error('This project already has ' + outsideLimit + ' unfinished flows started by outside agents. Nothing was started. ' +

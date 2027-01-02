@@ -13,7 +13,7 @@ function validatePath(path) {
   }
 }
 
-function parseEntries(records, index) {
+export function parseEntries(records, index) {
   const entries = new Map()
   for (const record of records) {
     const separator = record.indexOf('\t')

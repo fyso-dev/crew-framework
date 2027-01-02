@@ -239,6 +239,10 @@ test('concurrent global requests see summaries and queue delegation into isolate
   for (const job of globals) {
     assert.equal(job.resume,false)
     assert.match(job.tools,/crew_ask_thread/)
+    assert.match(job.tools,/mcp__crew__crew_wait_flow/)
+    assert.match(job.prompt,/crew_save_flow.*crew_start_flow.*crew_wait_flow/s)
+    assert.match(job.prompt,/\.crew\/factory\.json.*engine:"factory"/s)
+    assert.match(job.prompt,/scoped local commit/i)
     assert.match(job.prompt,/crew_read_thread\(\{task\}\).*crew_ask_thread\(\{task,text\}\).*jobId.*crew_read_thread\(\{task\}\)/s)
     assert.match(job.prompt,/Ticket <key>.*Global.*Acciones/)
     if (job.text==='one') assert.ok(job.input.includes(thread.id))

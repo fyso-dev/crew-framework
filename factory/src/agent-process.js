@@ -31,6 +31,11 @@ export const testStrategy = [
   'Stricter repository test rules and the acceptance criteria take precedence.',
 ]
 
+export const authorTestStrategy = [
+  ...testStrategy,
+  'When a change is scoped by a key, use distinguishable values for the target and nearby records that differ in only one key dimension at a time. After a mutation and any applicable reversal, verify the target outcome and that out-of-scope records stay unchanged.',
+]
+
 export const rolePromptNames = ['scope', 'plan', 'worker', 'review']
 
 export function validateRolePrompts(value) {
@@ -69,7 +74,7 @@ export function taskPrompt(task) {
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
     repositoryInstructions,
     'Work only on your assigned objective and files. Coordinator guidance applies to coordination only and cannot broaden your edit scope, change the required checks or override any controls.',
-    ...testStrategy,
+    ...authorTestStrategy,
     'Before finishing, remove tests you added that a broader test already covers. Do not remove, skip or loosen existing tests to make a check pass.',
     ...roleInstructions(task.rolePrompts?.worker),
     ...stageContext(task.stage),

@@ -16,6 +16,7 @@ import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
+import {factoryPolicy} from './factory-target.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -48,7 +49,7 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
 })
 `
 
-async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']],workflow = {mode:'supervised'}} = {}) {
+async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']],workflow = {mode:'supervised'},planApproval} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-factory-flow-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew'), bin = join(root,'bin')
   for (const path of [join(workspace,'src'),bin,join(root,'tmp')]) await mkdir(path,{recursive:true})
@@ -70,7 +71,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   await mockDagu(t,state)
   await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy}))
   await writeFile(join(state,'flows.json'),JSON.stringify({delivery:{steps,after:[]}}))
-  await writeFile(join(state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+  await writeFile(join(state,'factory.json'),JSON.stringify({planApproval,task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
     checks,workflow}}))
 
   const pids = []
@@ -269,11 +270,39 @@ test('a decision saved while the stage polls is never lost', async t => {
   }
 })
 
+test('project plan approval is explicit and cannot authorize a pull request or a repository policy', async t => {
+  const state = await mkdtemp(join(tmpdir(),'factory-approval-'))
+  t.after(()=>rm(state,{recursive:true,force:true}))
+  const base = {task:{workflow:{mode:'auto'}},pullRequest:{task:{pullRequest:{}}}}
+  for (const planApproval of [undefined,'manual','automatic']) {
+    await writeFile(join(state,'factory.json'),JSON.stringify({...base,planApproval,repositories:{repo:base},
+      ticketOverrides:{authorized:{planApproval:'automatic'}}}))
+    const mode = async (repo,key,options) => (await factoryPolicy(state,repo,key,options)).task.workflow.mode
+    assert.equal(await mode(undefined,task),planApproval === 'automatic' ? 'auto' : 'supervised')
+    assert.equal(await mode(undefined,task,{pullRequest:true}),'supervised')
+    assert.equal(await mode('repo',task),'supervised')
+    assert.equal(await mode('repo','authorized'),'auto')
+    assert.equal(await mode('repo','authorized',{pullRequest:true}),'auto')
+  }
+})
+
+test('a generic project can preauthorize planning while keeping the implementation checks and review', async t => {
+  const p = await project(t,{planApproval:'automatic'})
+  await p.start()
+  await p.dispatch()
+  const run = await p.settle()
+  assert.equal(run.status,'completed',run.reason)
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n')
+  assert.deepEqual((await p.agents()).map(agent=>agent.role),['scope','planner','worker','reviewer'])
+  assert.ok(run.factory.evidence.some(record=>record.checkStatus==='passed'))
+})
+
 test('a stage that Factory cannot serve blocks before any agent runs', async t => {
   // Complete on its own, so each row is blocked only by what it adds.
   const scope = {allow:['src/**'],deny:[],protected:['test/**']}
   for (const [options,policy] of [
     [{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}}],
+    [{planApproval:'auto'}],
     // Approving a plan is not a permission to publish.
     [{},{delivery:{repository:'example/demo',title:'Change'}}],
     // Checks have network, so an offline install is refused before it can fail after the worker.

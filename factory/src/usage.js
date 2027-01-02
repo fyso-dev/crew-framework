@@ -86,8 +86,8 @@ function readRun(directory, id, history = events(directory, id)) {
       rows.push(current)
     } else if (event.type === 'worker-preparing') {
       current = undefined
-    } else if (event.type === 'activity' && current?.kind === 'worker' &&
-        current.provider === 'claude' && isClaudeReportedModel(event.reportedModel)) {
+    } else if (event.type === 'activity' && current?.provider === 'claude' &&
+        (current.kind === 'worker' ? ['worker', undefined].includes(event.role) : current.kind === event.role) && isClaudeReportedModel(event.reportedModel)) {
       current.model = event.reportedModel
       current.agent = 'claude/' + current.model
     } else if (event.type === 'review-verdict') {

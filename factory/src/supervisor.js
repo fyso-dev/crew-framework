@@ -4,7 +4,7 @@ import { assignFindings, blockLayout, BlockStop, integrator, requireLaunchBudget
 import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { contextCompressionThreshold, summarizeContext } from './context-compression.js'
-import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
+import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
@@ -725,7 +725,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     if (workflow && !state.plan) {
       checkInterruption()
       const steering = store.steeringEntries().map(entry => entry.instruction)
-      const plan = await planWithCodex({ log, cwd: workspace.cwd, task: { ...roleTask, steering }, control })
+      const plan = await planReadOnly({ log, cwd: workspace.cwd, task: { ...roleTask, steering }, control })
       checkInterruption()
       requireCleanWorkspace(workspace)
       const proposed = blockLayout(task, plan)
@@ -897,8 +897,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         let review
         let unanswered
         try {
-          review = await reviewWithCodex({
-            cwd, task: { ...roleTask, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log,
+          review = await reviewReadOnly({
+            workspace, task: { ...roleTask, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log,
             unchanged: () => sameCandidate(checked, workspace),
           })
         } catch (error) {

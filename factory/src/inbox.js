@@ -176,7 +176,7 @@ export function taskPolicy(template) {
   requireData(!dynamic || !Object.hasOwn(template, 'files'), 'task policy must set either files or scope')
   requireData(isRecord(workflow), 'invalid workflow policy')
   const policy = { ...(dynamic ? { scope: validateScope(template.scope) } : { files }), checks, workflow: {} }
-  for (const field of ['mode', 'worker', 'maxAttempts', 'blocks', 'flow']) {
+  for (const field of ['mode', 'planner', 'worker', 'reviewer', 'maxAttempts', 'blocks', 'flow']) {
     if (workflow[field] !== undefined) policy.workflow[field] = workflow[field]
   }
   if (Object.hasOwn(template, 'persistCodexSessions')) policy.persistCodexSessions = template.persistCodexSessions

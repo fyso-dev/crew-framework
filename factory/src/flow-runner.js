@@ -3,7 +3,7 @@
 // is saved before the next stage starts, so a recovery neither skips nor repeats one.
 import { isDeepStrictEqual } from 'node:util'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
-import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
+import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from './engine.js'
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
@@ -103,7 +103,7 @@ async function planStage(run, stage) {
     const steering = store.steeringEntries().map(entry => entry.instruction)
     // The planner of a fix starts from whatever was rejected, not from a clean worktree.
     const before = task.pullRequest ? captureCandidate(workspace) : undefined
-    const plan = await planWithCodex({
+    const plan = await planReadOnly({
       log: run.stageLog, cwd: workspace.cwd, control,
       task: {
         ...run.roleTask, steering, stage: stageInfo(run.flow, stage),
@@ -387,8 +387,8 @@ async function reviewStage(run, stage) {
   let review
   let unanswered
   try {
-    review = await reviewWithCodex({
-      cwd: workspace.cwd, checked, control, log: run.stageLog,
+    review = await reviewReadOnly({
+      workspace, checked, control, log: run.stageLog,
       task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage), ...earlierFindings(state, stage) },
       unchanged: () => sameCandidate(checked, workspace),
     })
