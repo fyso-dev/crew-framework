@@ -8,6 +8,10 @@ la suite de seis sesiones.
 
 ## Suite de seis sesiones
 
+La [extensión de pedidos](order-extension.md) define el siguiente ensayo,
+con migración de datos, asignación por lote, operaciones concurrentes
+y una comparación controlada con y sin memoria.
+
 El proyecto empieza **desde cero**. T01 recibe solo la premisa, el protocolo
 y un verificador fijo. Arranca sin implementación, README, historial de
 trabajo, datos ni recuerdos. La revisión local elegida aporta el motor de
