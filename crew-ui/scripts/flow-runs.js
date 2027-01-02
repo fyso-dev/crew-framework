@@ -128,7 +128,7 @@ function flowAudit(item) {
   details.append(element('summary','Historial · ' + events.length));
   if (!events.length) details.append(element('p','Sin eventos registrados.'));
   const list = element('ol',undefined,'flow-audit');
-  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','factory-approve':'Plan de Crew Factory aprobado','factory-reject':'Plan de Crew Factory rechazado','factory-pause':'Crew Factory en pausa','factory-resume':'Crew Factory reanudado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado','stop-requested':'Se pidió detener',stopped:'Detenido',relaunched:'Relanzado con indicaciones',rejected:'Rechazado',blocked:'Bloqueado',
+  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','factory-approve':'Plan de Crew Factory aprobado','factory-reject':'Plan de Crew Factory rechazado','factory-accept':'Resultado sin cambios aceptado','factory-return':'Resultado sin cambios devuelto','factory-pause':'Crew Factory en pausa','factory-resume':'Crew Factory reanudado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado','stop-requested':'Se pidió detener',stopped:'Detenido',relaunched:'Relanzado con indicaciones',rejected:'Rechazado',blocked:'Bloqueado',
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI','waiting-human':'Espera tu respuesta','human-answer':'Respuesta enviada',
     'plan-approved':'Plan aprobado','plan-published':'Plan publicado en el issue','plan-restored':'Plan restaurado',discarded:'Diseño descartado',
     'exit-recovered':'Salida original revalidada','dagu-reconciled':'Ejecución de Dagu reemplazada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
@@ -137,7 +137,8 @@ function flowAudit(item) {
     const row = element('li');
     const after = event.event.startsWith('completion-');
     const label = after ? completionStates[event.event.slice('completion-'.length)]
-      : event.smallFix ? 'Rechazado · vuelve por última vez para ajustes menores' : labels[event.event];
+      : event.smallFix ? 'Rechazado · vuelve por última vez para ajustes menores'
+      : event.event === 'relaunched' && event.cause && !event.reason ? 'Relanzado con la plantilla actual' : labels[event.event];
     row.append(element('small',[flowDate(event.at),event.session,event.source].filter(Boolean).join(' · ')),
       element('strong',label ?? event.event),after ? ' · Acción posterior · ' + (completionNames[event.agent] ?? event.agent)
         : ' · Paso ' + event.step + ' · ' + event.agent);

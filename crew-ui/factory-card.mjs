@@ -2,7 +2,10 @@
 const factoryStates = {scoping:'Definiendo el alcance',starting:'Iniciando',active:'En ejecución','awaiting-approval':'Espera tu aprobación',
   paused:'En pausa',interrupted:'Interrumpido',review:'Aprobado por la revisión',failed:'Falló',rejected:'Plan rechazado',
   pending:'Publicando',blocked:'Publicación bloqueada'}
-const factoryAnswers = {approve:'Aprobar plan',reject:'Rechazar',pause:'Pausar',resume:'Reanudar'}
+const factoryAnswers = {approve:'Aprobar plan',accept:'Aceptar y cerrar',reject:'Rechazar',pause:'Pausar',resume:'Reanudar'}
+// A result without changes was neither planned for approval nor reviewed.
+const factoryTitle = factory => !factory.noChange ? factoryName(factoryStates,factory.status)
+  : factory.noChange.accepted ? 'Aceptado sin cambios' : factory.status === 'rejected' ? 'Devuelto' : 'Sin cambios'
 const factoryDrafts = new Map(), factoryDeciding = new Set(), factoryFeedback = new Map()
 const factoryName = (names, value) => Object.hasOwn(names,value) ? names[value] : value
 
@@ -14,6 +17,10 @@ const factoryStageKind = {planning:'plan', executing:'file', verifying:'check', 
 
 // Factory can return to implementation after a check or review fails.
 export function factoryFlowProgress(factory, status) {
+  // Without changes there was nothing to check or review, so those steps never read as done.
+  if (factory?.noChange) return factoryFlowStages.map(([key,label]) => ({label,
+    state: ['check','review'].includes(key) ? 'pending' : key !== 'file' || factory.noChange.accepted ? 'done'
+      : factory.status === 'rejected' ? 'failed' : 'waiting'}))
   const failed = status === 'blocked' || ['failed','rejected'].includes(factory?.status)
   const done = status === 'completed' || factory?.status === 'review'
   const failedBlock = factory?.blocks.find(block => block.state === 'failed')
@@ -146,11 +153,31 @@ export function factoryPlan(factory, element, {collapsible = false} = {}) {
   return plan
 }
 
+// What a failed check printed. Only text nodes: the output is not trusted.
+export function factoryCheckOutput({failures,outputTail}, element, key) {
+  const parts = []
+  if (failures?.length) {
+    const names = element('pre')
+    names.append(element('code',failures.join('\n')))
+    parts.push(element('small','Tests que fallaron'),names)
+  }
+  if (outputTail) {
+    const details = element('details',undefined,'check-tail')
+    // The page keeps this one open across its updates.
+    details.dataset.step = 'check-output:' + key
+    const tail = element('pre')
+    tail.append(element('code',outputTail))
+    details.append(element('summary','Final de la salida'),tail)
+    parts.push(details)
+  }
+  return parts
+}
+
 export function factoryCard(item, {element, request, reload, showPlan = true}) {
   const factory = item.factory
   const box = element('section',undefined,'flow-factory')
   box.dataset.factory = factory.id
-  const title = element('h4','Crew Factory · ' + factoryName(factoryStates,factory.status))
+  const title = element('h4','Crew Factory · ' + factoryTitle(factory))
   box.append(title)
   if (factory.title) box.append(element('p',factory.title,'factory-title'))
   if (factory.pullRequest?.url.startsWith('https://github.com/')) {
@@ -161,6 +188,9 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
     box.append(link)
   }
   if (factory.reason) box.append(element('p',factory.reason,'flow-reason'))
+  // The reason already quotes it while the result waits.
+  if (factory.noChange?.accepted) box.append(element('p','Evidencia del worker · ' + factory.noChange.evidence))
+  if (factory.checkFailure) box.append(...factoryCheckOutput(factory.checkFailure,element,factory.id))
   const progress = [factory.attempt && 'Intento · ' + factory.attempt,
     factory.usage.length && 'Consumo · ' + factoryUsage(factory.usage)].filter(value => value && !value.endsWith('· '))
   if (progress.length) box.append(element('small',progress.join(' · ')))
@@ -175,8 +205,10 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
     return box
   }
   let input
+  const returnable = factory.decisions.includes('accept')
   if (factory.decisions.includes('reject')) {
-    const label = element('label','Comentario opcional · al rechazar llega al próximo intento')
+    const label = element('label',returnable ? 'Comentario · obligatorio para devolver, llega al próximo intento'
+      : 'Comentario opcional · al rechazar llega al próximo intento')
     input = element('textarea')
     input.rows = 2
     input.maxLength = 500
@@ -188,11 +220,16 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
     box.append(label)
   }
   const buttons = factory.decisions.map(decision => {
-    const button = element('button',factoryAnswers[decision],'pill ' + (decision === 'reject' ? 'line' : 'soft'))
+    const button = element('button',returnable && decision === 'reject' ? 'Devolver' : factoryAnswers[decision],
+      'pill ' + (decision === 'reject' ? 'line' : 'soft'))
     button.type = 'button'
     button.disabled = factoryDeciding.has(key)
     button.onclick = async event => {
       if (!event.isTrusted || factoryDeciding.has(key)) return
+      if (returnable && decision === 'reject' && !input.value.trim()) {
+        feedback.textContent = 'Escribe un comentario para devolver el resultado.'
+        return
+      }
       factoryDeciding.add(key)
       for (const other of buttons) other.disabled = true
       feedback.textContent = 'Registrando decisión…'

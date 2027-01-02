@@ -20,6 +20,7 @@ const messages = {
     'The instructions hold control characters', 'The instructions are longer than 1500 bytes',
     'This flow was already relaunched with these instructions from another stage',
     'The unblock job of the autopilot is still working on this task. Try again when it ends.',
+    'Every linked stage must have a configured board status',
   ].map(message => [message,flowReasons[message]])),
   'Invalid or stale discard':late, 'Invalid or stale flow discard':'El flujo ya cambió. Revisa la versión vigente.',
   'Only a blocked flow can be discarded.':'Solo se puede descartar un flujo bloqueado.',
@@ -233,6 +234,8 @@ const worktrees = {in_progress:'hay otra creación en curso', incomplete:'quedó
   dry_run:'solo se hizo una vista previa'}
 
 const patterns = [
+  // Already written for the person, with the amounts and the command that frees space.
+  [/^No (?:hay espacio libre suficiente|se pudo medir el espacio libre)[^]*$/, message => message],
   [/^Invalid flow file: (.+) is not valid JSON$/, (_, path) => 'El archivo ' + path + ' no es un JSON válido. Corrígelo.'],
   [/^Revisa \.crew\/workflow\.json\./, () => 'El archivo .crew/workflow.json no es válido. Corrígelo y vuelve a intentar.'],
   [/^Rejection transition not allowed: (.+)$/,

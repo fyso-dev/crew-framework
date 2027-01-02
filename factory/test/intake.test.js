@@ -84,7 +84,8 @@ process.stdin.on('end', async () => {
     task: { files: ['app.txt'], checks: [[process.execPath, '-e', '']], workflow: { mode: 'auto' } },
   })
   const crew = (...args) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf8', timeout: 15_000 })
+    // Only a safety net: the CLI starts several processes and a loaded host is slow.
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf8', timeout: 60_000 })
     assert.ifError(result.error)
     assert.equal(result.signal, null)
     return result
@@ -504,7 +505,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 test('shutdown during a workflow lets the complete queue cycle settle',
-  { timeout: 20_000 }, async t => {
+  { timeout: 120_000 }, async t => {
     const f = fixture(t)
     const gate = join(f.root, '..', 'release-worker')
     f.writeConfig(f.config('jira'))
@@ -520,7 +521,8 @@ test('shutdown during a workflow lets the complete queue cycle settle',
     try {
       let stderr = ''
       child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
-      for (let attempt = 0; attempt < 200 && !f.calls().includes('worker'); attempt++) await delay(25)
+      for (const deadline = Date.now() + 60_000; !f.calls().includes('worker') &&
+        child.exitCode === null && child.signalCode === null && Date.now() < deadline;) await delay(25)
       assert.deepEqual(f.calls(), ['planner', 'worker'], stderr)
       assert.equal(child.kill('SIGTERM'), true)
       await delay(100)

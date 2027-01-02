@@ -14,6 +14,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {writeFakeCli} from '../factory/test-support/fake-cli.js'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
+import {baseChecksFailed} from './base-checks.mjs'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
 import {factoryPolicy} from './factory-target.mjs'
@@ -38,12 +39,16 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
     process.exitCode = 1
     return
   }
-  if (role === 'worker') {
+  // With nothing-needed, the worker declares that the requirement needs no change.
+  const nothing = role === 'worker' && fs.existsSync(dir + '/nothing-needed')
+  // With edit-once, a second worker finds its edit done and changes nothing.
+  if (role === 'worker' && !nothing && !(fs.existsSync(dir + '/edit-once') && fs.readFileSync('src/list.txt','utf8').includes('edited'))) {
     fs.appendFileSync('src/list.txt','edited\n')
     fs.appendFileSync('src/new.txt','new\n')
   }
   const text = {scope:'{"title":"Update the list","files":["src/list.txt","src/new.txt"],"criteria":["The list has the item."]}',
-    planner:'Edit the list\nCREW_RESULT: OK',reviewer:'{"verdict":"approved","findings":[]}'}[role]
+    planner:'Edit the list\nCREW_RESULT: OK',worker:nothing ? 'The list already has the item.\nCREW_NO_CHANGE_NEEDED' : 'The service the check needs is down.',
+    reviewer:'{"verdict":"approved","findings":[]}'}[role]
   if (text) console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
   console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:7,output_tokens:3}}))
 })
@@ -76,14 +81,18 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
 
   const pids = []
   const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
+  // A stage starts several processes: the limit is only a safety net for one that never ends.
   const until = async (check,what) => {
-    for (const end = Date.now() + 20_000; Date.now() < end; await delay(50)) {
+    for (const end = Date.now() + 120_000; Date.now() < end; await delay(50)) {
       const value = await check()
       if (value) return value
     }
+    await stuck('Timed out',what)
+  }
+  const stuck = async (why,what) => {
     const {sessionId} = JSON.parse(await readFile(join(state,'flows',task + '.json'),'utf8'))
     const [{status,reason,factory}] = await flowViews(state)
-    assert.fail('Timed out: ' + what + '\n' + JSON.stringify({status,reason,factory}) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
+    assert.fail(why + ': ' + what +'\n' + JSON.stringify({status,reason,factory}) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
   }
   t.after(async () => {
     await rm(join(root,'hold'),{force:true})
@@ -93,7 +102,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   })
   const view = async () => (await flowViews(state))[0]
   return {
-    root, workspace, state, env, git, view, until,
+    root, workspace, state, env, git, view, until, stuck,
     core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
@@ -108,8 +117,11 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
       assert.deepEqual(errors,[])
     },
     offers:(decision,what = decision) => until(async () => {
+      // Read before the view: a blocked flow whose stage processes had already ended will not change by waiting.
+      const ended = !pids.some(alive)
       const run = await view()
-      return run.factory?.decisions.includes(decision) && run
+      if (run.factory?.decisions.includes(decision)) return run
+      if (ended && run.status === 'blocked') await stuck('Blocked',what)
     },what),
     decide:(run,decision,extra = {}) => decideFactory({state,task,attemptId:run.attemptId,id:run.factory.id,digest:run.factory.digest,decision,...extra}),
     async settle() {
@@ -189,6 +201,40 @@ test('a Factory stage waits for the plan approval, can pause, and leaves the rev
   assert.equal(evidence.tests,'passed')
 })
 
+test('a base that fails its checks blocks the stage before any agent runs', async t => {
+  const p = await project(t,{checks:[[process.execPath,'-e','console.log("missing dependency"); process.exit(1)']]})
+  await p.start()
+  await p.dispatch()
+  const blocked = await p.settle()
+  assert.equal(blocked.status,'blocked')
+  const run = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  // The autopilot tells this block by how its report starts.
+  assert.ok(run.blockedReport.startsWith(baseChecksFailed),run.blockedReport)
+  assert.match(run.blockedReport,/salió con código 1\. Salida: missing dependency/)
+  await assert.rejects(p.agents(),{code:'ENOENT'})
+  assert.doesNotMatch(p.git('worktree','list'),/crew-(base-checks|factory-stage)/)
+})
+
+test('a Factory stage without enough disk blocks before any checkout, and the project limit reaches the core', async t => {
+  const p = await project(t)
+  const limit = minFreeGb => writeFile(join(p.state,'workflow.json'),JSON.stringify({limits:{minFreeGb}}))
+  await p.start()
+  await limit(1e9)
+  await p.dispatch()
+  const blocked = await p.settle()
+  assert.deepEqual([blocked.status,blocked.canRetry],['blocked',true])
+  assert.match(await readFile(join(p.state,'flows',task + '.json'),'utf8'),/No hay espacio libre suficiente/)
+  await assert.rejects(p.agents(),{code:'ENOENT'})
+  assert.doesNotMatch(p.git('worktree','list'),/crew-(base-checks|factory-stage)/)
+
+  // The project's limit replaces the inherited one, which the core would otherwise refuse with.
+  await limit(0.000001)
+  p.env.CREW_MIN_FREE_GB = '1000000000'
+  await retryFlow({state:p.state,task,attemptId:blocked.attemptId,source:'ui'})
+  await p.dispatch()
+  await p.offers('approve')
+})
+
 test('a rejected plan stops the stage, and its retry starts from the comment and the uncommitted work', async t => {
   const p = await project(t)
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
@@ -218,6 +264,69 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
 })
 
+test('a result without changes waits for a person, and accepting it completes the strict flow with no later stage', async t => {
+  const p = await project(t,{steps:[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],
+    flowPolicy:{strict:true,requiredEvidence:{dev:['tests']}},planApproval:'automatic'})
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  const waiting = await p.offers('accept')
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'approval')
+  assert.equal(waiting.factory.noChange.evidence,'The list already has the item.')
+  await p.decide(waiting,'accept',{person:'owner'})
+  const done = await p.settle()
+  assert.deepEqual([done.status,done.step,done.reason],['completed',1,'Una persona aceptó que no hacía falta ningún cambio'])
+  assert.deepEqual(done.noChange,{evidence:'The list already has the item.',by:'owner'})
+  assert.equal(done.timeline.find(event => event.event === 'factory-accept').person,'owner')
+  assert.ok(!done.timeline.some(event => event.event === 'succeeded'))
+  assert.equal(p.git('status','--porcelain','--','src'),'')
+  assert.ok(!(await p.agents()).some(agent => agent.role === 'reviewer'))
+})
+
+test('a result without changes needs a comment to go back, and the retry receives it', async t => {
+  const p = await project(t)
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const waiting = await p.offers('accept')
+  await assert.rejects(p.decide(waiting,'reject'),{status:409})
+  await p.decide(waiting,'reject',{comment:'The second item is missing'})
+  const stopped = await p.settle()
+  assert.deepEqual([stopped.status,stopped.canRetry],['blocked',true])
+  await rm(join(p.root,'nothing-needed'))
+  await retryFlow({state:p.state,task,attemptId:stopped.attemptId,source:'ui'})
+  await p.dispatch()
+  await p.offers('approve')
+  assert.match((await p.agents()).filter(agent => agent.role === 'scope').at(-1).prompt,/The second item is missing/)
+})
+
+test('a result without changes over earlier uncommitted work cannot be accepted', async t => {
+  const p = await project(t,{planApproval:'automatic'})
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  const blocked = await p.settle()
+  assert.equal(blocked.status,'blocked')
+  const run = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  assert.match(run.blockedReport,/cambios sin confirmar[^]*The list already has the item\./)
+  assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
+})
+
+test('an edit made while a result without changes waits takes the acceptance away', async t => {
+  const p = await project(t,{planApproval:'automatic'})
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  await p.offers('accept')
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  const blocked = await p.settle()
+  assert.deepEqual([blocked.status,blocked.factory.decisions],['blocked',[]])
+  assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
+})
+
 test('a blocked check or a refused review asks for Reanudar, which continues without another worker', async t => {
   const p = await project(t)
   const offline = join(p.root,'offline')
@@ -225,10 +334,12 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
     '{ console.error("npm error code ENOTCACHED"); process.exit(1) }'
   await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
     checks:[[process.execPath,'-e',check]]}}))
-  await writeFile(offline,'')
   await p.start()
   await p.dispatch()
-  await p.decide(await p.offers('approve'),'approve')
+  const approval = await p.offers('approve')
+  // Lost after the unchanged base passed.
+  await writeFile(offline,'')
+  await p.decide(approval,'approve')
   const paused = await p.offers('resume')
   assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
   assert.doesNotMatch(paused.factory.reason,/crew resume/)
@@ -245,6 +356,49 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
+test('a worker that changes nothing after a failed check explains it on the page, and Reanudar launches no worker', async t => {
+  const p = await project(t)
+  const down = join(p.root,'down')
+  const check = 'if (require("node:fs").existsSync(' + JSON.stringify(down) + ')) process.exit(1)'
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e',check]],workflow:{maxAttempts:2}}}))
+  await writeFile(join(p.root,'edit-once'),'')
+  await p.start()
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  // Lost after the unchanged base passed.
+  await writeFile(down,'')
+  await p.decide(approval,'approve')
+  const paused = await p.offers('resume')
+  assert.match(paused.factory.reason,/The service the check needs is down\./)
+  assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  await rm(down)
+  await p.decide(paused,'resume')
+  await p.settle()
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,2)
+  assert.equal((await p.agents()).filter(agent => agent.role === 'reviewer').length,1)
+})
+
+test('a failing check names its test on the page, in the stage log and to the retry, without its token', async t => {
+  const check = "if (require('fs').readFileSync('src/list.txt','utf8').includes('edited')) { " +
+    "console.log('not ok 1 - keeps the total'); console.log('token ghp_' + 'a1B2'.repeat(8)); process.exitCode = 1 }"
+  const p = await project(t,{checks:[[process.execPath,'-e',check]],workflow:{mode:'supervised',maxAttempts:2}})
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const stopped = await p.settle()
+  assert.equal(stopped.status,'blocked')
+  assert.deepEqual(stopped.factory.checkFailure.failures,['not ok 1 - keeps the total'])
+  const failed = stopped.factory.evidence.find(record => record.checkStatus === 'failed')
+  assert.deepEqual(failed.failures,['not ok 1 - keeps the total'])
+  const {sessionId} = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  const log = await readFile(join(p.state,'operator-chat',task + '-' + sessionId + '.log'),'utf8')
+  assert.match(log,/Tests que fallaron:\nnot ok 1 - keeps the total/)
+  const workers = (await p.agents()).filter(agent => agent.role === 'worker')
+  assert.match(workers[1].prompt,/keeps the total/)
+  assert.doesNotMatch(JSON.stringify(stopped.factory) + log + workers[1].prompt,/ghp_a1B2/)
 })
 
 test('a plan approved outside the page never reaches the project', async t => {
@@ -270,19 +424,36 @@ test('a decision saved while the stage polls is never lost', async t => {
   }
 })
 
-test('project plan approval is explicit and cannot authorize a pull request or a repository policy', async t => {
+test('each policy has its own plan approval default, and a ticket override wins over it', async t => {
   const state = await mkdtemp(join(tmpdir(),'factory-approval-'))
   t.after(()=>rm(state,{recursive:true,force:true}))
-  const base = {task:{workflow:{mode:'auto'}},pullRequest:{task:{pullRequest:{}}}}
-  for (const planApproval of [undefined,'manual','automatic']) {
-    await writeFile(join(state,'factory.json'),JSON.stringify({...base,planApproval,repositories:{repo:base},
-      ticketOverrides:{authorized:{planApproval:'automatic'}}}))
-    const mode = async (repo,key,options) => (await factoryPolicy(state,repo,key,options)).task.workflow.mode
-    assert.equal(await mode(undefined,task),planApproval === 'automatic' ? 'auto' : 'supervised')
-    assert.equal(await mode(undefined,task,{pullRequest:true}),'supervised')
-    assert.equal(await mode('repo',task),'supervised')
-    assert.equal(await mode('repo','authorized'),'auto')
-    assert.equal(await mode('repo','authorized',{pullRequest:true}),'auto')
+  const write = data => writeFile(join(state,'factory.json'),JSON.stringify(data))
+  const mode = async (repo,key,options) => (await factoryPolicy(state,repo,key,options)).task.workflow.mode
+  // The top level never sets a repository's policy, and neither flow sets the other.
+  const places = [[undefined,false],[undefined,true],['repo',false],['repo',true]]
+  const ticketOverrides = {automatic:{planApproval:'automatic'},manual:{planApproval:'manual'},empty:{}}
+  const config = (at,planApproval) => {
+    const policy = index => ({task:{workflow:{mode:'auto'}},...(index === at && {planApproval})})
+    const pair = first => ({...policy(first),pullRequest:{...policy(first + 1),task:{pullRequest:{}}}})
+    return {...pair(0),repositories:{repo:pair(2)},ticketOverrides}
+  }
+  for (const [at] of places.entries()) for (const planApproval of [undefined,'manual','automatic']) {
+    await write(config(at,planApproval))
+    for (const [index,[repo,pullRequest]] of places.entries()) {
+      const expected = index === at && planApproval === 'automatic' ? 'auto' : 'supervised'
+      for (const key of [undefined,'unlisted','empty']) assert.equal(await mode(repo,key,{pullRequest}),expected,`${at} ${planApproval} ${index} ${key}`)
+      assert.equal(await mode(repo,'automatic',{pullRequest}),'auto')
+      assert.equal(await mode(repo,'manual',{pullRequest}),'supervised')
+    }
+  }
+  // An invalid value blocks, in the default even when an override would replace it.
+  for (const invalid of ['auto',null,true]) {
+    for (const [index,[repo,pullRequest]] of places.entries()) {
+      await write(config(index,invalid))
+      for (const key of ['unlisted','automatic']) await assert.rejects(mode(repo,key,{pullRequest}),/planApproval/)
+    }
+    await write({task:{},ticketOverrides:{broken:{planApproval:invalid}}})
+    await assert.rejects(mode(undefined,'broken'),/planApproval/)
   }
 })
 
@@ -344,7 +515,7 @@ test('a Factory stage runs the flow of .crew/factory.json unchanged, with the ap
 
 // The project of the flow, with a remote that holds an open pull request changing the list. GitHub and SSH are fixtures,
 // and the person's checkout never has the branch of the pull request.
-async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps} = {}) {
+async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps,planApproval} = {}) {
   const p = await project(t,{...(steps && {steps})})
   const remote = join(p.root,'remote'), author = join(p.root,'author'), bin = join(p.root,'bin')
   await appendFile(p.env.GIT_CONFIG_GLOBAL,'\tname = Test\n\temail = test@example.invalid\n')
@@ -365,7 +536,7 @@ async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push 
   writeFakeCli(join(bin,'gh'),gh)
   writeFakeCli(join(bin,'ssh'),ssh)
   await writeFile(join(p.root,'pr.json'),'{}')
-  await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{planApproval,task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
     checks,pullRequest:{...pullRequestPolicy(),push},workflow:{maxAttempts:3,flow:validation()}}}}))
   // The person's directory has work in progress that the validation must leave alone.
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
@@ -428,6 +599,18 @@ test('a Factory stage corrects a pull request only after the approval on the pag
   assert.deepEqual(await p.directory(),before)
 })
 
+test('a Factory stage corrects and publishes an unlisted pull request when its policy approves plans', async t => {
+  const p = await pullRequestProject(t,{checks:[editedCheck],planApproval:'automatic'})
+  const head = p.remote('rev-parse',branch)
+  await p.start()
+  await p.dispatch()
+  const done = await p.settle()
+  assert.equal(done.status,'completed',await p.log())
+  assert.match(await p.log(),/PR #7 corregido y publicado/)
+  assert.equal(p.remote('rev-parse',branch + '^'),head)
+  assert.equal(await p.pushes(),1)
+})
+
 test('a Factory stage blocks with the reason when the pull request cannot end validated', async t => {
   for (const [name,options,reason] of [
     ['closed before the start',{},/PR #7.*cerrado o mergeado/],
@@ -471,7 +654,12 @@ process.stdin.on('data',() => {}).on('end',() => console.log('CREW_PLAN_BEGIN\\n
 `,{mode:0o755})
   await p.start()
   await p.dispatch()
-  await p.until(async () => { await advanceFlows(p.state); return (await p.view()).step === 2 },'the plan stage')
+  await p.until(async () => {
+    await advanceFlows(p.state)
+    const run = await p.view()
+    if (run.status === 'blocked') await p.stuck('Blocked','the plan stage')
+    return run.step === 2
+  },'the plan stage')
   await p.dispatch()
   await p.offers('approve')
   for (const agent of await p.agents())

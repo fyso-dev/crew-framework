@@ -60,11 +60,10 @@ const livePlaces = [['flows',/^(.+)\.json$/]]
 const archivePlaces = [['flows-archive',/^(.+?)\.json(?:\.archived-[\w.-]+)?$/],
   ['flows/completed',/^(.+?)-(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+)\.json$/]]
 
-async function inputs(directory,folder,pattern) {
+async function inputs(directory,folder,pattern,entries) {
   const names = []
-  let count = 0
   for await (const entry of await opendir(directory)) {
-    valid(++count <= maxEntries)
+    valid(--entries.left >= 0)
     const match = pattern.exec(entry.name)
     if (match && name(match[1])) names.push({folder,file:entry.name,task:match[1]})
   }
@@ -74,6 +73,8 @@ async function inputs(directory,folder,pattern) {
 async function scan(base,places,files,live) {
   const result = empty()
   const names = []
+  // One budget for all the folders of a summary: its consumer limits their total.
+  const entries = {left:maxEntries}
   for (const [folder,pattern] of places) {
     const directory = join(base,'.crew',folder)
     try {
@@ -81,14 +82,15 @@ async function scan(base,places,files,live) {
       await privateFolder(join(base,'.crew'))
       if (!await lstat(directory).catch(error => { if (error.code !== 'ENOENT') throw error })) continue
       await privateFolder(directory)
-      names.push(...await inputs(directory,folder,pattern))
+      names.push(...await inputs(directory,folder,pattern,entries))
     } catch { result.unreadable++ }
   }
 
   // Independent budgets keep an archive from consuming the live allowance.
   let budget = 8*1024*1024
   const runs = new Map()
-  result.omitted = Math.max(0,names.length-(maxFiles-result.unreadable))
+  // A folder left unread takes its own place in the total.
+  result.omitted = Math.max(0,Math.min(names.length,maxEntries-result.unreadable)-(maxFiles-result.unreadable))
   // Folders that could not be read count against the same limit.
   for (const {folder,file,task} of names.slice(0,maxFiles-result.unreadable)) {
     const parts = ['.crew',...folder.split('/'),file]

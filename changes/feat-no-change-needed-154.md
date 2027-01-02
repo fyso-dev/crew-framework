@@ -1,0 +1,1 @@
+- A Factory worker can end with "no change needed" and its evidence. The run waits for a person, who accepts it with **Aceptar y cerrar** (`crew accept`), ending the flow with no checks, review or publication recorded, or sends it back with a comment. Any other empty result still fails and now shows the worker's last message.

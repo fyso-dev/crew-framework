@@ -174,6 +174,10 @@ function portableFactory(config, notes) {
   if (!plain(config)) refuse('Invalid Factory config')
   const result = structuredClone(config)
   for (const field of privateFactoryFields) omit(result, field, 'factory.json: ' + field, notes)
+  // Plan approval is local authority at every level that accepts it.
+  const repositories = plain(result.repositories) ? Object.values(result.repositories) : []
+  for (const policy of [result, ...repositories])
+    for (const owner of [policy, policy?.pullRequest]) omit(owner, 'planApproval', 'factory.json: planApproval', notes)
   return result
 }
 
@@ -186,7 +190,7 @@ function validateFactory(config, flow) {
     const hasPullRequest = Object.hasOwn(value,'pullRequest')
     if (!hasTask && !hasPullRequest) refuse('Missing Factory task or pull request policy')
     const validTask = task => {
-      ownKeys(task, ['scope','files','checks','workflow','persistCodexSessions','rolePrompts','context','compressContext','pullRequest'], 'Factory task')
+      ownKeys(task, ['scope','files','setup','checks','workflow','persistCodexSessions','rolePrompts','context','compressContext','pullRequest'], 'Factory task')
       if (task.workflow) ownKeys(task.workflow, ['mode','worker','maxAttempts','blocks','flow'], 'Factory workflow')
       // Native taskPolicy is pure: it validates declarations without running checks or using credentials.
       taskPolicy(task)
@@ -220,6 +224,7 @@ const supportedOmissions = [
   ...privateWorkflowFields.map(field => 'workflow.json: ' + field),
   ...privateFlowPolicyFields.map(field => 'workflow.json: flowPolicy.' + field),
   ...privateFactoryFields.map(field => 'factory.json: ' + field),
+  'factory.json: planApproval',
   ...resourceDirectories.map(name => name + ': unsupported resources'),
   'local automation, tracker, permissions, evidence and runtime are not included',
 ]

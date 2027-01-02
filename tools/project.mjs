@@ -20,9 +20,9 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.meta.url))
-const privateIgnoreRules = ['/history/', '/memory/', '/debug/', '/live.log', '/sessions/', '/proposals/',
+const privateIgnoreRules = ['/history/', '/memory/', '/debug/', '/live.log', '/sessions/', '/proposals/', '/backups/',
   '/operator-chat/', '/recovery/', '/optimization/', '/scheduler/', '/flows/', '/flows-archive/', '/delivery-chains/', '/approvals/', '/human-actions/', '/new-tasks/',
-  '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp',
+  '/pr-feed/', '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp',
   '/board-state-archive.md', '/.board-state-archive.md.*.tmp',
   '/roles-imported.json', '/.roles-imported-*.tmp']
 
@@ -67,7 +67,8 @@ function readJsonFile(path, { optional = false } = {}) {
 }
 
 // Limits the scheduler applies to its finished jobs and logs.
-export const retentionDefaults = Object.freeze({doneJobs:500, doneDays:30, logBytes:16 * 1024 * 1024})
+export const retentionDefaults = Object.freeze({doneJobs:500, doneDays:30, logBytes:16 * 1024 * 1024,
+  backupCopies:10, backupDays:30})
 
 export function validateConfig(config, path) {
   if (typeof config.name !== 'string' || !config.name.trim()) throw new Error(`Project config needs a name: ${path}`)

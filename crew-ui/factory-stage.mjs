@@ -10,6 +10,7 @@ import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
+import {baseChecksFailed, baseChecksOf, describeFailure, ensureBaseChecks} from './base-checks.mjs'
 import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
 import {evidenceFields} from './flows.mjs'
 import {etendoFactoryTarget, factoryPolicy} from './factory-target.mjs'
@@ -17,8 +18,12 @@ import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 import {instructionSection} from './flow-stop.mjs'
 import {smallFixSection} from './small-fix.mjs'
+import {resultsSection} from './result-schema.mjs'
 import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
 import {fallback} from './log-once.mjs'
+import {redact} from './redact.mjs'
+import {readWorkflow} from './task-status.mjs'
+import {envMinFreeGb, requireDiskSpace} from '../factory/src/disk-space.js'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
 const maxGoal = 4000, poll = 1000
@@ -73,11 +78,18 @@ async function readRun() {
 
 function goalOf(run, plan) {
   const {instruction} = run.steps[run.step-1]
-  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,instructionSection(run),smallFixSection(run),run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,resultsSection(run),instructionSection(run),smallFixSection(run),run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
   if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length
   return run.handoff?.trim() && room > 0 ? goal + header + run.handoff.trim().slice(-room) : goal
+}
+
+// Short enough that the names stay in the handoff and in the blocked report that a retry receives.
+function checkReport(failure) {
+  const names = redact((failure?.failures ?? []).join('\n')).slice(0,500)
+  const tail = redact(failure?.outputTail ?? '').slice(-250)
+  return (names && '\nTests que fallaron:\n' + names) + (tail && '\nFinal de la salida:\n' + tail)
 }
 
 // The core works from a commit. This one holds the directory as it is now, so a stage that returns from review continues
@@ -106,7 +118,7 @@ async function snapshotCommit(applied,plan) {
 async function closePrevious(snapshot) {
   if (!snapshot?.id || snapshot.finished) return
   const row = await describe(snapshot.id)
-  if (row?.action === 'approve') await crew(['reject',snapshot.id]).done
+  if (['approve','accept'].includes(row?.action)) await crew(['reject',snapshot.id]).done
   if (row?.action === 'pause') await crew(['pause',snapshot.id]).done
 }
 
@@ -147,9 +159,10 @@ function flowContext(run, configured) {
     run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
 }
 
-async function follow(run,id,applied,policy,plan,automatic) {
+// `unsettled` says that the directory holds uncommitted or applied changes, which accepting would close over.
+async function follow(run,id,applied,policy,plan,automatic,unsettled) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied,approvalMode:automatic ? 'automatic' : 'manual'}
-  let shown = '', failure = '', unread = 0, approved = false
+  let shown = '', failure = '', unread = 0, approved = false, accepted = false
   const publish = async fields => {
     const snapshot = {...base,...fields}
     if (JSON.stringify(snapshot) === shown) return
@@ -183,7 +196,19 @@ async function follow(run,id,applied,policy,plan,automatic) {
         environment.code + ': dependencias, red o autenticación), no por el cambio de código. Corrige el entorno y pulsa ' +
         'Reanudar: los controles se repiten sin lanzar otro worker.'
       : (row.action !== 'approve' && row.reason) || failure || null
+    // Read again on every pass and after the acceptance: the person can edit the directory while the result waits.
+    if (!running && (row.action === 'accept' || row.noChange) && unsettled()) {
+      if (row.action === 'accept') await crew(['reject',id]).done
+      await publish({...fields,action:null,reason,finished:true})
+      blocked(named(run,'El directorio tiene cambios sin confirmar, así que no se puede aceptar el resultado sin cambios. ' +
+        (row.reason ?? '') + (row.noChange ? ' Evidencia: «' + row.noChange.evidence + '».' : '')))
+    }
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
+    if (finished && row.noChange && row.status === 'review') {
+      if (accepted) return {row,publish}
+      await publish({...fields,reason,finished:true})
+      blocked(named(run,'El resultado sin cambios se aceptó fuera del panel de Crew.'))
+    }
     if (finished && row.status === 'review') {
       // A pull request that passed as it is has no changes, so there was nothing to approve.
       if (approved || automatic || (run.pullRequest && !row.changedFiles?.length)) return {row,publish}
@@ -191,18 +216,21 @@ async function follow(run,id,applied,policy,plan,automatic) {
       blocked(named(run,'El plan se aprobó fuera del panel de Crew. ' + (!run.pullRequest ? 'El cambio no se aplicó.'
         : row.pullRequest.pushed ? 'La corrección ya se publicó en el PR.' : 'No se publicó nada.')))
     }
-    if (finished) blocked(run.pullRequest ? named(run,reason ?? row.status) : 'Crew Factory no terminó el cambio: ' + (reason ?? row.status))
+    if (finished) blocked((run.pullRequest ? named(run,reason ?? row.status) : 'Crew Factory no terminó el cambio: ' + (reason ?? row.status)) +
+      checkReport(row.checkFailure))
 
     const decision = await takeDecision(state,task)
     if (decision && decision.attemptId === run.jobId && decision.id === id && decision.digest === requestDigest({...fields,id}) &&
         answersFor(fields.action).includes(decision.decision)) {
       if (decision.decision === 'pause') await crew(['pause',id]).done
       else if (decision.decision === 'reject') {
-        if (row.action === 'approve') await crew(['reject',id]).done
+        if (['approve','accept'].includes(row.action)) await crew(['reject',id]).done
         await publish({...fields,status:'rejected',action:null,reason:decision.comment || null,finished:true})
-        blocked('La persona rechazó el plan de Crew Factory.' + (decision.comment ? ' Comentario: ' + decision.comment : ''))
+        blocked((row.action === 'accept' ? 'La persona devolvió el resultado sin cambios de Crew Factory.'
+          : 'La persona rechazó el plan de Crew Factory.') + (decision.comment ? ' Comentario: ' + decision.comment : ''))
       } else {
         approved ||= decision.decision === 'approve'
+        accepted ||= decision.decision === 'accept'
         running = crew([decision.decision,id])
       }
     }
@@ -257,6 +285,11 @@ process.on('SIGINT',interrupt)
 try {
   const run = await readRun()
   requireEvidence(run)
+  // The core reads the project's limit from the environment. Without one, what this process inherited stays.
+  const minFreeGb = (await readWorkflow(state)).taskLimits?.minFreeGb
+  if (minFreeGb !== undefined) process.env.CREW_MIN_FREE_GB = String(minFreeGb)
+  try { requireDiskSpace(envMinFreeGb(),[cwd,tmpdir()]) }
+  catch (error) { blocked(error.message) }
   let policy, plan = run.plan
   try {
     policy = await factoryPolicy(state,run.factoryRepository,task,{pullRequest:Boolean(run.pullRequest)})
@@ -292,6 +325,15 @@ try {
   const applied = ownSnapshot(run,previous) ? previous.applied ?? [] : []
   // A pull request starts from its own head in a worktree of the core. This directory is neither read nor changed.
   const base = run.pullRequest ? undefined : await snapshotCommit(applied,plan)
+  // A directory with changes of an earlier attempt or of the person is not the unchanged base. What the feed already
+  // verified is reused.
+  const checks = base && !applied.length && base === git(['rev-parse','--verify','HEAD^{commit}']).trim() && baseChecksOf(policy)
+  if (checks) {
+    const name = run.factoryRepository ?? 'project'
+    const verdict = await ensureBaseChecks({state,name,source:cwd,commit:base,checks,task})
+    if (!verdict.ok) blocked(baseChecksFailed + describeFailure(verdict,name,400) +
+      ' Corrige la base y reintenta, o pon "baseChecks": "off" en .crew/factory.json si solo pueden pasar con el cambio.')
+  }
   folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
   // The core reads the policy checked above, whatever happens to the project's file meanwhile.
   const pinned = join(folder,'policy.json')
@@ -301,13 +343,17 @@ try {
     git(['worktree','add','--detach','--quiet',checkout,base])
   }
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
-  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto')
-  if (!run.pullRequest) await apply(id)
+  const unsettled = () => !run.pullRequest && (applied.length > 0 || Boolean(git(['status','--porcelain','--untracked-files=no']).trim()))
+  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto',unsettled)
+  if (!run.pullRequest && !row.noChange) await apply(id)
   const {task:_,time:__,...fields} = row
   await publish({...fields,finished:true,applied:run.pullRequest ? applied : [...new Set([...applied,...row.changedFiles ?? []])]})
   const files = row.changedFiles?.length ? row.changedFiles.join(', ') : 'ninguno'
   let summary
-  if (!run.pullRequest) {
+  if (row.noChange) {
+    summary = ('Crew Factory · ' + (row.title ?? id) + '. No hubo ningún cambio: una persona aceptó que no hacía falta. Evidencia: ' +
+      row.noChange.evidence).replace(/\s+/g,' ')
+  } else if (!run.pullRequest) {
     summary = ('Crew Factory · ' + (row.title ?? id) + '. Archivos: ' + files).replace(/\s+/g,' ').slice(0,700) +
       '. Pasó los controles y la revisión. El cambio quedó sin confirmar en el directorio.'
   } else {
@@ -320,7 +366,8 @@ try {
       : ' validado sin cambios.') + ' ' + row.pullRequest.url
   }
   say(summary)
-  if (run.policy?.strict) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
+  // Nothing was checked or reviewed, so no evidence is claimed. Crew closes the flow on the person's decision.
+  if (run.policy?.strict && !row.noChange) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
     .map(field => [field,field === 'tests' ? 'passed' : summary]))))
   finish('OK')
 } catch (error) {

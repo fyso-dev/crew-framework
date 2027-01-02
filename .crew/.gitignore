@@ -4,6 +4,7 @@
 /live.log
 /sessions/
 /proposals/
+/backups/
 /operator-chat/
 /recovery/
 /optimization/
@@ -13,6 +14,10 @@
 /delivery-chains/
 /approvals/
 /human-actions/
+/new-tasks/
+/pr-feed/
+/roles-imported.json
+/.roles-imported-*.tmp
 /board-monitor.json
 /board-evidence.json
 /board-state.md

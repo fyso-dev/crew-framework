@@ -1,0 +1,1 @@
+- The autopilot's unblock job now names the cause of a block and gets the fixes that worked before. A fix is remembered only after the retried stage gets past its block. A job that finds a defect of Crew, a missing decision or a task to drop asks a person instead of retrying.

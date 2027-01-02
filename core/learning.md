@@ -12,4 +12,4 @@ A lesson is `null` or a short rule with `scope` (`local` or `candidate`) and `te
 
 Recall and reporting read legacy plain-text lessons as local lessons without updating the stored records. Contributions still require an explicitly scoped candidate lesson.
 
-Never rewrite previous records to change outcomes or improve metrics. Run `crew report` to review recorded outcomes, evidence, costs, and missing data. State when a cost or result is unknown.
+The scheduler moves old records of a large ledger to `.crew/history/tasks.jsonl.1`; see the retention rules in `docs/scheduled-tasks.md`. Never rewrite previous records to change outcomes or improve metrics. Run `crew report` to review recorded outcomes, evidence, costs, and missing data. State when a cost or result is unknown.

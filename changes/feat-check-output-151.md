@@ -1,0 +1,1 @@
+- A failed Factory check keeps a bounded, redacted record of its output (the lines that name the failures and the end of the output), shown on the task page, in the journal and in the stage log, and given to the retry (#151).

@@ -124,7 +124,7 @@ if (command === 'actions' && ['run', 'reject'].includes(args[0])) {
 const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
-const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule', 'memory'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
+const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule', 'memory', 'backup'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
 if (command === 'profile') {
   // Profiles are transferable proposals. Preview and staging also work at an
   // uninitialized destination and never write session or execution evidence.
@@ -260,6 +260,12 @@ async function execute(config, started, output) {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot, build: await frameworkBuild() }, null, 2))
     return 0
   }
+  if (command === 'backup') {
+    if (args.length !== 1) throw Error('Usage: crew backup [--state-root <path>] FILE')
+    const { backupFile } = await import('./tools/backups.mjs')
+    console.log(await backupFile(join(stateRoot,'.crew'), resolve(invocationCwd,args[0])))
+    return 0
+  }
   if (command === 'roles') {
     const { rolesCommand } = await import('./tools/roles-import.mjs')
     return rolesCommand(stateRoot, args, invocationCwd)
@@ -355,7 +361,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], profile <export|preview|stage>, contribute <id> <summary-file>, report [--task <id>], recall <keywords>, memory <command>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, authorizations <list|check|add|close>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--recheck] [--print-dag], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], profile <export|preview|stage>, contribute <id> <summary-file>, report [--task <id>], recall <keywords>, memory <command>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, authorizations <list|check|add|close>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, backup <file>, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null

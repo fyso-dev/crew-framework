@@ -3,17 +3,19 @@
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {constants} from 'node:fs'
-import {access, lstat, mkdir, open, readdir, realpath, statfs} from 'node:fs/promises'
+import {access, lstat, mkdir, open, readdir, realpath} from 'node:fs/promises'
+import {freeBytes as volumeFreeBytes} from '../factory/src/disk-space.js'
 import {delimiter, dirname, isAbsolute, join, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 
 import {taskPolicy} from '../factory/src/inbox.js'
+import {baseChecksOf, describeFailure, ensureBaseChecks, forgetBaseChecks, knownBaseChecks, originCommit} from './base-checks.mjs'
 import {fetchBoardItems, fetchDeliveryPullRequest, fetchOpenPullRequests} from './board-source.mjs'
 import {designMessage} from './design-messages.mjs'
 import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
-import {flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
+import {agentAtWork, flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
 import {ticketPattern, writeJson} from './operator.mjs'
 import {git} from './placement.mjs'
 import {repositoryDefinitions} from './repository-plan.mjs'
@@ -31,8 +33,9 @@ const lastPath = state => join(home(state),'last.json')
 const noticesPath = state => join(home(state),'notices.json')
 
 // How long a run may show no progress before a person is told that nobody seems to be running it. Only Crew moves it
-// out of the first three. A running stage can be quiet for long inside one check.
-const stalledAfter = {starting:30,queued:30,advancing:30,running:180}
+// out of the first three. A running stage can be quiet for long inside one check. A stop that does not finish may need
+// a person to end what is left.
+const stalledAfter = {starting:30,queued:30,advancing:30,running:180,stopping:30}
 const failurePrefix = 'failure:'
 // What a flow takes as its prompt, so a brief is never cut.
 const briefLimit = 1800
@@ -234,6 +237,8 @@ async function factoryRecord(state, run, repository, number) {
 async function stalled(state, run, now) {
   const minutes = stalledAfter[run.status]
   const quiet = since => now - since >= minutes * 60_000
+  // A stop counts from its request: a new reason renews `updatedAt`, and what still writes after it is not progress.
+  if (run.status === 'stopping') return quiet(Date.parse(run.stop?.at) || Date.parse(run.updatedAt)) ? minutes : 0
   if (!minutes || !quiet(Date.parse(run.updatedAt))) return 0
   return quiet(await factoryActivity(state,run)) ? minutes : 0
 }
@@ -430,10 +435,39 @@ const pullMark = (pr, head) => `${pr.repo.toLowerCase()}#${pr.number}@${head}`
 const ticketMark = ticket => 'ticket:' + ticket
 
 /**
- * What starting this queued ticket gives, or nothing to go on with the next. It is started once: repeating it is a
- * person's decision. `ahead` is what a dry run already found would start.
+ * Whether the unchanged base of the ticket's repository passes its Factory checks, asked before anything is created.
+ * A dry run runs nothing and says what is known.
  */
-async function tryTicket(turn, {ticket,repository,brief}, ahead) {
+async function baseGate(turn, ticket, repository, base) {
+  const {workspace,state,dryRun,env,recheck} = turn
+  const checks = baseChecksOf(await factoryPolicy(state,repository))
+  if (!checks) return {}
+  const source = await worktreeExists(workspace,ticket)
+    ? (await etendoFactoryTarget(workspace,ticket,repository)).cwd
+    : turn.looked.branches.sources.find(item => item.name === repository).source
+  const commit = await originCommit(source,base,{fetch:!dryRun})
+  const known = dryRun ? await knownBaseChecks({state,name:repository,commit,checks}) : null
+  let ran = false
+  const verdict = dryRun ? known.failure ?? {ok:true}
+    : await ensureBaseChecks({state,name:repository,source,commit,checks,recheck,env,onRun:() => { ran = true }})
+  if (verdict.ok) {
+    turn.looked.base = {cause:''}
+    return dryRun ? {base:known.status} : {ran}
+  }
+  const cause = 'la cola está detenida: los controles fallan en la base sin cambios de ' + repository + ' (' +
+    commit.slice(0,12) + '). ' + describeFailure(verdict,repository) + ' Corrige la base; si la causa está fuera de Git, ' +
+    'ejecuta crew pr-feed --recheck. Si esos controles solo pueden pasar con el cambio, pon "baseChecks": "off" en ' +
+    '.crew/factory.json'
+  turn.looked.base = {cause}
+  return {failed:{result:'needs-person',reason:cause}}
+}
+
+/**
+ * What starting this queued ticket gives, or nothing to go on with the next. It is started once: repeating it is a
+ * person's decision. `ahead` is what a dry run already found would start, and `gated` says the base was just checked.
+ */
+async function tryTicket(turn, entry, ahead, gated = false) {
+  const {ticket,repository,brief} = entry
   const {config,workspace,state,dryRun,env,start,now,readOpenPulls,data,cards,runs,skipped,refused,reread,lowDisk,
     openPulls} = turn
   const drop = (reason, url) => { skipped.push({ticket,...(url ? {url} : {}),reason:inert(reason)}) }
@@ -464,26 +498,43 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
   const pull = openPulls.get(target.repo).find(pr => pr.head.toLowerCase() === 'feature/' + ticket.toLowerCase() ||
     [...pr.title.matchAll(ticketKeys)].some(match => match[0].toUpperCase() === ticket))
   if (pull) { drop('ya tiene el PR abierto ' + pull.url,card.url); return }
+  const wait = await anotherAtWork(turn,ticket)
+  if (wait) return wait
   const low = await lowDisk()
   if (low) return low
-  if (dryRun) return {result:'started',ticket}
+  const gate = gated ? {} : await baseGate(turn,ticket,repository,target.base)
+  // No other ticket is tried, and nothing was created for this one. Pull requests are still validated.
+  if (gate.failed) {
+    turn.held = gate.failed
+    return
+  }
+  // Checks take long enough for the card or its pull requests to change, so everything is asked again.
+  if (gate.ran) {
+    turn.forget()
+    return tryTicket(turn,entry,ahead,true)
+  }
+  if (dryRun) return {result:'started',ticket,...gate}
 
   const prompt = await readBrief(workspace,state,brief)
   const active = {kind:'ticket',ticket,repository,startedAt:new Date(now()).toISOString()}
   await save(state,statePath(state),{...data,active})
-  let started, refusal, reached = false
+  let started, refusal, atWork, reached = false
   const guard = autopilotGuard(state)
   try {
-    started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,
-      onWorktree:() => { reached = true },guard,env})
+    started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,alone:true,
+      besideQuestions:true,onWorktree:() => { reached = true },guard,env})
     // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
     const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
       started.createdAt >= active.startedAt
     // Any other run that was already there is another start's, and the feed does not take it over.
     if (started.existing && !ours) refusal = 'ya tiene un flujo en Crew'
     else if (!identity(started)) refusal = started.reason ?? started.stateLabel
-  } catch (error) { refusal = designMessage(error.message,'') || error.message }
-  if (guard.refused) return switchedOn(state,data)
+  } catch (error) {
+    if (error.turn) atWork = error.task
+    refusal = designMessage(error.message,'') || error.message
+  }
+  if (guard.refused) return withdraw(state,data,{result:'autopilot-on'})
+  if (atWork) return withdraw(state,data,{result:'in-progress',ticket:atWork})
   const others = (data.deferred ?? []).filter(item => item !== ticketMark(ticket))
   if (refusal === undefined) {
     data.active = {...active,createdAt:started.createdAt}
@@ -504,9 +555,20 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
 }
 
 /** Nothing ran: the intent is withdrawn and nothing is held against what was about to start. */
-async function switchedOn(state, data) {
+async function withdraw(state, data, result) {
   await save(state,statePath(state),{...data,active:null})
-  return {result:'autopilot-on'}
+  return result
+}
+
+/**
+ * The wait for the flow of another task that is at work, as one the autopilot left running, or null. It is asked before
+ * anything is checked or created; the reservation of the run asks again.
+ */
+async function anotherAtWork({state,now}, ticket) {
+  // A paused Factory stage keeps saying it runs, and waits for a person.
+  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item) &&
+    !item.factory?.decisions?.includes('resume'))
+  return run ? holding(state,run,now,{ticket:run.task}) : null
 }
 
 /** What starting the validation of this pull request gives, or nothing to go on with the next. */
@@ -555,6 +617,8 @@ async function tryPull(turn, {card,pr}) {
   const again = await readPullRequest(reference)
   if (again.head !== found.head || closed(again)) { drop('el PR cambió mientras se elegía'); return }
 
+  const wait = await anotherAtWork(turn,ticket)
+  if (wait) return wait
   const low = await lowDisk()
   if (low) return low
   const pullRequest = {repository:pr.repo,number:pr.number,url:pullUrl(pr.repo,pr.number)}
@@ -563,15 +627,19 @@ async function tryPull(turn, {card,pr}) {
   const active = {repository:pr.repo,number:pr.number,head:found.head,ticket,startedAt:new Date(now()).toISOString(),
     ...(prior ? {previous:identity(prior)} : {})}
   await save(state,statePath(state),{...data,active})
-  let started, refusal, reached = false
+  let started, refusal, atWork, reached = false
   const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
-      replaceCompleted:true,onWorktree:() => { reached = true },guard,env})
+      replaceCompleted:true,alone:true,besideQuestions:true,onWorktree:() => { reached = true },guard,env})
     // Without a run, as when the worktree could not be created, nothing started.
     if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
-  } catch (error) { refusal = designMessage(error.message,'') || error.message }
-  if (guard.refused) return switchedOn(state,data)
+  } catch (error) {
+    if (error.turn) atWork = error.task
+    refusal = designMessage(error.message,'') || error.message
+  }
+  if (guard.refused) return withdraw(state,data,{result:'autopilot-on'})
+  if (atWork) return withdraw(state,data,{result:'in-progress',ticket:atWork})
   const others = (data.deferred ?? []).filter(item => item !== pullMark(pr,found.head))
   if (refusal !== undefined && reached) {
     data.stuck = {repository:pr.repo,number:pr.number,head:found.head,ticket,reason:inert(refusal)}
@@ -624,18 +692,22 @@ async function selectAndStart(input,data,runs,skipped) {
   const pulls = cards.flatMap(card => card.prs.map(pr => ({card,pr,mark:pullMark(pr,pr.head)})))
   const halt = halted(data.problems)
   const queue = (halt ? [] : config.tickets?.queue ?? []).map(entry => ({entry,mark:ticketMark(entry.ticket)}))
-  const turn = {...input,data,cards,runs,skipped,refused,reread,lowDisk,repositories,seen,openPulls:new Map()}
+  const openPulls = new Map()
+  const forget = () => { second = undefined; openPulls.clear() }
+  const turn = {...input,data,cards,runs,skipped,refused,reread,forget,lowDisk,repositories,seen,openPulls}
   let chosen
   // The sort is stable: pull requests go before tickets, and each keep their own order.
   for (const candidate of [...pulls,...queue].sort((a,b) => rank(a) - rank(b))) {
     // Past the one that would start, a dry run only explains the queue.
     if (chosen && !candidate.entry) continue
+    if (turn.held && candidate.entry) continue
     const result = candidate.entry ? await tryTicket(turn,candidate.entry,chosen) : await tryPull(turn,candidate)
     if (!result) continue
     if (!dryRun || result.result !== 'started') return result
     chosen = result
   }
   if (chosen) return chosen
+  if (turn.held) return turn.held
   if (refused.length) return {result:'refused',count:refused.length,reason:refused[0].reason,refused}
   if (halt) return {result:'needs-person',reason:haltReason(data.problems),held:true}
   const cause = input.looked.branches?.cause
@@ -650,8 +722,11 @@ async function holding(state, run, now, about) {
   if (!waitsForPerson(run)) {
     const minutes = await stalled(state,run,now())
     if (!minutes) return {result:'in-progress',...about}
-    return {result:'needs-person',...about,attemptId:run.attemptId,reason:'no avanza desde hace más de ' +
-      (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
+    const check = 'comprueba que Crew esté abierto'
+    const lasted = minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas'
+    return {result:'needs-person',...about,attemptId:run.attemptId,reason:run.status === 'stopping'
+      ? 'la detención no ha terminado después de más de ' + lasted + ': ' + (inert(flowReason(run.reason ?? '')) || check)
+      : 'no avanza desde hace más de ' + lasted + ': ' + check}
   }
   const reason = run.status === 'approval' ? 'espera la aprobación del plan'
     : run.status === 'waiting-human' ? 'espera una respuesta'
@@ -706,7 +781,7 @@ function lingering(lock, run, data, time, ticket) {
 }
 
 /** The result while the ticket's run or its agent goes on, or null once both ended. */
-async function followTicket({config,state,now},data,runs) {
+async function followTicket({config,state,now,dryRun},data,runs) {
   const {ticket,createdAt} = data.active
   const own = run => run.task === ticket && run.createdAt === createdAt
   let run = runs.find(own), discarded = false
@@ -724,6 +799,8 @@ async function followTicket({config,state,now},data,runs) {
   data.tickets = {...data.tickets,
     [ticket]:{outcome,createdAt,attemptId:run?.attemptId,at:new Date(now()).toISOString()}}
   if (outcome === 'completed') delete data.problems
+  // The environment may be what blocked it: the base is checked again before another ticket.
+  if (outcome === 'blocked' && !dryRun && run.factoryRepository) await forgetBaseChecks(state,run.factoryRepository)
   if (outcome === 'blocked') data.problems = {queue:queueDigest(config),runs:[...data.problems?.runs ?? [],
     {ticket,createdAt,attemptId:run.attemptId,planned:Boolean(run.factory?.plan)}].slice(-2)}
   data.unsaid = {outcome,ticket,
@@ -803,7 +880,8 @@ async function readNotices(state) {
   await refuseLink(home(state),true)
   const data = await readPrivate(noticesPath(state)).catch(() => undefined)
   return {told:Array.isArray(data?.told) ? data.told : [],pending:Array.isArray(data?.pending) ? data.pending : [],
-    ...(typeof data?.cause === 'string' ? {cause:data.cause} : {})}
+    ...(typeof data?.cause === 'string' ? {cause:data.cause} : {}),
+    ...(typeof data?.base === 'string' ? {base:data.base} : {})}
 }
 
 /** The name under which what waits for a person is shown once, or null when nothing waits. */
@@ -825,7 +903,7 @@ function situation(pass, stuck, held) {
  * queue, as no later pass sees it again. What waits for a person is due on every pass until it was shown, and is
  * forgotten by a pass that finds nothing waiting.
  */
-async function deliver(state, pass, {stuck,held,branches}, notify) {
+async function deliver(state, pass, {stuck,held,branches,base}, notify) {
   const notices = await readNotices(state)
   const before = JSON.stringify(notices)
   const over = pass.settled && pass.settled.outcome !== 'rejected' && ending(pass.settled)
@@ -837,7 +915,11 @@ async function deliver(state, pass, {stuck,held,branches}, notify) {
   // it is news again only after a lookup that succeeded.
   const queueCause = branches?.cause !== undefined && pass.reason === branches.cause
   if (branches && !branches.cause) delete notices.cause
-  const told = queueCause ? notices.cause === id : notices.told.includes(id)
+  // A failing base is remembered apart too, until it passes.
+  const baseCause = Boolean(base?.cause) && pass.reason === base.cause
+  if (base && !base.cause) delete notices.base
+  const apart = queueCause ? 'cause' : baseCause ? 'base' : null
+  const told = apart ? notices[apart] === id : notices.told.includes(id)
   const due = id && !told ? sentences[pass.result](pass) : null
   const news = [...notices.pending,...(due ? [due] : [])]
   // Queued on disk before the first notification.
@@ -845,7 +927,7 @@ async function deliver(state, pass, {stuck,held,branches}, notify) {
   if (!notify) return news
   for (const text of news) {
     if (!await notify(text)) continue
-    if (text === due && queueCause) notices.cause = id
+    if (text === due && apart) notices[apart] = id
     else if (text === due) notices.told = [...notices.told,id].slice(-50)
     else notices.pending = notices.pending.filter(item => item !== text)
     await save(state,noticesPath(state),notices)
@@ -863,18 +945,14 @@ export async function noteFailure(state, message, notify) {
     await save(state,noticesPath(state),{...notices,told:[...notices.told,id].slice(-50)})
 }
 
-async function worktreeSpace(workspace) {
-  const info = await statfs(join(workspace,'worktrees'))
-    .catch(error => { if (error.code !== 'ENOENT') throw error; return statfs(workspace) })
-  return info.bavail * info.bsize
-}
+const worktreeSpace = workspace => volumeFreeBytes(join(workspace,'worktrees'))
 
 /**
  * result: busy, autopilot-on, in-progress, needs-person, started, failed, refused or nothing. `settled` says how the
  * previous run of the feed ended, when this pass saw it end. A failure to read GitHub or a setting throws.
  */
 export async function runFeed({workspace, state, dryRun = false, env = process.env, readBoard, readPullRequest,
-  start = startEtendoTicket, now = Date.now, freeBytes = worktreeSpace, readOpenPulls, notify}) {
+  start = startEtendoTicket, now = Date.now, freeBytes = worktreeSpace, readOpenPulls, notify, recheck = false}) {
   workspace = await realpath(workspace)
   if (await realpath(state) !== join(workspace,'.crew')) throw Error('El estado debe ser la carpeta .crew del proyecto')
   state = join(workspace,'.crew')
@@ -892,7 +970,7 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
   const looked = {}
   try {
     const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,readOpenPulls,start,now,
-      freeBytes,looked})
+      freeBytes,looked,recheck})
     const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
       needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked' ||
         (done.result === 'autopilot-on' && Boolean(done.reason))}
@@ -905,7 +983,7 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
     // A start and an ending are news even when an earlier pass used the same words.
     result.changed = result.result === 'started' || Boolean(result.settled) || (await lastSaid(state)).pass !== said
     if (!dryRun && result.changed) await save(state,lastPath(state),{pass:said})
-    result.news = dryRun ? [] : await deliver(state,result,{stuck,held,branches:looked.branches},notify)
+    result.news = dryRun ? [] : await deliver(state,result,{stuck,held,branches:looked.branches,base:looked.base},notify)
     return result
   } finally { release() }
 }
@@ -943,7 +1021,9 @@ const sentences = {
   },
   started:pass => pass.pullRequest
     ? (pass.dryRun ? 'Se iniciaría la validación de ' : 'Validación iniciada: ') + named(pass) + '.'
-    : (pass.dryRun ? 'Se iniciaría la tarea ' : 'Tarea iniciada: ') + pass.ticket + '.',
+    : (pass.dryRun ? 'Se iniciaría la tarea ' : 'Tarea iniciada: ') + pass.ticket + '.' +
+      (pass.base === 'verified' ? ' La base ya está verificada.'
+        : pass.base === 'unchecked' ? ' La base aún no está comprobada.' : ''),
   nothing:({queue}) => queue ? 'No hay PRs para validar ni tareas de la cola para iniciar.' : 'No hay PRs para validar.',
 }
 
@@ -959,7 +1039,7 @@ export function describeFeed(pass) {
   ].filter(Boolean)
 }
 
-const usage = 'Usage: crew pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] | ' +
+const usage = 'Usage: crew pr-feed [--state-root <path>] [--dry-run] [--json] [--notify] [--recheck] | ' +
   'crew pr-feed [--state-root <path>] --print-dag'
 
 // Dagu has no name field here: it takes the one of the file.
@@ -1009,7 +1089,7 @@ const failureText = message => message.startsWith('GitHub board source: ')
 /** `crew pr-feed`. Returns the exit code: 0 for any normal outcome, 1 for a failure. */
 export async function prFeedCli(workspace, args, {env = process.env} = {}) {
   const flags = new Set(args)
-  if (flags.size !== args.length || args.some(flag => !['--dry-run','--json','--notify','--print-dag'].includes(flag)) ||
+  if (flags.size !== args.length || args.some(flag => !['--dry-run','--json','--notify','--print-dag','--recheck'].includes(flag)) ||
       (flags.has('--print-dag') && flags.size !== 1)) {
     console.error(usage)
     return 1
@@ -1021,7 +1101,8 @@ export async function prFeedCli(workspace, args, {env = process.env} = {}) {
       console.log(await feedDag({workspace,env}))
       return 0
     }
-    const pass = await runFeed({workspace,state,dryRun,env,...(announce ? {notify:show} : {})})
+    const pass = await runFeed({workspace,state,dryRun,env,recheck:flags.has('--recheck'),
+      ...(announce ? {notify:show} : {})})
     const failed = pass.result === 'failed'
     const text = json ? JSON.stringify(pass,null,2) : describeFeed(pass).join('\n')
     if (failed && !json) console.error(text)

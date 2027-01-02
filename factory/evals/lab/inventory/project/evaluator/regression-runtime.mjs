@@ -125,15 +125,16 @@ export async function start(source, database, directory) {
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-2000) })
   child.stdin.end(JSON.stringify({ source, database }) + '\n')
   const lines = createInterface({ input: child.stdout })
+  let timer
   const ready = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error('driver start timeout')), 2500)
+    // Starting Node on a loaded host can take seconds. An early failure does not wait for this limit.
+    timer = setTimeout(() => reject(Error('driver start timeout')), 15_000)
     lines.once('line', line => {
-      clearTimeout(timer)
       try { resolve(JSON.parse(line)) } catch { reject(Error('driver start failed')) }
     })
     child.once('error', reject)
     child.once('exit', code => { if (code !== 0) reject(Error('driver exited ' + code + ': ' + stderr)) })
-  })
+  }).finally(() => clearTimeout(timer))
   let address
   try { address = await ready } catch (error) {
     child.kill('SIGKILL')

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { example, flowFixture, stage } from '../test-support/flow.js'
 
@@ -32,6 +34,20 @@ test('a supervised flow runs its stages in order and an approval at first never 
   assert.match(f.crew('watch', 'flow').stdout, /stage-started.*codigo-y-docs.*docs/)
 })
 
+test('a flow runs the setup once, after the approval, for all its work stages', t => {
+  const f = flowFixture(t)
+  f.script({ work: { codigo: ['implemented'], docs: [['docs.txt', 'documented']] } })
+  const setup = [[process.execPath, '-e', "require('node:fs').appendFileSync(process.env.FLOW_TEST + '/setups', 'x')"]]
+  const ran = () => existsSync(join(f.temp, 'setups')) ? readFileSync(join(f.temp, 'setups'), 'utf8') : ''
+  const started = f.crew('run', f.contract(example(), { workflow: { mode: 'supervised' }, setup }))
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  assert.equal(ran(), '')
+  const approved = f.crew('approve', 'flow')
+  assert.equal(approved.status, 0, approved.stdout + approved.stderr)
+  assert.equal(f.state().phase, 'review')
+  assert.equal(ran(), 'x')
+})
+
 test('rejections return to their target, feed only the first work and repeat checks and review', t => {
   const f = flowFixture(t)
   const flow = example()
@@ -62,6 +78,63 @@ test('rejections return to their target, feed only the first work and repeat che
   assert.deepEqual(f.state().flow.rejections, { controles: 1, revision: 1 })
 })
 
+test('work stages that change nothing after a failed check pause without repeating it', t => {
+  const f = flowFixture(t)
+  const flow = example()
+  flow.stages.shift()
+  delete stage(flow, 'docs').worker
+  f.script({
+    work: { codigo: ['broken'], docs: [null] },
+    say: { codigo: ['first', 'The check cannot run here.'], docs: ['Nothing to document.'] },
+  })
+  const result = f.crew('run', f.contract(flow))
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  const paused = f.state()
+  assert.equal(paused.outcome.reason, 'worker-no-changes')
+  assert.match(paused.outcome.message, /The check cannot run here\./)
+  assert.doesNotMatch(paused.outcome.message, /Nothing to document/)
+  assert.deepEqual(paused.outcome.failures, ['not ok 1 - app.txt works'])
+  assert.equal(paused.flow.failedCheck, undefined)
+  assert.equal(f.checksRun(), 1)
+  assert.deepEqual(f.launches(), ['codigo', 'docs', 'codigo', 'docs'])
+
+  // Resuming repeats the checks with no worker, even with no launches left.
+  assert.equal(f.crew('resume', 'flow').status, 1)
+  assert.equal(f.state().outcome.reason, 'check-repeated')
+  assert.equal(f.checksRun(), 2)
+  assert.equal(f.launches().length, 4)
+})
+
+test('work stages that all declare that nothing is needed wait for a person, and a resume launches a worker again', t => {
+  const f = flowFixture(t)
+  const flow = example()
+  flow.stages.shift()
+  delete stage(flow, 'docs').worker
+  f.script({ say: { codigo: ['Already there.\nCREW_NO_CHANGE_NEEDED'], docs: ['Already documented.\nCREW_NO_CHANGE_NEEDED'] } })
+  const result = f.crew('run', f.contract(flow))
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.equal(f.state().outcome.reason, 'no-change-needed', f.state().outcome.message)
+  assert.equal(f.state().outcome.evidence, 'codigo: Already there. · docs: Already documented.')
+  assert.equal(f.checksRun(), 0)
+
+  assert.equal(f.crew('steer', 'flow', 'Look again.').status, 0)
+  assert.equal(f.crew('resume', 'flow').status, 1)
+  assert.equal(f.state().outcome.reason, 'no-change-needed')
+  assert.deepEqual(f.launches(), ['codigo', 'docs', 'codigo', 'docs'])
+})
+
+test('one work stage that declares nothing is not enough to wait for a person', t => {
+  const f = flowFixture(t)
+  const flow = example()
+  flow.stages.shift()
+  delete stage(flow, 'docs').worker
+  f.script({ say: { codigo: ['Already there.\nCREW_NO_CHANGE_NEEDED'], docs: ['I could not open the docs.'] } })
+  const result = f.crew('run', f.contract(flow))
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.equal(f.state().phase, 'failed')
+  assert.match(f.state().outcome.message, /^No changes to review.*"codigo": «Already there.*"docs": «I could not open the docs\.»/)
+})
+
 test('a change outside the scope in the first work stage stops the flow before the next one', t => {
   const f = flowFixture(t)
   const flow = example()
@@ -84,7 +157,9 @@ const exhausted = [
   { reason: 'check-exhausted', maxAttempts: 3, work: { codigo: ['broken'] }, launches: ['codigo', 'docs'] },
   { reason: 'review-exhausted', maxAttempts: 2, work: { codigo: ['implemented'] }, review: ['changes-requested'],
     launches: ['codigo', 'docs'] },
-  { reason: 'check-repeated', maxAttempts: 8, work: { codigo: ['broken'] }, launches: ['codigo', 'docs', 'codigo', 'docs'] },
+  // The second fix restores the first candidate.
+  { reason: 'check-repeated', maxAttempts: 8, work: { codigo: ['broken', 'broken too', 'broken'] },
+    launches: ['codigo', 'docs', 'codigo', 'docs', 'codigo', 'docs'] },
 ]
 
 for (const { reason, change, maxAttempts = 4, work, review, launches } of exhausted) {
@@ -99,6 +174,7 @@ for (const { reason, change, maxAttempts = 4, work, review, launches } of exhaus
     assert.equal(result.status, 1, result.stdout + result.stderr)
     assert.equal(f.state().phase, 'paused')
     assert.equal(f.state().outcome.reason, reason)
+    assert.deepEqual(f.state().outcome.failures, reason.startsWith('check-') ? ['not ok 1 - app.txt works'] : undefined)
     assert.deepEqual(f.launches(), launches)
   })
 }

@@ -121,12 +121,15 @@ export const flowReasons = {
   ...boardReasons,
   ...designReasons,
   'Crew Factory plan waits for approval':'El plan de Crew Factory espera tu decisión en Flujos.',
+  'Crew Factory found nothing to change and waits for a decision':
+    'Crew Factory indica que no hace falta ningún cambio. Acepta o devuelve el resultado en Flujos.',
   'Approval rejected':'Solicitud rechazada por el usuario.',
   'Session input cap exceeded':'La sesión anterior superó el límite de contexto del proyecto. Al relanzar el paso aceptas continuar en una conversación nueva.',
   'Ticket token budget exceeded':'El ticket superó su presupuesto de tokens. Al relanzar el paso le das un presupuesto más.',
   'Invalid approval request':'Solicitud de autorización inválida.',
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
   'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
+  'Missing structured result: submit data with crew_submit_result':'El agente no envió el resultado estructurado que pide la etapa.',
   'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
   'Missing or invalid base lines':'La etapa no indicó dónde quedó su trabajo para compararlo con la rama base.',
   'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
@@ -167,6 +170,8 @@ export const flowReasons = {
   'Write the instructions for the relaunch':'Escribe las indicaciones para el relanzamiento.',
   'The instructions hold control characters':'Las indicaciones contienen caracteres no permitidos.',
   'The instructions are longer than 1500 bytes':'Las indicaciones superan el límite de 1500 bytes. Acórtalas.',
+  'Every linked stage must have a configured board status':
+    'Cada etapa de un flujo vinculado a GitHub Projects necesita un estado configurado en el tablero.',
   'Invalid approval grant':'La autorización entregada al paso es inválida.',
   'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
   'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verifícalo a mano.',
@@ -197,6 +202,10 @@ const stopProblems = [
 // Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
 export function flowReason(reason) {
   if (Object.hasOwn(flowReasons,reason)) return flowReasons[reason]
+  const invalid = /^Invalid structured result: (.+)$/.exec(reason)
+  if (invalid) return 'El resultado estructurado no es válido: ' + invalid[1]
+  const altered = /^The stored result of an earlier stage is missing or altered: (.+)$/.exec(reason)
+  if (altered) return 'El resultado guardado de la etapa ' + altered[1] + ' falta o cambió. Relanza el flujo desde esa etapa.'
   const stopping = stopProblems.reduce((text,[pattern,worded]) => text.replace(pattern,worded), String(reason))
   if (stopping !== String(reason)) return stopping
   // The one reason that names a file.
@@ -206,8 +215,10 @@ export function flowReason(reason) {
 }
 
 export function retryAction(flow) {
-  if (!flow?.canRetry || !flow.attemptId || ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
-  return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
+  if (!(flow?.canRetry || flow?.canRelaunch) || !flow.attemptId ||
+      ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
+  return {label:flow.recoverExit ? 'Revalidar salida' :
+    flow.definitionChanged ? 'Relanzar con la plantilla actual' : 'Relanzar paso ' + flow.step}
 }
 
 /** Why a blocked flow offers no retry, or '' when there is nothing to say. */

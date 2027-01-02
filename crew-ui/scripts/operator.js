@@ -902,8 +902,9 @@ if (document.documentElement.dataset.operator) {
         // The closing line a job asked its agent for is read by Crew, not by a person.
         for (const job of update.jobs ?? []) jobs.set(job.id,(job.appliesAction || job.autopilot) && job.answer ?
           {...job,answer:job.answer.replace(/(?:^|\n)[ \t]*CREW_ACTION: (?:DONE|FAILED|NEEDS_PERSON)\s*$/,'')
-            // The autopilot reads this line too.
-            .replace(job.autopilot ? /(?:^|\n)[ \t*]*PASO\**:[^\n]*\s*$/ : /$^/,'').trimEnd()} : job);
+            // The autopilot reads these lines too.
+            .replace(job.autopilot ? /(?:^|\n)[ \t*]*PASO\**:[^\n]*\s*$/ : /$^/,'')
+            .replace(job.autopilot ? /(?:^|\n)[ \t*`]*CREW_CASE\b[^\n]*/g : /$^/,'').trimEnd()} : job);
         if (update.reset || update.thread) {
           const server = update.thread ?? {};
           paintHistory(server);

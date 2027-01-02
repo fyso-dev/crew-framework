@@ -4,7 +4,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
-import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from './engine.js'
+import { checkOutput } from './check-output.js'
+import {
+  ensureSetup, environmentMessage, idleWorkerMessage, noChangeEvidence, noChangeMessage, noChangesError, runChecks,
+  runWorker, scopeGuard, snapshot, workerExplanation,
+} from './engine.js'
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
 import { initialPublication } from './publication.js'
@@ -61,6 +65,7 @@ function candidateChanged(run) {
   delete state.flow.candidate
   delete state.flow.checked
   delete state.flow.feedback
+  delete state.flow.failedCheck
   store.save(state)
   run.logOutcome(state, store, log, {
     type: 'paused', reason: 'candidate-changed',
@@ -161,6 +166,8 @@ async function workStage(run, stage) {
     ...(feedback?.check && { checkFeedback: feedback.check }),
     ...(feedback?.review && { reviewFeedback: feedback.review }),
   }
+  // Only a first pass over the requirement may end with nothing to change.
+  if (!task.pullRequest && !Object.keys(state.flow.rejections).length) attemptTask.allowNoChange = true
   const persistent = worker.provider === 'codex' && task.persistCodexSessions
   let workspaceIdentity
   let sessionId
@@ -185,7 +192,7 @@ async function workStage(run, stage) {
         validSessionId(event.sessionId)) sessionId = event.sessionId
     run.stageLog(event)
   }
-  await runWorker({ task: attemptTask, cwd: workspace.cwd, agent, log: workerLog, control, reservation, scope })
+  const message = await runWorker({ task: attemptTask, cwd: workspace.cwd, agent, log: workerLog, control, reservation, scope })
   checkInterruption()
   if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
   const expected = snapshot(workspace, run.allowed, run.stageLog)
@@ -196,6 +203,14 @@ async function workStage(run, stage) {
     }
   }
   state.flow.candidate = expected
+  // Kept for the checks, in case no stage changed anything.
+  const evidence = attemptTask.allowNoChange && noChangeEvidence(message)
+  state.flow.said = {
+    ...state.flow.said,
+    [stage.id]: { explanation: workerExplanation(message), ...(evidence && { evidence }) },
+  }
+  // Only the stage that received the failed check explains what it did about it.
+  if (feedback?.check && state.flow.failedCheck) state.flow.failedCheck.explanation = workerExplanation(message)
   delete state.flow.feedback
   enterStage(state.flow, nextStage(run.flow, stage.id, 'ok').id)
   store.save(state)
@@ -223,6 +238,7 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
     : undefined
   const { candidate } = expected
   delete state.flow.checked
+  delete state.flow.failedCheck
   delete run.checked
   if (reason) {
     delete state.flow.feedback
@@ -230,6 +246,7 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   } else {
     state.flow.feedback = { candidate, ...(check && { check }), ...(review && { review }) }
     state.flow.candidate = expected
+    if (check) state.flow.failedCheck = { candidate, check, attempt: state.workerAttempts ?? 0 }
     enterStage(state.flow, target)
   }
   store.save(state)
@@ -247,11 +264,30 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   }[reason]
   const { cwd } = state.workspace
   run.logOutcome(state, store, log, {
-    type: 'paused', reason, ...failure, cwd,
+    type: 'paused', reason, ...failure, ...checkOutput(check), cwd,
     message: detail + (pullRequest && !state.workerAttempts
       // Editing the worktree does not help: only the head of the pull request is judged.
       ? ' Se requiere intervención: con el PR corregido, inicia otra validación.'
       : ' Se requiere intervención. Worktree: ' + cwd),
+  })
+  return 1
+}
+
+// Every work stage that ran has to declare that nothing was needed. Otherwise the run fails with what each one said.
+function nothingChanged(run, { candidate }) {
+  const { state, store, log, flow } = run
+  const said = Object.entries(state.flow.said ?? {}).map(([stage, entry]) => ({ stage, ...entry }))
+  if (!said.length || !said.every(entry => entry.evidence)) throw noChangesError(...said)
+  const evidence = said.length === 1 ? said[0].evidence
+    : workerExplanation(said.map(entry => entry.stage + ': ' + entry.evidence).join(' · '))
+  // A resume after steering has to launch a worker again, not reach the same empty result.
+  delete state.flow.said
+  delete state.flow.candidate
+  enterStage(state.flow, flow.stages.find(stage => stage.type === 'work').id)
+  store.save(state)
+  run.logOutcome(state, store, log, {
+    type: 'paused', reason: 'no-change-needed', attempt: state.workerAttempts, candidate, evidence,
+    cwd: state.workspace.cwd, message: noChangeMessage(evidence),
   })
   return 1
 }
@@ -267,7 +303,22 @@ async function checksStage(run, stage) {
   delete state.flow.checked
   delete run.checked
   const expected = snapshot(workspace, run.allowed, run.stageLog)
-  if (!expected.files.length && !task.pullRequest) throw new Error('No changes to review')
+  if (!expected.files.length && !task.pullRequest) return nothingChanged(run, expected)
+  // Compared on arrival: several work stages can run since the failed check.
+  const failed = state.flow.failedCheck
+  delete state.flow.failedCheck
+  if (failed && (state.workerAttempts ?? 0) > failed.attempt && expected.candidate.digest === failed.candidate.digest) {
+    const { checkNumber, exitCode } = failed.check
+    // The run stays in this stage, so a resume repeats the checks without a worker.
+    state.environmentCheck = expected.candidate
+    store.save(state)
+    run.logOutcome(state, store, log, {
+      type: 'paused', reason: 'worker-no-changes', attempt: state.workerAttempts, checkNumber, exitCode,
+      candidate: expected.candidate, ...checkOutput(failed.check), cwd: workspace.cwd,
+      message: idleWorkerMessage(failed.explanation),
+    })
+    return 1
+  }
   run.checkpoint('verifying', state.workerAttempts ?? 0, state.flow.worker ?? task.workflow.worker, {
     stageId: stage.id, ...boundary(scope), ...state.flow.steering,
   })
@@ -311,7 +362,7 @@ async function checksStage(run, stage) {
   failures.push(failure)
   return reject(run, stage, expected, {
     check: feedback, repeated, failure,
-    record: () => run.stageLog({ type: 'check-failed', ...failure, message }),
+    record: () => run.stageLog({ type: 'check-failed', ...failure, ...checkOutput(feedback), message }),
   })
 }
 
@@ -453,6 +504,17 @@ export async function runFlow(context) {
       if (workflow.mode === 'supervised' && gated && !context.operatorApproved) {
         if (!state.plan) throw new Error('No hay un plan para aprobar antes de la etapa "' + stage.id + '"')
         return context.awaitApproval()
+      }
+      // Before the monitor: a setup that writes is reported as such, not as a scope violation.
+      const failure = await ensureSetup({
+        state, store: context.store, log, control: context.control, checkInterruption, scope: run.scope,
+      })
+      if (failure) {
+        context.logOutcome(state, context.store, log, {
+          type: 'paused', reason: 'setup-failed', ...failure, cwd: workspace.cwd,
+          message: failure.message + ' Usa crew resume ' + task.id + ' para repetirlo.',
+        })
+        return 1
       }
       context.watchScope()
     }

@@ -1,8 +1,12 @@
 // Limits on the state the scheduler would otherwise grow for ever. See docs/scheduled-tasks.md.
+import { execFile } from 'node:child_process'
 import { closeSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
+import { collectBackups, pruneBackups } from '../tools/backups.mjs'
 import { archivedLiveLog, readLiveText } from '../tools/live-log.mjs'
 import { loadProjectConfig, retentionDefaults } from '../tools/project.mjs'
 import { closedExecutions, readHeartbeats } from '../tools/run-liveness.mjs'
@@ -11,6 +15,8 @@ import { logEvents } from '../tools/wip.mjs'
 import { liveLogHeld, openFlowRuns } from './flows.mjs'
 import { area, withMutex } from './operator.mjs'
 
+const execute = promisify(execFile)
+const historyRetention = fileURLToPath(new URL('../tools/history-retention.mjs', import.meta.url))
 const hour = 3600_000, day = 24 * hour
 const jobFile = /^([0-9a-f-]{36})\.json$/
 const missing = error => { if (error.code !== 'ENOENT') throw error; return null }
@@ -99,10 +105,25 @@ export async function rotateLogs(state, {logBytes}) {
   })
 }
 
+/**
+ * Runs the ledger compaction in a child, which takes the evolution lock and leaves the server's loop free.
+ * A busy lock leaves it for the next pass.
+ */
+export async function boundHistory(state, {logBytes}) {
+  if (!await full(join(state,'history','tasks.jsonl'),logBytes)) return
+  try { await execute(process.execPath,[historyRetention,dirname(state),String(logBytes)]) }
+  catch (error) { if (error.code !== 2) throw error }
+}
+
 export async function applyRetention(state, {now = Date.now} = {}) {
   const settings = retentionSettings(state)
   // Each limit is applied on its own: an unreadable run must not stop the logs from rotating, nor the reverse.
-  const results = await Promise.allSettled([rotateLogs(state,settings), pruneOutcomes(state,settings,now)])
+  const backups = async () => {
+    await collectBackups(state,{now})
+    await pruneBackups(state,settings,{now})
+  }
+  const results = await Promise.allSettled([rotateLogs(state,settings), pruneOutcomes(state,settings,now), backups(),
+    boundHistory(state,settings)])
   const failed = results.find(result => result.status === 'rejected')
   if (failed) throw failed.reason
 }

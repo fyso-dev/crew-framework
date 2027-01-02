@@ -16,6 +16,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {acquireLock} from './task-locks.mjs'
 import {linkTask} from '../tools/task-links.mjs'
 import {advanceCiWaits, advanceFlows, checkStart, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, retryWaits, saveFlow, startFlow, templateVersion} from './flows.mjs'
+import {submitResult} from './stage-result.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {callerDirectory, readLaunchRecord, writeJson, writeLaunchRecord} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
@@ -1474,6 +1475,54 @@ test('native Dagu executes one processless gate at a time, including a rewind', 
   assert.equal((await p.view()).timeline.filter(event => event.event === 'returned').length,1)
   assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer','reviewer','token-saver'])
   assert.equal(new Set(p.dispatched.map(job => job.nativeId)).size,5)
+})
+
+test('native Dagu: a stage with a result schema advances only with valid data', {
+  skip:process.env.CREW_TEST_DAGU !== '1' && 'Set CREW_TEST_DAGU=1 to start an isolated local Dagu',
+  timeout:60000,
+}, async t => {
+  const cleanup = []
+  t.after(async () => { for (const stop of cleanup) await stop() })
+  const resultSchema = {type:'object', required:['commit'], properties:{commit:{type:'string', format:'commit'}}}
+  const p = await project(t,[{...dev,resultSchema},review],[],true)
+  await isolatedNativeDagu(cleanup,p.options.workspace)
+  await startFlow(p.options)
+  const submit = async data => {
+    const run = await p.view()
+    return submitResult({state:p.state,ticket:task,args:{result:'OK',data},currentCaller:async () => ({kind:'claude-session',
+      session:task,sessionId:run.sessionId,agent:'developer',adapter:'generic'})})
+  }
+  const dispatch = async () => {
+    const consumed = p.dispatched.length
+    for (let wait = 0; wait < 100 && p.dispatched.length === consumed; wait++) {
+      await p.tick('OK')
+      if (p.dispatched.length === consumed) await delay(50)
+    }
+    assert.equal(p.dispatched.length,consumed+1)
+  }
+  const blocked = async () => {
+    for (let wait = 0; wait < 100 && (await p.view()).status !== 'blocked'; wait++) {
+      await advanceFlows(p.state)
+      await delay(50)
+    }
+    const run = await p.view()
+    assert.equal(run.status,'blocked')
+    return run
+  }
+  const retry = async () => retryFlow({state:p.state,task,attemptId:(await p.view()).attemptId,source:'ui'})
+
+  await dispatch()
+  assert.match((await blocked()).reason,/^Missing structured result/)
+  await retry()
+  await dispatch()
+  await assert.rejects(submit({commit:'abc'}),/commit must be a commit/)
+  assert.match((await blocked()).reason,/^Invalid structured result: commit/)
+  await retry()
+  await dispatch()
+  await submit({commit:'a'.repeat(40)})
+  await dispatch()
+  assert.equal(p.dispatched.at(-1).target.agent,'reviewer')
+  assert.ok(p.dispatched.at(-1).prompt.includes('a'.repeat(40)))
 })
 
 test('native Dagu: discarding a blocked flow ends its waiting run and frees the task key', {

@@ -1,0 +1,1 @@
+- Factory: record two more real replay runs of PR validation and document that `--check` files cannot be edited by the worker (#159).

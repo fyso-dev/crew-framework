@@ -14,7 +14,7 @@ import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/proje
 import { showProjectStatus } from '../src/project-status.js'
 import { showUsage } from '../src/usage.js'
 import { runIds, showRuns, watchRun } from '../src/events.js'
-import { approveRun, diffRun, pauseRun, publishRun, recoverRuns, rejectRun, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
+import { acceptRun, approveRun, diffRun, pauseRun, publishRun, recoverRuns, rejectRun, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
 const help = `Crew Factory
 
@@ -63,18 +63,24 @@ Uso: crew [-C <ruta>] <comando>
                      Cada bloque es un plan, un archivo, un control o una revisión
                      Se actualiza cada segundo. Salí con Ctrl+C
   approve <id>       Aprobar el plan e iniciar la implementación
-  reject <id>        Rechazar el plan pendiente y cerrar la ejecución
+  accept <id>        Aceptar que no hace falta ningún cambio y cerrar la ejecución, sin controles ni publicación
+  reject <id>        Rechazar el plan pendiente, o un resultado sin cambios, y cerrar la ejecución
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
   resume <id>        Retomar el trabajo existente en el worktree
                      Si se confirmó un fallo de arranque del worker, corregí el ejecutable y reintentá
                      Con check-environment, corregí el entorno: repite los controles sin lanzar el worker
+                     Con worker-no-changes, corregí la causa que explica el worker: repite los controles sin lanzarlo
                      Con provider-error, repite la etapa que el proveedor dejó sin respuesta
+                     Con setup-failed, corregí la causa: repite el setup antes de cualquier worker o control
   publish <id>       Reintentar la publicación o consultar el PR existente
                      delivery.requiredChecks usa {pr} (número) y {baseSha} (SHA reservado) para estados de commit.
                      Si continúa la publicación, repite los controles originales
   repair <id> [--watch]  Reparar CI requerida en el PR original de una ejecución auto
                      Con --watch, seguir la CI y reparar mientras haya intentos elegibles
+  clean [id] [--yes]  Liberar espacio borrando los node_modules ignorados por Git de ejecuciones detenidas
+                     Sin --yes solo muestra qué borraría. Conserva cambios, ramas, worktrees y registros
+                     CREW_MIN_FREE_GB rechaza run, request, approve, resume y la cola con menos GB libres
   diff <id>          Mostrar git diff <base> del worktree y los archivos sin seguimiento que Git no ignora
                      Omite ediciones solo en el índice si el archivo en disco coincide con la base
                      git rm --cached puede hacer que el archivo en disco aparezca como nuevo
@@ -121,7 +127,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['flow', [3]], ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['webhook', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['webhook', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['accept', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]], ['clean', [1, 2, 3]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
@@ -131,6 +137,8 @@ async function main(args) {
         ? args.length < 5 || !/^[1-9][0-9]{0,8}$/.test(args[4]) || (args.length === 6 && args[5] !== '--allow-auto')
         : args.length > 5 || (args.length === 5 && args[4] !== '--allow-auto'))) ||
       (command === 'monitor' && args.length === 2 && input !== '--defrag') ||
+      (command === 'clean' && ((args.length === 2 && input.startsWith('-') && input !== '--yes') ||
+        (args.length === 3 && (input.startsWith('-') || instruction !== '--yes')))) ||
       (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
       (command === 'webhook' && (!input || input.startsWith('-'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
@@ -171,6 +179,13 @@ async function main(args) {
     }
     const { startDefrag } = await import('../src/defrag.js')
     process.exitCode = await startDefrag({ root, directory }, { reconcile })
+    return
+  }
+  if (command === 'clean') {
+    const { cleanRuns } = await import('../src/clean.js')
+    process.exitCode = await cleanRuns({
+      directory, root, id: input === '--yes' ? undefined : input, remove: args.at(-1) === '--yes',
+    })
     return
   }
   if (command === 'mcp') {
@@ -241,6 +256,7 @@ async function main(args) {
     process.exitCode = await publishRun({ directory, root, id: input })
     return
   }
+  if (command === 'accept') return acceptRun(directory, root, input)
   if (command === 'reject') return rejectRun(directory, input)
   if (command === 'pause') return pauseRun(directory, input)
   if (command === 'steer') return steerRun(directory, input, instruction)

@@ -76,18 +76,24 @@ A damaged job file (not a JSON object) is never run. The server that claims it k
 The scheduler limits what it keeps when it starts and then every hour. Change the limits in `.crew/config.json`; every value is a positive integer and each one is optional.
 
 ```json
-{"retention": {"doneJobs": 500, "doneDays": 30, "logBytes": 16777216}}
+{"retention": {"doneJobs": 500, "doneDays": 30, "logBytes": 16777216, "backupCopies": 10, "backupDays": 30}}
 ```
 
 | Key | Default | Limit |
 |---|---|---|
 | `doneJobs` | 500 | outcomes kept in `.crew/scheduler/done/`, oldest removed first |
 | `doneDays` | 30 | age of the oldest outcome |
-| `logBytes` | 16777216 | size at which `live.log` and the task lock audit rotate |
+| `logBytes` | 16777216 | size at which `live.log` and the task lock audit rotate and the task ledger is compacted |
+| `backupCopies` | 10 | newest copies of each file kept in `.crew/backups/` |
+| `backupDays` | 30 | age under which a copy is kept whatever their number |
+
+Backups of project configuration live only in `.crew/backups/<path of the original>/`, which Git ignores. `crew backup FILE` makes one and prints its path; saving a flow template and `archive-log --apply` make one of the file they replace. A copy is removed only when it is both beyond `backupCopies` and older than `backupDays`, counted from when it entered the directory. The same pass moves `*.bak*` files left beside `board-state.md`, `flows.json` and `workflow.json` in `.crew/`, and directly in `.crew/agents/` and `.crew/knowledge/`, once they are an hour old. Symlinks and files elsewhere stay. A `.bak` file that Git tracks shows as deleted after the move.
 
 Pruning never removes an outcome that an unfinished flow refers to, one whose job or series is still claimed, one finished less than an hour ago, or a file it cannot recognise. If a flow record cannot be read, nothing is pruned. Older history views of a finished flow show the short evidence once its jobs are gone.
 
-`live.log` keeps one previous segment in `.crew/history/live.log.1`, and `operator-chat/task-lock-audit.jsonl` one in `task-lock-audit.jsonl.1`. A file can exceed `logBytes` by what is written between two passes. `live.log` also waits to rotate while a stage that is neither blocked nor stopped still needs the previous segment, and while that segment holds the start of a run that is still alive (no end recorded and a fresh heartbeat), so the run keeps counting against the capacity limits. A blocked or stopped stage does not hold it: after two rotations, a retry that depends on its log can no longer prove how the stage ended, so launch it again or discard the flow. `history/tasks.jsonl` is the evidence ledger and is never pruned.
+`live.log` keeps one previous segment in `.crew/history/live.log.1`, and `operator-chat/task-lock-audit.jsonl` one in `task-lock-audit.jsonl.1`. A file can exceed `logBytes` by what is written between two passes. `live.log` also waits to rotate while a stage that is neither blocked nor stopped still needs the previous segment, and while that segment holds the start of a run that is still alive (no end recorded and a fresh heartbeat), so the run keeps counting against the capacity limits. A blocked or stopped stage does not hold it: after two rotations, a retry that depends on its log can no longer prove how the stage ended, so launch it again or discard the flow.
+
+`history/tasks.jsonl` is the evidence ledger. Once it reaches `logBytes`, a pass moves its oldest records to `.crew/history/tasks.jsonl.1` until about half of the limit is left. Each compaction replaces that segment, so records moved two compactions ago are gone, and `crew report` totals cover only the current ledger. These records are never moved: queue records, records with a lesson, evolution records (except blocked ones older than the newest two of their session and goal), and any record that a kept one names in `reuses`. If they alone exceed the limit, the ledger stays above it, and the others move only once they add up to a quarter of the limit. Nothing changes while a line is not a JSON object or an evolution run holds its lock. A line appended by hand during a compaction is copied to the new ledger, ahead of any record there that already reuses it; a writer that keeps the old file open for longer than a moment afterwards can lose that line.
 
 The 5-second pass reads only the flows marked in `.crew/flows/active/`. A full scan rebuilds those marks when a server starts and every 10 minutes.
 

@@ -1,0 +1,2 @@
+- A project can set the free disk space a start needs with `limits.minFreeGb` in `.crew/workflow.json`, and the Factory command line with `CREW_MIN_FREE_GB`. Off by default. See [free disk space](docs/flows.md#free-disk-space).
+- `crew-factory clean [id] [--yes]` previews, and with `--yes` removes, the ignored `node_modules` of runs that no longer work. See [Crew Factory](factory/README.md).

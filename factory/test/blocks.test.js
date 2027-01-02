@@ -63,14 +63,16 @@ process.stdin.on('end', async () => {
   for (const file of task.files) {
     const broken = (scenario === 'local-failure' && task.id === 'A-1' && launches === 0) || scenario === 'always-broken'
     const inputs = file === 'c.txt' ? fs.readFileSync('a.txt', 'utf8') + fs.readFileSync('b.txt', 'utf8') : ''
-    fs.writeFileSync(file, broken ? 'broken ' + launches : 'built by ' + task.id + ' ' + inputs)
+    // An idle worker writes the same broken content on every launch.
+    const idle = scenario === 'idle-worker' && task.id === 'A-1'
+    fs.writeFileSync(file, idle ? 'broken' : broken ? 'broken ' + launches : 'built by ' + task.id + ' ' + inputs)
   }
   trace({ role: 'end', id: task.id })
   done()
 })
 `
 
-function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workflow = {}, files, prepare } = {}) {
+function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workflow = {}, files, prepare, task = {} } = {}) {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'crew-blocks-test-')))
   const root = join(temp, 'repo')
   const bin = join(temp, 'bin')
@@ -97,13 +99,16 @@ if (process.env.BLOCKS_SCENARIO === 'environment' && '${name}' === 'a') {
   console.error('npm error code EAI_AGAIN')
   process.exit(1)
 }
-if (fs.readFileSync('${name}.txt', 'utf8').startsWith('broken')) process.exit(7)`]
+if (fs.readFileSync('${name}.txt', 'utf8').startsWith('broken')) {
+  console.log('not ok 1 - ${name} works')
+  process.exitCode = 7
+}`]
   const common = [process.execPath, '-e', `
 const fs = require('node:fs')
 fs.appendFileSync(process.env.BLOCKS_TEST + '/checks', 'common\\n')
 if (process.env.BLOCKS_SCENARIO === 'common-failure' && !fs.readFileSync('a.txt', 'utf8').includes('flow')) process.exit(9)`]
   writeFileSync(join(temp, 'task.json'), JSON.stringify({
-    id: 'flow', title: 'Build everything', files: files ?? blocks.flatMap(item => item.files), checks: [common],
+    id: 'flow', title: 'Build everything', files: files ?? blocks.flatMap(item => item.files), checks: [common], ...task,
     workflow: {
       criteria: ['Each part works', 'They work together'], mode: 'auto', maxAttempts: 3,
       blocks: { maxLaunches: 12, checks: Object.fromEntries(names.map(name => [name, quick(name)])), ...policy }, ...workflow,
@@ -188,6 +193,22 @@ test('independent blocks overlap, dependents wait and one review covers the inte
   assert.doesNotMatch(usage, /crew\/bloques/)
   assert.match(usage, /REGISTRADO +50 /)
   assert.match(ok(f.crew('barrier', ['watch', 'flow'])), /block +C · c · verificado/)
+})
+
+test('every block worktree gets the setup, one install at a time', t => {
+  // The directory makes a second install fail while another one is running.
+  const setup = [[process.execPath, '-e', `
+const fs = require('node:fs')
+const dir = process.env.BLOCKS_TEST
+fs.mkdirSync(dir + '/installing')
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+fs.appendFileSync(dir + '/setups', process.cwd() + '\\n')
+fs.rmdirSync(dir + '/installing')`]]
+  const f = fixture(t, { task: { setup } })
+  ok(f.run('barrier'))
+  const installed = readFileSync(join(f.temp, 'setups'), 'utf8').trim().split('\n')
+  assert.equal(installed.length, 4)
+  assert.equal(new Set(installed).size, 4)
 })
 
 test('a third independent block waits for capacity', t => {
@@ -309,9 +330,24 @@ test('a repeated failure pauses and keeps the independent block', t => {
   const f = fixture(t, { workflow: { maxAttempts: 1 } })
   assert.equal(f.run('local-failure').status, 1)
   assert.equal(f.state().phase, 'paused')
+  // The parent run shows what the stopped block's check printed.
+  assert.deepEqual(f.state().outcome.failures, ['not ok 1 - a works'])
   assert.deepEqual(f.starts().sort(), ['A-1', 'B-1'])
   assert.equal(f.child('B-1').phase, 'completed')
   assert.equal(f.roles('reviewer'), 0)
+})
+
+test('a block worker that changes nothing pauses, and resuming repeats its check without a launch', t => {
+  const f = fixture(t, { workflow: { maxAttempts: 3 } })
+  assert.equal(f.run('idle-worker').status, 1)
+  assert.equal(f.state().outcome.reason, 'worker-no-changes')
+  assert.match(f.state().outcome.message, /Bloque A: El worker no cambió nada/)
+  assert.equal(f.checks('a'), 1)
+  const starts = f.starts().length
+  assert.equal(f.crew('idle-worker', ['resume', 'flow']).status, 1)
+  assert.equal(f.state().outcome.reason, 'check-repeated')
+  assert.equal(f.checks('a'), 2)
+  assert.equal(f.starts().length, starts)
 })
 
 test('pausing and resuming keeps one record per block and does not relaunch finished work', async t => {

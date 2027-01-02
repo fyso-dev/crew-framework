@@ -60,6 +60,12 @@ function liveGroups(groups) {
   return rows.some(([, group, status]) => groups.includes(Number(group)) && !status.startsWith('Z'))
 }
 
+// Only inspects: whether the processes of a recorded group may still be running.
+export async function groupAlive(group) {
+  const { socket, pid, launcher } = typeof group === 'string' ? { socket: group } : group
+  return await touchSocket(socket) || liveGroups([pid, launcher].filter(Number.isSafeInteger))
+}
+
 export async function stopOrphan(group) {
   const { socket, pid, launcher } = typeof group === 'string' ? { socket: group } : group
   if (!/^\/tmp\/crew-group-[a-zA-Z0-9]{6}\/socket$/.test(socket)) {

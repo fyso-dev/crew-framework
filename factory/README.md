@@ -117,9 +117,28 @@ Cuando una operación modifica registros según una clave, el planificador y el 
 
 Después de que pasan todos los controles, Crew abre una sesión nueva del revisor configurado en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
 
-Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew inicia otro turno con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
+Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Si el fallo es nuevo y queda otro intento, Crew inicia otro turno con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna, seguido de lo registrado de la salida. Crew vuelve a correr los controles después de la corrección.
+
+Crew registra dos campos de la salida del control fallido. `failures` trae las líneas que nombran los fallos en formatos comunes (TAP `not ok`, `✖`, `✗`, `×`, `FAIL`, `FAILED`, `--- FAIL`): hasta 10 distintas, de 200 caracteres cada una y 800 en total. `outputTail` trae el final de stdout y de stderr, hasta 1500 caracteres en total. Los dos aparecen en el evento `check-failed`, en el resultado de la pausa, en la página de la tarea y en el log de la etapa, y los reciben el planificador y el worker como datos no confiables; el revisor no los recibe. Los controles aprobados y los fallos del entorno no registran salida. El ocultamiento de secretos usa patrones y es de mejor esfuerzo: un secreto con un formato poco común puede quedar en el registro privado y en el prompt enviado al proveedor.
 
 Un fallo con el mismo digest del candidato, número de control y código de salida que uno anterior pausa la ejecución con `check-repeated`. Corregí el candidato dentro del alcance antes de usar `crew resume`. Para reanudar tiene que quedar al menos un intento del worker. Si Crew detecta que cambió el digest del candidato, `resume` descarta el diagnóstico pendiente del fallo repetido antes de iniciar la sesión. Si el fallo es nuevo y ya se agotaron los intentos, Crew pausa con `check-exhausted` y conserva el worktree para inspección.
+
+Si el worker que debía corregir un control fallido deja el candidato con el mismo digest, Crew no repite ningún control: pausa con `worker-no-changes`, aunque fuera el último intento. El motivo de la pausa muestra el último mensaje del worker, recortado a 1000 caracteres. Ese texto sale del modelo, que pudo copiar la salida del control: el ocultamiento de secretos usa patrones y es de mejor esfuerzo. Corregí la causa y usá `crew resume <id>`, o **Reanudar** en el panel: si el candidato no cambió, Crew repite los controles sin lanzar el worker, incluso con `maxAttempts` agotado, y si el mismo control vuelve a fallar pausa con `check-repeated`. Si editaste el worktree, retoma como cualquier otra pausa y necesita un intento disponible. En un flujo, la comparación se hace al llegar a `checks` y el mensaje es el de la etapa `work` que recibió el fallo.
+
+Un requisito puede no necesitar ningún cambio. En el primer paso por el requisito, sin devoluciones de controles, revisión o CI, fuera de bloques y sin un PR existente, el prompt le pide al worker que lo declare: evidencia y, como última línea, exactamente `CREW_NO_CHANGE_NEEDED`. Si el candidato no tiene archivos, la ejecución pausa con `no-change-needed` y la evidencia, sin controles ni revisión. Solo una persona decide: `crew accept <id>` la cierra sin publicar ni registrar controles o revisión como aprobados, y `crew reject <id>` la cierra como fallida. `crew steer` y `crew resume` lanzan otro worker. En un flujo, todas las etapas `work` que corrieron tienen que declararlo. Cualquier otro resultado vacío falla con `No changes to review` y el último mensaje del worker, o de cada etapa.
+
+### Preparación del worktree y entorno del worker
+
+Un worktree nuevo no trae las dependencias instaladas. Una tarea con `workflow` puede declarar `task.setup`, una lista no vacía de comandos con la misma forma que `checks`:
+
+```json
+"setup": [["npm", "ci", "--prefer-offline"]],
+"checks": [["npm", "test"]]
+```
+
+Crew corre el setup una vez por worktree, después de la aprobación del plan y antes del primer worker o control; con bloques, cada worktree de bloque lo corre, de a uno por vez. Los archivos que nombran sus comandos tienen la misma protección que los que nombran los controles. No puede modificar archivos versionados ni dejar archivos nuevos que Git no ignore; `node_modules` ignorado está permitido. Si falla, Crew pausa con `setup-failed`, sin lanzar el worker ni gastar un intento, e informa el número de comando, cómo terminó y el final de la salida (con un error de npm del entorno, solo su código). `crew resume <id>` lo repite. El setup no es evidencia de revisión: si el cambio puede tocar el lockfile, dejá `npm ci` también en `checks`.
+
+El shell del worker de Codex recibe el mismo `PATH` que los controles, y `CREW_SESSION`, `CREW_STATE_ROOT` y `CREW_CLI` cuando Crew los tiene: Crew lo lanza con `allow_login_shell=false` y `shell_environment_policy.set`. Estos valores se ven en los argumentos del proceso. Un `~/.zshenv` que cambie `PATH` se sigue leyendo, y un `include_only` en tu política de Codex puede quitar estas variables; Crew no lo anula. El worker de Claude no tiene shell y no puede correr controles. El prompt de cada worker se lo dice.
 
 ### Fallos del entorno
 
@@ -304,6 +323,18 @@ Para reanudar una revisión interrumpida, Crew valida el contrato y worktree ori
 Al retomar una implementación o verificación interrumpida, normalmente hace falta otro intento. Si la ejecución se interrumpió o fue pausada por el operador y hay una línea de base guardada, Crew compara los metadatos protegidos salvo que el checkpoint traiga evidencia de revisión. Decide esa omisión antes de validar la evidencia, incluso si después la descarta y relanza el worker porque falta el registro de indicaciones del despacho. Si cambiaron, pausa con `scope` y borra esa línea de base. La pausa conserva el diagnóstico pendiente en `executing` y conserva los fallos repetidos en cualquier etapa. En las demás etapas descarta el diagnóstico de un fallo aún no repetido. Inspeccioná el worktree, corregí cualquier cambio fuera de alcance y volvé a ejecutar `crew resume <id>`.
 
 Si se interrumpió la verificación o el worker de reparación quedó pausado o interrumpido en `executing`, `crew resume` vuelve a comparar el candidato con el asociado al fallo de control pendiente, siempre que el fallo aún no sea repetido y corresponda a la misma base. Esto incluye una pausa `scope` que conservó el diagnóstico en `executing`. Crew comprueba el alcance y el presupuesto antes de comparar. Si el candidato coincide y queda presupuesto, puede relanzar el worker. Si se agotó `maxAttempts`, rechaza la reanudación sin registrar `candidate-changed`. Si supera esas comprobaciones y detecta un cambio en el candidato, descarta el diagnóstico pendiente y pausa con `candidate-changed`. Reemplazar un archivo por otro de idéntico contenido también puede disparar esa pausa por un cambio de metadatos. Ejecutá otro `crew resume <id>` explícito con presupuesto disponible para lanzar el worker y volver a verificar.
+
+## Espacio en disco
+
+Con `CREW_MIN_FREE_GB` definido, Factory no crea ni retoma nada si hay menos espacio libre que ese número de GB (de 1024³ bytes) en el volumen del repositorio o en el del directorio temporal. Vale para `run`, `request`, `pr`, `approve`, `resume` y `queue run`: una tarea de la cola queda lista, no fallida. El mensaje dice cuánto hay, cuánto falta y cómo liberar espacio. Sin la variable no se mide nada.
+
+```sh
+crew-factory clean              # muestra qué se puede borrar y cuánto ocupa
+crew-factory clean watch-help   # lo mismo para una ejecución
+crew-factory clean --yes        # borra
+```
+
+`clean` borra solamente directorios `node_modules` que Git ignora, sin archivos versionados, dentro de los worktrees de ejecuciones pausadas, interrumpidas, fallidas, completadas o en revisión, incluidos los de sus bloques. No toca cambios, ramas, worktrees ni registros, y no sigue ni borra enlaces simbólicos. Omite, con el motivo, las ejecuciones en curso, las que esperan aprobación, las que tienen un supervisor o procesos activos, las que tienen una publicación pendiente o bloqueada y las que no tienen un worktree verificable. Al retomar una ejecución limpiada, `task.setup` vuelve a correr; sin `task.setup`, sus controles tienen que instalar las dependencias.
 
 ## Revisar un resultado local
 
@@ -851,8 +882,9 @@ Crew Factory no tiene interfaz web: [Crew Framework](https://github.com/fyso-dev
 
 | Comando | Qué entrega |
 | --- | --- |
-| `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
-| `crew reject <id>` | Rechaza el plan pendiente y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
+| `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `accept`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
+| `crew accept <id>` | Acepta que no hace falta ningún cambio y cierra la ejecución. |
+| `crew reject <id>` | Rechaza el plan pendiente, o un resultado sin cambios, y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
 | `crew patch <id>` | El parche binario, listo para `git apply`, del cambio que aprobó la revisión. Falla si el pedido no está en `review` o si el worktree cambió después. |
 
 Solo incluyen pedidos de `crew request` y MCP, nunca otras ejecuciones del repositorio.

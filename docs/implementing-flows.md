@@ -242,7 +242,8 @@ Write the request so that a planner who knows nothing else can act on it: the pr
 | Blocked: the copy of the plan is missing or changed | Somebody edited `.crew/flows/plans/`. A retry writes it again from the flow record |
 | Blocked: `Falta .crew/factory.json` | The file is missing, invalid, or has no `task` |
 | Blocked: the project must be the root of a repository | Factory cannot work from a subfolder |
-| Blocked: `No changes to review` | The worker changed nothing. Read its last message: the requirement may already be met, or something was missing |
+| Blocked: `No changes to review` | The worker changed nothing and did not declare, with evidence, that nothing was needed. The block shows its last message: something was probably missing |
+| **Por aprobar** with **Aceptar y cerrar** | The worker declares that the requirement needs no change. Check its evidence, then accept it or send it back with a comment |
 | `Stage sequence not permitted` | `flowPolicy.allowedPaths` does not list your order of stages |
 | `Task or session already reserved` | The key was used. Use another one, or let a person discard the blocked run |
 

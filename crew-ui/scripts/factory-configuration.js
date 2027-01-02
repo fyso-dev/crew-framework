@@ -135,7 +135,10 @@ function renderFactoryConfiguration(data) {
       const role = value => [value?.provider,value?.model].filter(Boolean).join(' · ');
       box.append(factoryConfigMeta([
         ['Planificación',role(row.planner)],['Implementación',role(row.worker)],['Revisión',role(row.reviewer)],
-        ['Modo predeterminado','Supervisado · aprobación del plan'],['Intentos de implementación',row.maxAttempts],
+        ['Aprobación del plan',row.planApproval === 'automatic' ? 'Automática' : row.planApproval === 'manual' ? 'Manual · una persona aprueba' : null],
+        ...(row.publishes === undefined ? [] : [['Publicación de correcciones',!row.publishes ? 'No publica' :
+          row.planApproval === 'automatic' ? 'Publica sin que intervenga una persona' : 'Publica tras aprobar el plan']]),
+        ['Intentos de implementación',row.maxAttempts],
         ['Controles declarados',row.checks],['Red para worker',row.worker.network === undefined ? 'No aplica al proveedor' : factoryConfigYes(row.worker.network)],
         ['Compresión de contexto',factoryConfigYes(row.compressContext)],['Persistencia de sesiones Codex',factoryConfigYes(row.persistCodexSessions)],
       ]));
@@ -149,7 +152,7 @@ function renderFactoryConfiguration(data) {
     policyGrid.append(box);
   }
   factory.append(policyGrid);
-  if (data.factory.overrideCount) factory.append(element('p','Excepciones por ticket registradas: '+data.factory.overrideCount+'. En repositorios seleccionados, una excepción puede autorizar aprobación automática del plan; la aprobación efectiva depende del ticket.','muted'));
+  if (data.factory.overrideCount) factory.append(element('p','Excepciones por ticket registradas: '+data.factory.overrideCount+'. Una excepción puede fijar la aprobación del plan en automática o manual para su ticket, en desarrollo y en pull request, y prevalece sobre la de cada política.','muted'));
   factory.append(element('p','Solo lectura: alcance, controles, modelos internos, permisos y límites de estos pedidos se ajustan mediante la política autorizada. Se verifica la política estática y sus controles, no la disponibilidad del repositorio, herramientas o proveedor ni la preparación para ejecutar. No se exponen comandos, prompts ni secretos.','muted'));
 
   const workflow = factoryConfigCard('Workflow y límites','Origen: .crew/workflow.json. Los flujos fijan sus etapas y rutas al inicio; esta sección muestra las reglas actuales, no un registro de ejecuciones anteriores.');

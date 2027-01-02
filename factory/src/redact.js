@@ -16,6 +16,13 @@ const patterns = [
   [/(127\.0\.0\.1:\d+\/)[a-f0-9]{36}/g, `$1${hidden}`],
 ]
 
+// Terminal output as text: no colors or control characters.
+export const plainOutput = output => String(output).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n')
+  .replace(/[\p{Cc}\p{Cf}]/gu, character => /[\n\t]/.test(character) ? character : '')
+
+// For output that may have been cut: an END marker left without its BEGIN closes a key that started before the cut.
+export const redactOutput = output => redact(output).replace(/^[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/, hidden)
+
 export function redact(value) {
   let text = String(value)
   for (const [pattern, replacement] of patterns) text = text.replace(pattern, replacement)

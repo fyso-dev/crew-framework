@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { recordedPublication } from './delivery.js'
+import { requireFactorySpace } from './disk-space.js'
 import { resolveTask } from './engine.js'
 import { continueRun, events, hasEvents, inboxKey, latestPhase, queueDirectory, queueRunId } from './events.js'
 import { BusyError, runState, validateId, withRunBase } from './run-state.js'
@@ -266,7 +267,8 @@ function rows({ directory, root }, state, selectedBase, {
     } else if (runPhase === 'review') {
       reason = state.accepted[runId]
         ? 'El commit registrado ya no está en la base o no coincide con el candidato revisado'
-        : 'Requiere crew queue accept'
+        : runState(directory, runId).read()?.outcome?.noChange ? 'Terminó sin cambios: no hay commit para aceptar'
+          : 'Requiere crew queue accept'
     } else if (!runPhase && state.reserved[runId]) {
       status = 'intervention'
       reason = 'Reserva sin estado de ejecución. Inspeccioná la ejecución antes de continuar.'
@@ -319,6 +321,8 @@ export async function runQueue(options, manifest, { once = false, signal, retain
     const inboxBase = retainEntries ? selectBase(root, contract.base) : undefined
     const reported = new Map()
     let failed = false
+    // Why the last pass could not start a task for lack of disk space.
+    let shortage
     const tick = () => state.withOwner(async () => {
       const current = state.read() ?? { manifest: null, definitions: {}, reserved: {}, accepted: {} }
       const selectedBase = inboxBase ?? (current.manifest?.base === contract.base
@@ -390,13 +394,23 @@ export async function runQueue(options, manifest, { once = false, signal, retain
       if (signal) await nextTurn()
       if (signal?.aborted) return false
       checkPinnedBase()
+      // Before reserving: the task stays ready until there is room.
+      try {
+        requireFactorySpace(root)
+      } catch (error) {
+        if (error.code !== 'low_disk') throw error
+        if (!shortage && !once) console.log(error.message)
+        shortage = error
+        return false
+      }
+      shortage = undefined
       const entry = eligible.get(next.runId)
       if (current.retainedBases) delete current.retainedBases[entry.runId]
       current.reserved[entry.runId] = { base }
       state.save(current)
       report({ ...next, status: 'reserved', reason: base }, directory)
       const result = await withRunBase(directory, entry.runId, base, () => startRun({
-        directory, root, task: entry.task, agent, deferInspection: true,
+        directory, root, task: entry.task, agent, deferInspection: true, spaceChecked: true,
       }))
       failed ||= result !== 0
       return entry.runId
@@ -422,6 +436,7 @@ export async function runQueue(options, manifest, { once = false, signal, retain
           await Promise.all(initialInspections)
           await refresh(Object.keys(state.read()?.reserved ?? {}))
           if (refreshError) throw refreshError
+          if (shortage && once) throw shortage
           return pinnedBase || reportFailure ? failed : undefined
         }
         polling ??= refresh(Object.keys(state.read()?.reserved ?? {})).finally(() => { polling = undefined })

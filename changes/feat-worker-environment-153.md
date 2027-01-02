@@ -1,0 +1,1 @@
+- Factory accepts an optional `task.setup` that runs once per worktree before the first worker; a failure pauses with `setup-failed` without spending an attempt. The Codex worker shell now gets the same `PATH` as the checks and the `CREW_*` session variables, and every worker is told which checks it can run.

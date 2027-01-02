@@ -211,10 +211,12 @@ export async function resultToolStage(state, job) {
   return submitsResult(await reservation(state,job.origin?.session))
 }
 
-/** Whether to list crew_submit_result to the session of this task. The call checks its caller itself. */
+/** The stage whose session of this task is listed crew_submit_result, or null. The call checks its caller itself. */
 export async function offersResultTool(state, task) {
-  try { return submitsResult(await reservation(state,task)) }
-  catch { return false }
+  try {
+    const run = await reservation(state,task)
+    return submitsResult(run) ? run.steps[run.step-1] : null
+  } catch { return null }
 }
 
 /** The run of the stage attempt the verified caller is working on. Unlike a grant, a resumed launch counts: a CI wait

@@ -46,7 +46,7 @@ Model and effort are resolved separately, the first one found wins:
 
 `effort` is `low`, `medium`, `high` or `xhigh`. `provider` accepts only `claude`. Another value in `workflow.json` or in a step is refused with a message naming the field, and no flow starts. A value Crew does not support in frontmatter, such as `model: inherit`, is skipped, because other tools read those files too.
 
-Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then. A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
+Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then, except a retry [after the template or workflow changed](#after-the-template-or-workflow-changed). A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
 
 ### Escalation on retry
 
@@ -132,7 +132,7 @@ This catches mistakes. It is not a safety barrier: many accepted entries, such a
 
 Each entry becomes the Claude Code rule `Bash(<prefix>:*)`, the prefix followed by any arguments, and the agent is told which ones it has. Only the agent of a flow stage gets them. Supervisor and steward roles, a stage marked `interactive`, completion analyses, the board reviewer and sessions started outside a flow do not. The list adds to what Claude Code already permits from its own settings. It removes nothing.
 
-The run pins the list with the rest of its policy when it starts. Retries, returns, check waits and recovery use the pinned list, so editing the file changes later runs only. A run started before the setting existed has none.
+The run pins the list with the rest of its policy when it starts. Returns, check waits and recovery use the pinned list. Retrying a blocked or stopped flow after the list changed [relaunches it from the first stage](#after-the-template-or-workflow-changed) with the current one, whether commands were added or removed. A run started before the setting existed has none.
 
 **What this permits.** A test command runs code that the agent has just written, such as the test files or the `test` script of `package.json`. That code can do whatever the user account running Crew can do: read and write any of its files, reach the network and use its credentials. Add a command only for a project where you accept that.
 
@@ -170,7 +170,7 @@ A step that needs no judgment, such as copying state to a tracker or checking th
 
 `localStages` maps a status to an argument array of 1 to 20 non-empty strings, each up to 200 characters and without control characters. It runs without a shell, in the stage directory, with the environment a Claude stage would get and `CREW_MODEL=local`. It receives no input and no prompt; `CREW_SESSION` names the task. Only the file defines it: `crew_save_flow` can set `"engine":"local"` but cannot supply a command, and while `localStages` is present the file editing tools of launched sessions cannot change `.crew/workflow.json` or `.crew/flows.json`.
 
-A flow whose local stage has no command does not start. The run pins the commands when it starts, so retries, returns and relaunches use those even if the file changes. `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
+A flow whose local stage has no command does not start. The run pins the commands when it starts, so returns use those even if the file changes. A retry or relaunch after they changed [adopts the current ones](#after-the-template-or-workflow-changed). `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
 
 | Command ends with | Stage result |
 |---|---|
@@ -229,7 +229,35 @@ The project needs Git, with the workspace as the root of the repository, and sig
 }
 ```
 
-For a generic single-repository development stage, the owner can add `"planApproval":"automatic"` beside `task` in this private file. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch. This setting applies only to the plan. Scope, checks, review, later approvals and publication authority stay in force. Repository-specific stages and pull request checks do not inherit it. A prompt or MCP request cannot set it.
+The owner can add `"planApproval":"automatic"` beside a policy's `task` in this private file, as the default for the tickets that policy serves. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch.
+
+| Flow | One repository | Several repositories |
+| --- | --- | --- |
+| Development | `planApproval` at the top level | `repositories.<name>.planApproval` |
+| Pull request | `pullRequest.planApproval` | `repositories.<name>.pullRequest.planApproval` |
+
+No policy inherits another's default: development does not set pull requests or the reverse, and the top level does not set a `repositories` entry. One ticket can differ: `"ticketOverrides": {"ETP-1234": {"planApproval": "manual"}}` wins over the default in either direction, `automatic` or `manual`, and covers both development and pull request validation of new attempts of that ticket. An entry without `planApproval`, like a ticket that is not listed, uses the default. The task shows the plan in Markdown in both modes. For example, this validates and corrects pull requests without a person, while development still asks:
+
+```json
+{
+  "repositories": {
+    "app": {
+      "task": { "...": "development policy" },
+      "pullRequest": { "planApproval": "automatic", "task": { "...": "pull request policy" } }
+    }
+  }
+}
+```
+
+**With `"push": true` in that pull request policy, fixes are pushed to the pull request's branch and no person sees the plan first.** This setting applies only to the plan. Scope, checks, review, protected branches, the refusal of forks, later approvals and publication authority stay in force. A prompt or MCP request cannot set it. [`crew profile export`](project-profile.md) leaves it out.
+
+`task.setup` is an optional list of commands, such as `[["npm","ci","--prefer-offline"]]`, that Factory runs once in each new worktree before the first worker or check. It cannot write versioned or unignored files, and a failure pauses the run with `setup-failed` without launching a worker. See [the Factory reference](../factory/README.md).
+
+### Checks on the unchanged base
+
+Before a stage asks any model, Crew runs `task.setup` and `task.checks` once on the unchanged base commit, in a fresh worktree like the one Factory works in, for at most 60 minutes. If they fail, the stage ends `BLOCKED` with the command, how it ended and its last lines. A result is reused for the same repository, commit and check list; a failure runs again when a task that got it is retried. A stage is not checked when it validates a pull request, or when its directory already holds a change of an earlier attempt or of yours.
+
+The check is on by default. A project whose checks can only pass with the change in place turns it off with `"baseChecks":"off"` beside `task` (or in a `repositories` entry) in `.crew/factory.json`. No other value is accepted, and a prompt or MCP request cannot set it.
 
 To use a local Claude.ai subscription for read-only work, set `task.workflow.planner` or `task.workflow.reviewer` to `{"provider":"claude","model":"sonnet"}`. The other accepted aliases are `opus` and `haiku`. The planner also proposes the scope. Each omitted role keeps Codex. A pull request still requires a Codex reviewer to inspect the full Git diff. Configure the worker independently.
 
@@ -242,11 +270,6 @@ project instructions. Put optional Markdown instructions in
 `.crew/factory-prompts/scope.md`, `plan.md`, `worker.md`, or `review.md`.
 Each file can contain at most 8000 characters. The stage pins them when a
 request starts. The Factory rules and the approved task scope still apply.
-
-Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
-in `.crew/factory.json`. The override applies to new attempts of that ticket.
-Other tickets still require a person to approve the plan. The task shows the
-plan in Markdown in both modes.
 
 Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
 present in the Etendo ticket worktree. These reference files and any configured
@@ -304,6 +327,8 @@ The policy cannot include `task.delivery`: approving a plan is not a permission 
 2. In **Flujos**, the person opens the run, reads the request and chooses **Aprobar plan** or **Rechazar**. The decision is bound to the attempt and to the plan on screen, and no MCP tool can make it. A plan approved with the core's own command instead blocks the stage, and its change is not applied. A rejection blocks the stage, and its comment reaches the next attempt.
 3. Factory writes in its own worktree, runs the checks and reviews the result. The card shows each block, the attempt, the changed files and the tokens. **Pausar** and **Reanudar** act on the work in progress.
 4. The reviewed change is applied to the workspace, uncommitted, and the flow continues. If the workspace changed in a way that conflicts, nothing is applied and the stage blocks.
+
+When the requirement needs no change, the worker says so with its evidence and the run shows **Por aprobar** again. Only a person answers, also with automatic plan approval. **Aceptar y cerrar** completes the whole flow: no later stage runs, no checks, review or evidence are recorded as passed, including under a strict policy, and the issue stays open. **Devolver** needs a comment; the stage blocks and its retry receives it. If the directory already holds uncommitted or applied changes, the stage blocks with the evidence instead, since accepting would close over them. The autopilot starts no other round for a flow closed this way: it asks for the issue to be closed or its card moved.
 
 Factory starts from the workspace as it is, including uncommitted changes to tracked files. Untracked files stay out, except the approved design of the run and those an earlier attempt of the same run created. So a stage that a reviewer returns continues from its previous change.
 
@@ -393,7 +418,7 @@ A Factory stage can check an open pull request instead of writing a new change, 
 
 With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. With `"commitHooks": true` (needs `push: true`) the correction is made with `git commit`, so the repository's hooks run; for repositories that require in CI proof that they did. The publish push runs the repository's pre-push hook within a 30 second limit; `"prePush": "ci"` (needs `push: true`) declares that the pull request's CI does that validation, skips that hook and says so in the result. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
 
-The stage does not read, change or require a clean ticket directory: Factory works from the head of the pull request in its own worktree. Until a worker starts, that worktree must stay exactly at that head; if a check or a hand edit changed it, the run pauses with the files and the folder to clean before **Reanudar**. A pull request that passes ends without a plan, a worker or a commit. Otherwise the run shows **Por aprobar** with the plan of the fixes, and the page offers **Aprobar plan**, **Rechazar** and **Pausar** as usual. A `ticketOverrides` entry with `"planApproval": "automatic"` also applies here: with `push: true`, approved fixes are then published without a person.
+The stage does not read, change or require a clean ticket directory: Factory works from the head of the pull request in its own worktree. Until a worker starts, that worktree must stay exactly at that head; if a check or a hand edit changed it, the run pauses with the files and the folder to clean before **Reanudar**. A pull request that passes ends without a plan, a worker or a commit. Otherwise the run shows **Por aprobar** with the plan of the fixes, and the page offers **Aprobar plan**, **Rechazar** and **Pausar** as usual. With automatic plan approval, set [in the pull request policy or for the ticket](#running-a-stage-with-crew-factory), the run does not wait at **Por aprobar**: with `push: true`, the checked and reviewed fixes are then published without a person.
 
 The stage ends with «PR #N validado sin cambios» or «PR #N corregido y publicado». It blocks, with the reason, in every other case: the pull request is closed, from a fork or conflicting; its branch moved while it was validated; the fixes cannot be published; or `push` is off and there are fixes, which stay in the Factory worktree (`crew patch <id>` from the repository).
 
@@ -504,6 +529,25 @@ Each finding has exactly these three strings: `rule` up to 80 characters, `file`
 
 Crew cannot prove that a finding is mechanical: the rejecting agent declares it. The stage's opt-in, the count, the single round and the full re-check bound the effect. Projects add `smallFixes` to their own templates, and only new runs use it.
 
+### Structured results between stages
+
+A stage can declare `resultSchema`: the data it must hand on. Crew validates it, keeps it in the run record apart from the narrative handoff, and quotes it in the prompt of every later stage.
+
+```json
+{"status":"dev","agent":"developer","resultSchema":{"type":"object","required":["commit","checks"],"properties":{
+  "commit":{"type":"string","format":"commit"},
+  "checks":{"type":"array","maxItems":10,"items":{"type":"object","required":["name","status"],"properties":{
+    "name":{"type":"string","maxLength":80},"status":{"type":"string","enum":["passed","failed"]}}}}}}}
+```
+
+- The schema is a closed subset of JSON Schema: `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`), `properties`, `required`, `items`, `enum`, `maxLength`, `maxItems`, `description` and `format: "commit"` (40 lowercase hex). The root is an object, undeclared fields are refused, and it has at most 2000 bytes and 5 levels. Any other keyword is refused on save and at launch. `interactive`, Factory and `local` stages cannot declare it.
+- The agent sends `data` to `crew_submit_result`, which lists the stage's schema. It is required for `OK`, refused otherwise, and at most 1200 bytes. An error names the path and the rule, never the value.
+- An `OK` without valid data blocks the stage as `invalid-result`, and it can be retried. Status, approval, evidence, remote head and base checks still apply. A top-level `commit` with `format: "commit"` must equal the `commit` or `head` of the strict evidence and the commit of the approval grant.
+- Later stages get the data as quoted JSON that grants nothing. It is never cut, so a flow whose prompts cannot fit it is refused at launch. A `local` command gets no prompt, so it gets none.
+- A return or a relaunch drops the results of the stage it goes back to and of every later one. A stored result that is missing or altered stops the next stage before it launches.
+- The data is the agent's claim: the schema proves its shape, not that the checks passed.
+- Older Crew versions refuse the field, so upgrade every installation before using it.
+
 ### The result tool and block codes
 
 The agent of a flow stage submits its result with `crew_submit_result`: `result` (`OK`, `BLOCKED` or `REJECTED`), `blockCode` for `BLOCKED`, and under a strict policy the `evidence` of `OK` or `REJECTED`, with the same rules as the `CREW_EVIDENCE` line. An invalid call returns an error that names what is wrong, writes nothing, and can be corrected in the same session. A later valid call replaces the earlier one. Only the verified session of the current attempt may call it. Interactive and Factory stages do not get it, and a [check wait](#waiting-for-a-pull-request-check) is written as lines only.
@@ -528,6 +572,18 @@ Every `blocked` event of the timeline has a `blockCode` and a `blockedOn`, which
 ### Errors while Crew checks a flow
 
 An error while Crew checks or advances a flow can be passing: too many open files, a busy resource, a `ps` or `git` command that did not answer in time. Crew leaves the flow as it is and tries again after 5, 15, 30, 60 and 120 seconds. If the error is still there, or is of any other kind, the flow blocks with `Could not verify stage or transition`, and the timeline entry carries the error message as `cause`, redacted and without a stack. **Historial** shows it. The server log gets the message and stack of each failure. The retry count is kept in memory, so a server restart starts it again. A retry reads the state on disk and never repeats a reserved attempt: a stage that fails while it is being published blocks at once.
+
+## Free disk space
+
+With `limits.minFreeGb` in `.crew/workflow.json`, nothing starts while there is less free space than that, in GB of 1024³ bytes. Decimals are allowed. It is off until you add it. Upgrade Crew first, as with the [token limits](#token-limits) below.
+
+```json
+{"limits": {"minFreeGb": 6}}
+```
+
+Crew checks the volume that holds `.crew` and the one of the temporary directory, and takes the lower. A space it cannot measure counts as not enough. The refusal gives the free space, the minimum, what is missing and the command that frees space, [`crew-factory clean`](../factory/README.md).
+
+It applies when a flow starts, with `crew start` or in the dashboard, when a person or an agent retries or relaunches it, and when the [autopilot](autopilot.md) starts or restarts one. A refused start writes nothing, and for the autopilot it is not an attempt. A [Factory stage](#running-a-stage-with-crew-factory) checks again before its base checks and ends `BLOCKED`, ready to retry; the project's minimum replaces `CREW_MIN_FREE_GB` there. A flow that is already running goes on to its next stage, and reading a verified result after a lost exit needs no space.
 
 ## Token limits
 
@@ -579,6 +635,15 @@ A stopped flow is either relaunched or discarded. It keeps its task key, and not
 **Relanzar con indicaciones** takes a required text, at most 1500 bytes, and the stage to start from: any stage the flow had reached whose status the project workflow lets the task go back to, the first by default. The relaunch is a new Dagu run of the same record and history. Every stage from there on receives the text whole, as the owner's instruction, apart from the previous handoff, quoted and with Crew's markers neutralized. It widens no permission, evidence rule, scope, limit or approval. A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized: Crew does not move an item back. A later stage receives what it was handed before. Started at or before a [plan stage](#a-plan-stage), the plan is made again; started after it, the earlier plan and the instruction both reach the stage. Started at or before a design stage, the plan has to be approved again. Return limits count again from the relaunch; a project's own retry rule in the workflow still counts the task's moves.
 
 The page routes, `/flow-stop` and `/flow-relaunch`, make the same checks as an approval. The operator has `crew_stop_flow`, `crew_relaunch_flow` and `crew_discard_stopped_flow`. They work only in a turn with a person in it, never in a scheduled, delegated or automatic turn, a flow stage, a steward or a supervisor, and the reason of a stop or a discard and the instruction of a relaunch must be what that person wrote, word for word: the whole message, or whole consecutive sentences or lines of it. A conversation kept per ticket from earlier Etendo versions cannot use them.
+
+### After the template or workflow changed
+
+A run pins its template and workflow when it starts. When either differs from the current one, a blocked or stopped Dagu flow continues on the current definition under the same task key and history, with no manual archive. The template covers its steps, completion roles and plan path; the workflow covers `flowPolicy`, a global-limit `retry` rule and the commands of local stages. Model routes do not count, and are resolved again.
+
+- **Blocked:** the retry, shown as **Relanzar con la plantilla actual**, starts a new Dagu run at the furthest stage the project allows. A person may do it even where the flow could not be retried; the autopilot only where it could, and its relaunch starts no attempt or return limit over.
+- **Stopped:** the relaunch with instructions adopts the current definition, and offers only the allowed stages.
+
+A stage is allowed up to the first one that changed, never past where the flow was. Any change to `flowPolicy` or the return rule, even a small one such as `agentCommands`, allows only the first stage. A plan path that moved allows no stage past the plan or design one. Transitions, required evidence, GitHub Projects, token limits and supervisor authorization apply as before. A definition a start would refuse ends nothing. A deleted or invalid template keeps the retry with the pinned steps, and a verified exit is still recovered first. The timeline records `relaunched` with the cause, and the run keeps `relaunchOf`.
 
 ## Discarding a blocked flow
 

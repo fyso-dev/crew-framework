@@ -61,6 +61,12 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   await assert.rejects(startEtendoTicket(options),/control quick de schema-forge.*--prefer-offline/)
   await assert.rejects(readFile(join(workspace,'invocations')),{code:'ENOENT'},'no worktree for a policy that cannot run')
   await writeFile(join(state,'factory.json'),JSON.stringify(factory))
+  const settings = await readFile(join(state,'workflow.json'),'utf8').catch(() => '{}')
+  await writeFile(join(state,'workflow.json'),JSON.stringify({...JSON.parse(settings),limits:{minFreeGb:1e9}}))
+  await assert.rejects(crew(workspace,'start',ticket,'--repo','schema-forge','--prompt',options.prompt),
+    error => /No hay espacio libre suficiente.*faltan/.test(error.stderr))
+  await assert.rejects(readFile(join(workspace,'invocations')),{code:'ENOENT'},'no worktree without disk space')
+  await writeFile(join(state,'workflow.json'),settings)
   const started = await startEtendoTicket(options)
   assert.equal(started.task,ticket)
   assert.equal(started.factoryRepository,'schema-forge')
@@ -165,8 +171,10 @@ test('a completed run gives way to a new validation and stays readable; any othe
   const completed = await stored()
   await writeSnapshot(state,{task:ticket,attemptId:completed.jobId,id:'old-request',finished:true,status:'review'})
   await assert.rejects(replace({flow:'long'}),/Flow "long" cannot run on a pull request/)
-  await change({completionJobs:[{agent:'token-saver',session:'token-saver',status:'pending'}]})
-  await assert.rejects(replace(),/follow-up jobs/)
+  for (const status of ['pending','queued']) {
+    await change({completionJobs:[{agent:'token-saver',session:'token-saver',status}]})
+    await assert.rejects(replace(),/follow-up jobs/,status)
+  }
   await change({completionJobs:[]})
   // crew start does not replace anything.
   await assert.rejects(start({pullRequest:8}),/already has a flow run/)

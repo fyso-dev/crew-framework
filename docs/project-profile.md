@@ -47,7 +47,8 @@ the profile for sensitive project information before moving or sharing it.
   prompts. Supported existing Crew contracts validate declarations without
   executing tasks. Partial profiles are allowed apart from required project config.
 - Excluded: history, logs, caches, queue and run evidence, credentials, tracker
-  state, local automation/commands and authorization, ticket overrides, generated
+  state, local automation/commands and authorization, ticket overrides, plan
+  approval (`planApproval`), generated
   tools and local unsupported settings. Unsupported resources are omitted with
   a label. Nested role/skill bundles and arbitrary attachments are not supported.
   Local workflow authority and credential fields are excluded or rejected.

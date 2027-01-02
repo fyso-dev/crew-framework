@@ -107,7 +107,7 @@ function observe(box, task, result, trial, recovery, learning, captureSources) {
   const checks = finalHistory.filter(e => e.type === 'checked' && same(e)).map(e => e.command)
   trial.candidate = captured.candidate
   trial.visible = isDeepStrictEqual(task.checks, checks)
-  const pauses = ['review-exhausted', 'check-exhausted', 'check-repeated']
+  const pauses = ['review-exhausted', 'check-exhausted', 'check-repeated', 'worker-no-changes', 'no-change-needed']
   if (state.phase === 'paused' && pauses.includes(outcome?.reason) && same(outcome)) {
     trial.accepted = false
     if (captureSources && captured.candidate.tree && captured.files.every(file => task.files.includes(file))) {

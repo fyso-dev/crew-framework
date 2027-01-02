@@ -8,13 +8,16 @@ import {mkdir,open,readdir,realpath,rm} from 'node:fs/promises'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
+import {caseView,causes,chooseCases,parseCase,personCauses,readCases,settleTrials} from './autopilot-cases.mjs'
+import {checkOutputView,ownSnapshot,readSnapshot} from './factory-state.mjs'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
-import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,retryFlow,startFlow} from './flows.mjs'
+import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,requireStartSpace,retryFlow,startFlow} from './flows.mjs'
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {authorizationMissing} from './authorizations.mjs'
+import {baseChecksFailed} from './base-checks.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
 import {readEntries} from './human-action-store.mjs'
 import {applyReasons} from './human-action-view.mjs'
@@ -127,7 +130,9 @@ const emptyMemory = () => ({current:null,passes:0,attempts:{},totals:{},blocks:{
   // requests that did only part of their issue.
   verified:{},rework:{},merged:{},parts:{},mergeFails:{},mergeWaits:{},brakes:{},
   // Merges whose outcome could not be read yet, and the finished tasks found to hold nothing more (autopilot-parts.mjs).
-  unsettled:{},quiet:{},resume:{}})
+  unsettled:{},quiet:{},resume:{},
+  // Retries after an unblock job, until it is known whether its fix worked (autopilot-cases.mjs).
+  trials:{}})
 export async function readMemory(state) { return {...emptyMemory(),...await readJson(memoryPath(state))} }
 
 /** What the page shows. It reads the saved state only: it never calls GitHub. */
@@ -573,6 +578,7 @@ export function commentBody({reason,step}) {
 const reasons = {'Missing or ambiguous result':'El agente terminó sin confirmar el resultado.',
   'The final answer contradicts the submitted result':'El agente dio dos resultados distintos.',
   'Missing or invalid structured evidence':'El agente terminó sin las pruebas que pide el flujo.',
+  'Missing structured result: submit data with crew_submit_result':'El agente terminó sin el resultado estructurado que pide el flujo.',
   'Return limit reached':'La revisión rechazó los cambios demasiadas veces.',
   [sessionCapReason]:'Una sesión superó el límite de contexto del proyecto.',
   [ticketBudgetReason]:'El ticket superó su presupuesto de tokens.','CREW_RESULT: BLOCKED':'El agente dice que no puede avanzar.'}
@@ -598,7 +604,8 @@ const notPlain = [localPath,longId,/(?:^|\s)\.{0,2}\/\S|[a-z_.-]\/[\w.-]*[a-z_-]
 
 /** What an unblock job asks a person to do: its PASO line, or else the first sentence of its answer. '' for no answer. */
 export function personStep(answer) {
-  const lines = String(answer ?? '').trim().split('\n')
+  // The diagnosis line is for Crew, never for a person.
+  const lines = String(answer ?? '').split('\n').filter(line => !/^[\s*`]*CREW_CASE\b/.test(line)).join('\n').trim().split('\n')
   const paso = /^PASO:(.*)$/.exec(unmarked(lines.at(-1)))?.[1].trim()
   // search() reads a global pattern from its start.
   if (paso && paso.length <= 200 && !lines.at(-1).includes('`') && notPlain.every(pattern => paso.search(pattern) < 0))
@@ -827,8 +834,11 @@ function landed(config,unit,memory,run) {
     !excluded(config,unit) && !unsettled(memory,unit.key) && !unclear(unit.found) && !openIssue(unit) &&
     mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length &&
     // Started or relaunched after the merge, a person wants it run: it is not ended. Nor when either time is unknown.
-    Date.parse(run.relaunch?.at ?? run.createdAt) < lastMerge(unit)
+    Date.parse(personRelaunch(run) ?? run.createdAt) < lastMerge(unit)
 }
+
+/** When a person last relaunched the run. The autopilot's own relaunch is no person's act. */
+const personRelaunch = run => run.relaunch?.automatic ? run.relaunch.personAt : run.relaunch?.at
 
 /** What to ask for when a pull request of the task is open in a repository without a checkout, or null. */
 export function homelessNeed(found) {
@@ -858,13 +868,14 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   }
   // A person's relaunch is their act: the attempt limits of the task start over, once. A request that waits for them
   // is answered by it like by any other act on the flow.
+  // The autopilot's own relaunch is no person's act: its limits go on.
   for (const run of flows) {
-    const unit = run.relaunch && memory.relaunched?.[run.task] !== run.relaunch.at &&
-      units.find(item => roundOf(run.task,item.key))
+    const at = personRelaunch(run)
+    const unit = at && memory.relaunched?.[run.task] !== at && units.find(item => roundOf(run.task,item.key))
     if (!unit) continue
     startOver(unit.key)
     note(memory,unit.key + ': relanzada',now)
-    memory.relaunched = {...memory.relaunched,[run.task]:run.relaunch.at}
+    memory.relaunched = {...memory.relaunched,[run.task]:at}
   }
 
   const leftOut = key => byKey.has(key) && excluded(config,byKey.get(key))
@@ -884,6 +895,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   const resume = (key,why) => {
     (memory.resume ??= {})[key] = memory.needs[key]
     forget(key,why)
+    const run = flowFor(flows,key)
+    if (baseHeld(run)) (memory.recheck ??= {})[key] = run.jobId
     ;(memory.owned ??= {})[key] = true
   }
   const resumedBy = {button:'retomada a pedido tuyo',card:'volvió a la cola',flow:'siguió su flujo'}
@@ -1049,6 +1062,9 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   // Finish first: a task with a flow or a pull request goes before one that would start from nothing.
   const starts = unit => !flowFor(flows,unit.key) && !unit.targets.length
   const queue = orderUnits(eligible,pulls).sort((a,b) => starts(a) - starts(b))
+  // While the base fails, no task starts from nothing. Work already started goes on.
+  const baseFails = units.some(unit => !excluded(config,unit) && baseHeld(flowFor(flows,unit.key)))
+  const waitsForBase = (unit,action) => baseFails && action.type === 'start' && starts(unit)
 
   const running = flows.filter(working)
   const waitingCi = flows.filter(run => isActive(run) && !working(run))
@@ -1068,16 +1084,25 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       const run = flowFor(flows,current.key)
       const outcome = applyOutcome(job)
       memory.current.job = null
+      const diagnosis = parseCase(outcome.stdout,(pending.data?.cases ?? []).map(item => item.id))
+      // What is a defect of Crew, a missing decision or a task to drop is a person's, also when the job says it is done.
+      const forPerson = personCauses.includes(diagnosis?.cause) &&
+        (outcome.success || outcome.reason === applyReasons.needsPerson)
       if (run?.status !== 'blocked' || run.jobId !== pending.attemptId) note(memory,current.key + ': el flujo cambió mientras se destrababa',now)
       // A person put a card in Blocked meanwhile: the stage is not retried.
       else if (outcome.success && stoppedBy(config,memory,current.cards)) note(memory,current.key + ': está en Blocked, no se reintenta',now)
-      else if (outcome.success) {
+      else if (outcome.success && !forPerson) {
         for (const id of pending.proposals ?? []) memory.resolved[id] = {key:current.key,at:now}
-        note(memory,current.key + ': causa resuelta, se reintenta la etapa',now)
-        actions.push({type:'retry',key:current.key,task:run.task,attemptId:run.jobId,head:headOf(current,pulls)})
+        // Said already when this same retry is waiting for disk space.
+        if (!memory.lowDisk) note(memory,current.key + ': causa resuelta, se reintenta la etapa',now)
+        const trial = diagnosis && {task:run.task,createdAt:run.createdAt ?? '',stage:run.steps[run.step - 1].status,
+          blockCode:pending.data?.blockCode ?? '',attemptId:run.jobId,seen:run.timeline?.length ?? 0,diagnosis}
+        actions.push({type:'retry',key:current.key,task:run.task,attemptId:run.jobId,head:headOf(current,pulls),
+          job:pending,...(trial ? {trial} : {})})
         view.now = {task:current.key,stage:run.steps[run.step - 1].status}
-      } else if (outcome.reason === applyReasons.needsPerson) {
-        actions.push(needs(current,pulls,'Hace falta un paso tuyo.',personStep(outcome.stdout) || lookStep(run)))
+      } else if (forPerson || outcome.reason === applyReasons.needsPerson) {
+        const why = forPerson ? causes[diagnosis.cause] + ' ' : ''
+        actions.push(needs(current,pulls,why + 'Hace falta un paso tuyo.',personStep(outcome.stdout) || lookStep(run)))
         memory.current = null
         current = null
       } else note(memory,current.key + ': no se pudo destrabar (' + outcome.reason + ')',now)
@@ -1118,7 +1143,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   for (const unit of current ? [current,...queue.filter(u => u !== current)].sort((a,b) => starts(a) - starts(b)) : queue) {
     if (asking.has(unit.key)) continue
     const action = step({config,unit,pulls,flows,proposals,memory,now})
-    if (!action) continue
+    if (!action || waitsForBase(unit,action)) continue
     actions.push(action)
     if (action.type === 'needs') { if (memory.current?.key === unit.key) memory.current = null; continue }
     view.now = {task:unit.key,stage:action.type === 'unblock' ? 'destrabando' : 'por empezar'}
@@ -1180,7 +1205,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     const inHand = unit => unit.key === copy.current?.key ? 0 : 1
     return orderUnits(eligible,pulls).sort((a,b) => starts(a) - starts(b) || inHand(a) - inHand(b)).flatMap(unit => {
       const action = step({config,unit,pulls,flows:rest,proposals,memory:copy,now})
-      return action ? [{unit,action}] : []
+      return action && !waitsForBase(unit,action) ? [{unit,action}] : []
     })
   }
 
@@ -1208,7 +1233,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
         unfinishedTask(unit,memory,flowFor(flows,unit.key))) ? [[unit.key,list]] : []
     }))
     view.hold = waitingCi.length >= maxWaiting ?
-      'Hay ' + waitingCi.length + ' tareas esperando checks: no se toma otra hasta que una termine.' : null
+      'Hay ' + waitingCi.length + ' tareas esperando checks: no se toma otra hasta que una termine.' : baseFails ?
+      'La base no pasa sus controles: no se empieza una tarea nueva hasta resolverlo.' : null
     memory.view = {...view,checkedAt:memory.view?.checkedAt ?? null}
     return {actions,view,queue:queue.map(unit => unit.key),skipped,units}
   }
@@ -1282,6 +1308,10 @@ function partsSaid(unit) {
     step:restStep}
 }
 
+// A Factory stage that found the unchanged base failing its checks: any other task would fail the same way.
+const baseHeld = run => run?.status === 'blocked' && run.steps[run.step - 1]?.engine === 'factory' &&
+  String(run.blockedReport ?? run.handoff ?? '').startsWith(baseChecksFailed)
+
 /** The one next thing for an eligible unit, or nothing. */
 export function step({config,unit,pulls,flows,proposals,memory,now}) {
   const reads = readsOf(unit,pulls)
@@ -1305,6 +1335,9 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (crowded(unit)) return ask(crowded(unit),crowdedStep)
   if (!run) return start(unit.key)
   const next = () => unit.key + '-r' + (roundOf(run.task,unit.key) + 1)
+  // A person accepted that nothing had to change: another round would only repeat it.
+  if (run.status === 'completed' && run.noChange && !pr && !unit.targets.length)
+    return ask('Se aceptó que no hacía falta ningún cambio, así que no hay PR.','Cierra el issue o mueve su tarjeta.')
   // Only excluded pull requests are still open: they are waited for, with no round for them.
   if (run.status === 'completed' && !unit.targets.length && unit.open.length) return null
   // What was merged of the issue, when the rest is still to be done.
@@ -1353,6 +1386,11 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
       'Acepta la acción pendiente de la tarea ' + run.task + ' en Crew. La etapa continúa sola.' :
       'Abre la tarea ' + run.task + ' en Crew y revisa qué autorización falta. Si una etapa anterior no informó ' +
         'repositorios válidos, relánzala desde esa etapa.')
+  // No agent can fix the base from the task's copy. A person who says it is done has the check run again.
+  if (baseHeld(run)) return memory.recheck?.[unit.key] === run.jobId
+    ? {type:'retry',key:unit.key,task:run.task,attemptId:run.jobId,head,signature:run.reason + '|base|' + head}
+    : ask(atWord(unmarked(String(run.blockedReport ?? run.handoff).replace(/\s*CREW_RESULT:[^]*$/,'')),400),
+      'Corrige la base del proyecto y pulsa «Ya lo hice, continuar», o reintenta la tarea ' + run.task + ' en Crew.')
   // Retrying, restarting or unblocking would spend more, so only a person continues it.
   if (limitReasons.includes(run.reason)) return ask(reasonText(run) +
     (run.limit ? ' Tokens usados: ' + run.limit.used + '. Permitidos: ' + run.limit.cap + '.' : ''),
@@ -1364,6 +1402,8 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (seen >= 2) return ask('Se repite sin avanzar. ' + reasonText(run),lookStep(run))
   if (seen === 0 && blocked) {
     if (exhausted(2)) return spent(run)
+    const explanation = run.blockedReport ?? String(run.handoff ?? '').slice(-2000)
+    const lastMessage = String(run.handoff ?? '').slice(-2000)
     const manual = (proposals ?? []).filter(item => item.kind === 'manual' && item.status === 'proposed' &&
       item.task === run.task && item.createdBy?.session === run.task).slice(0,3)
     return {type:'unblock',key:unit.key,task:run.task,attemptId:run.jobId,head,signature,
@@ -1373,7 +1413,9 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
         ...(many ? {prs:reads.map(item => ({repository:config.board.owner + '/' + item.repo,number:item.number,head:item.pr?.head,
           branch:item.pr?.headRef}))} : {}),
         stage:run.steps[run.step - 1].status,stageInstruction:run.steps[run.step - 1].instruction,
-        blockedExplanation:run.blockedReport ?? String(run.handoff ?? '').slice(-2000),
+        stopReason:plain(run.reason,300),blockCode:run.timeline?.findLast(event => event.event === 'blocked')?.blockCode ?? '',
+        blockedExplanation:explanation,
+        ...(lastMessage && lastMessage !== explanation ? {lastMessage:redact(lastMessage)} : {}),
         requests:manual.map(({title,why,payload,expectedProof}) => ({title,why,instructions:payload?.instructions,expectedProof}))}}
   }
   if (exhausted(1)) return spent(run)
@@ -1466,6 +1508,9 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       memory = await readMemory(state)
       if (memory.error?.until > now()) return
       const flows = await readFlows(state)
+      // Before deciding: whether the fixes tried earlier got their stage past its block.
+      await settleTrials({state,trials:memory.trials,flows,read:readJson,now:now()})
+        .catch(fallback('autopilot case memory'))
       const names = await readdir(requestPath(state)).catch(() => [])
       const requests = names.filter(name => name.endsWith('.json')).map(name => ({key:name.slice(0,-5),name}))
       const shape = JSON.stringify(flows.map(run => [run.task,run.status,run.step,run.jobId]))
@@ -1647,6 +1692,23 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     // A flow that waited for CI may have gone on since the decision.
     const later = () => { cache.at = 0; log('otro flujo volvió a trabajar, se espera'); memory.view.now = null }
     if ((await readFlows(state)).some(agentAtWork)) return later()
+    // Said once while it lasts: every pass comes back to the same action until there is room.
+    const short = error => {
+      if (!memory.lowDisk) log(error.message)
+      memory.lowDisk = true
+      // The unblock job's answer is read again on a later pass: its retry is still owed.
+      if (action.job) memory.current = {...memory.current,key,job:action.job}
+      memory.failed = {message:plain(key + ': ' + error.message,320),pass:memory.passes + 1}
+      memory.view.now = null
+    }
+    // Before anything: a restart discards the flow first. Too little disk is not an attempt.
+    if (action.type === 'start' || action.type === 'restart') {
+      try { await requireStartSpace(state) }
+      catch (error) {
+        if (error.code !== 'low_disk') throw error
+        return short(error)
+      }
+    }
     const count = (by = 1) => {
       const id = key + '@' + action.head
       memory.attempts[id] = (memory.attempts[id] ?? 0) + by
@@ -1664,13 +1726,15 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       if (action.type === 'start') { await launch(action.task); log('flujo iniciado (' + action.task + ')') }
       else if (action.type === 'retry') {
         await api.retryFlow({state,task:action.task,attemptId:action.attemptId,source:'autopilot',alone:true})
+        if (action.trial) memory.trials[key] = action.trial
         log('etapa reintentada')
       } else if (action.type === 'restart') {
         await api.discardFlow({state,task:action.task,attemptId:action.attemptId,source:'autopilot'})
         await launch(action.task)
         log('flujo reiniciado con los hallazgos anteriores')
       } else if (action.type === 'unblock') {
-        memory.current.job = {id:null,attemptId:action.attemptId,commands:action.commands,data:action.data,proposals:action.proposals}
+        const data = await blockEvidence(action)
+        memory.current.job = {id:null,attemptId:action.attemptId,commands:action.commands,data,proposals:action.proposals}
         await save()
         // Under the claim of the task too: a person's stop is seen here, or comes once the job exists and ends it.
         const job = await withTaskClaim(state,':reserve',() => withTaskClaim(state,action.task,async () => {
@@ -1683,6 +1747,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         log('un agente intenta destrabarla')
       }
       memory.started = {task:action.task,pass:memory.passes + 1}
+      delete memory.lowDisk
       if (action.type !== 'unblock') {
         delete memory.rework[key]
         await started(memory,config,cards,key)
@@ -1693,12 +1758,26 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       if (action.type === 'unblock') memory.current.job = null
       // Something else took the turn: not an attempt, and it is tried again.
       if (error.turn) { count(-1); return later() }
+      if (error.code === 'low_disk') { count(-1); return short(error) }
       const text = 'no se pudo ' + ({start:'iniciar',retry:'reintentar',restart:'reiniciar',unblock:'destrabar'})[action.type] + ': ' + error.message
       log(text)
       memory.failed = {message:plain(key + ': ' + text,240),pass:memory.passes + 1}
       memory.view.now = null
     }
     cache.at = 0
+  }
+
+  // What the unblock job is given besides the decision's facts: the failed check of the blocked Factory attempt and
+  // earlier cases. Neither being unreadable stops the job.
+  async function blockEvidence({task,attemptId,data}) {
+    const run = (await readFlows(state)).find(item => item.task === task)
+    const factory = run?.steps[run.step - 1]?.engine === 'factory'
+    const snapshot = factory ? await readSnapshot(state,task).catch(() => null) : null
+    const failure = snapshot?.checkFailure && ownSnapshot(run,snapshot) && snapshot.attemptId === attemptId &&
+      snapshot.checkFailure
+    const cases = chooseCases(await readCases(state,readJson),data).map(caseView)
+    return {...data,...(failure ? {checkFailure:{checkNumber:failure.checkNumber,...checkOutputView(failure)}} : {}),
+      ...(cases.length ? {cases} : {})}
   }
 
   // The card says the task started as soon as it does, not at the next read of the board.

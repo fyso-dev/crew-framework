@@ -102,6 +102,27 @@ test('real CLI exports a deterministic portable proposal, preview maps the desti
   assert.deepEqual(parse(join(state,'workflow.json')).flowPolicy.agentCommands,['npm test'])
 })
 
+test('plan approval defaults stay local: export omits them and a profile carrying one is refused', t => {
+  const {source,state} = fixture(t)
+  const task = {scope:{allow:['src/**'],protected:['package.json']},checks:[['npm','test']]}
+  const pair = planApproval => ({...(planApproval && {planApproval}),task,
+    pullRequest:{...(planApproval && {planApproval}),task:{...task,pullRequest:pullRequestPolicy(),workflow:{flow:validation()}}}})
+  for (const config of [planApproval => pair(planApproval),planApproval => ({repositories:{'example/app':pair(planApproval)}})]) {
+    write(join(state,'factory.json'),config('automatic'))
+    const profile = exportProfile(source,framework)
+    assert.deepEqual(profile.configuration['factory.json'],config())
+    assert.ok(profile.omissions.includes('factory.json: planApproval'))
+    const factory = config()
+    for (const owner of [factory.repositories?.['example/app'] ?? factory,(factory.repositories?.['example/app'] ?? factory).pullRequest]) {
+      const carried = structuredClone(profile)
+      owner.planApproval = 'automatic'
+      carried.configuration['factory.json'] = factory
+      assert.throws(() => validateProfile(carried,framework),/Invalid native/)
+      delete owner.planApproval
+    }
+  }
+})
+
 test('accidentally moving staged files into live state does not discover or configure roles or Factory resources', async t => {
   const {root,source,dest} = fixture(t)
   const profile = exportProfile(source,framework)

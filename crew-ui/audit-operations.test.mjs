@@ -92,6 +92,16 @@ test('caps files per directory in name order and discloses omitted records',asyn
   assert.deepEqual(sanitizeOperations(summary),summary)
 })
 
+test('the two archive folders share one entry budget',async t => {
+  const {root,put} = fixture(t)
+  for (let i=0; i<2000; i++) put('flows-archive/past.json.archived-'+i,run('past'))
+  put('flows/completed/past-1.json',run('past',30))
+  const summary = await readOperations(root)
+  assert.equal(summary.archived.unreadable,1)
+  assert.equal(summary.archived.runs,1)
+  assert.deepEqual(sanitizeOperations(summary),summary)
+})
+
 test('an archive has a separate byte budget and never consumes the live allowance',async t => {
   const {root,put} = fixture(t)
   const padding = ' '.repeat(2*1024*1024-1024)

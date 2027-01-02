@@ -2,7 +2,9 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, resolve, sep } from 'node:path'
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
-import { validateRolePrompts } from './agent-process.js'
+import { noChangeMarker, validateRolePrompts } from './agent-process.js'
+import { checkOutputCollector } from './check-output.js'
+import { plainOutput, redactOutput } from './redact.js'
 import { validateDelivery } from './delivery.js'
 import { validatePullRequest } from './pull-request.js'
 import { createWorkspace } from './git.js'
@@ -32,7 +34,14 @@ function validate(task) {
   if (!Array.isArray(task.checks) || !task.checks.length || !task.checks.every(validCommand)) {
     throw new Error('Expected at least one command in task.checks')
   }
+  if (task.setup !== undefined &&
+      (!Array.isArray(task.setup) || !task.setup.length || !task.setup.every(validCommand))) {
+    throw new Error('task.setup debe ser una lista no vacía de comandos')
+  }
 }
+
+// Setup and checks decide what a worker may not edit.
+export const controlCommands = ({ setup = [], checks }) => [...setup, ...checks]
 
 export class ScopeError extends Error {
   constructor(files) {
@@ -165,10 +174,12 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
   const captures = []
   // Each stream keeps its own tail, so the other one cannot push an npm error out of it.
   const tails = new Map()
+  const collector = checkOutputCollector()
   for (const stream of [child.stdout, child.stderr]) {
     if (collectOutput) {
       let startsMidLine = false
       const capture = text => {
+        if (repairChecks) collector.add(stream, text)
         tails.set(stream, ((tails.get(stream) ?? '') + text).slice(-4097))
         captures.push({ stream, output: text, startsMidLine })
         startsMidLine = !text.endsWith('\n')
@@ -194,12 +205,14 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
   control?.signal.throwIfAborted()
   const output = captures.map(chunk => chunk.output).join('')
   // A numeric exit from the guard itself is not an exit from the check.
-  return { code, signal, error, output, captures, tails: [...tails.values()], reported: child.exitCode === null }
+  return { code, signal, error, output, captures, tails: [...tails.values()], reported: child.exitCode === null,
+    failureOutput: () => collector.result([child.stdout, child.stderr]) }
 }
 
 export function resolveTask(task) {
   validate(task)
-  const { id, title, files, checks } = task
+  const { id, title, files, checks, setup } = task
+  if (task.workflow === undefined && setup !== undefined) throw new Error('setup requires a workflow')
   const rolePrompts = validateRolePrompts(task.rolePrompts)
   const { context } = task
   if (context !== undefined &&
@@ -240,13 +253,16 @@ export function resolveTask(task) {
     }
   }
   const { provider, model } = workflow.worker
-  return { id, title, files, checks, provider, model, workflow, ...instructions, ...(delivery && { delivery }), ...(pullRequest && { pullRequest }) }
+  return {
+    id, title, files, checks, ...(setup && { setup }), provider, model, workflow, ...instructions,
+    ...(delivery && { delivery }), ...(pullRequest && { pullRequest }),
+  }
 }
 
 export function logPlan(task, log) {
-  const { title, files, checks, provider, model, network, workflow, delivery, pullRequest } = task
+  const { title, files, checks, setup, provider, model, network, workflow, delivery, pullRequest } = task
   log({
-    type: 'plan', title, files, checks, provider, model, ...(network !== undefined && { network }),
+    type: 'plan', title, files, checks, ...(setup && { setup }), provider, model, ...(network !== undefined && { network }),
     ...(workflow && { workflow }), ...(delivery && { delivery }), ...(pullRequest && { pullRequest }),
   })
 }
@@ -265,9 +281,43 @@ export function scopeGuard(workspace, allowed, checkInterruption = () => {}) {
   }
 }
 
+// The worker's last message, fit to be recorded: redacted before it is cut.
+export function workerExplanation(message) {
+  if (typeof message !== 'string') return
+  const text = redactOutput(plainOutput(message)).replace(/\s+/g, ' ').trim()
+  return text.length > 1000 ? text.slice(0, 999) + '…' : text || undefined
+}
+
+// The evidence above a final CREW_NO_CHANGE_NEEDED line. Without evidence it declares nothing.
+export function noChangeEvidence(message) {
+  if (typeof message !== 'string') return
+  const lines = message.trimEnd().split(/\r?\n/)
+  if (lines.pop()?.trim() !== noChangeMarker) return
+  return workerExplanation(lines.join('\n'))
+}
+
+// An empty result keeps its prefix and shows what the worker, or each worker, said last.
+export function noChangesError(...messages) {
+  const said = messages.map(({ stage, explanation } = {}) => explanation &&
+    (stage ? 'Etapa "' + stage + '": ' : '') + '«' + explanation + '»').filter(Boolean)
+  return new Error('No changes to review' + (said.length ? '. Último mensaje del worker: ' + said.join(' ') : ''))
+}
+
+// The page shows this message as it is, so it uses neutral Spanish and names no command.
+export function noChangeMessage(evidence) {
+  return 'El worker indica que no hace falta ningún cambio y espera la decisión de una persona. Evidencia: «' + evidence + '».'
+}
+
+// The page shows this message as it is, so it uses neutral Spanish and names no command.
+export function idleWorkerMessage(explanation) {
+  return 'El worker no cambió nada después del control fallido, así que los controles no se repitieron. ' +
+    (explanation ? 'Explicación del worker: «' + explanation + '». ' : 'El worker no dio ninguna explicación. ') +
+    'Al reanudar, los controles se repiten sin lanzar otro worker.'
+}
+
 export async function runWorker({ task, cwd, agent, log, control, reservation, scope }) {
   try {
-    await agent({ cwd, task: structuredClone(task), log, control, reservation })
+    return await agent({ cwd, task: structuredClone(task), log, control, reservation })
   } finally {
     try {
       reservation?.reconcile()
@@ -282,6 +332,51 @@ function writtenSince(before, after) {
   const stamps = ({ files, stamps }) => new Map(files.map((file, index) => [file, String(stamps?.[index])]))
   const [first, last] = [stamps(before), stamps(after)]
   return [...new Set([...first.keys(), ...last.keys()])].filter(file => first.get(file) !== last.get(file))
+}
+
+// Installs what the checks need, once per worktree, before any worker or check.
+// It is not review evidence. Returns why it failed, or nothing.
+export async function ensureSetup({
+  state, store, log, control, checkInterruption = () => {}, scope, runCheck = action => action(),
+}) {
+  const { task, workspace } = state
+  if (!task.setup || state.setupReady) return
+  const guard = scope ?? scopeGuard(workspace, new Set(task.files), checkInterruption)
+  const before = captureCandidate(workspace)
+  for (const [index, command] of task.setup.entries()) {
+    checkInterruption()
+    log({ type: 'activity', message: 'Preparando el worktree: comando de setup ' + (index + 1) })
+    const { code, signal, error, tails, reported, failureOutput } = await runCheck(() => {
+      checkInterruption()
+      return check(workspace.cwd, command, control, true, true)
+    })
+    const name = 'El comando de setup ' + (index + 1)
+    const after = captureCandidate(workspace)
+    const written = writtenSince(before, after)
+    if (written.length || before.candidate.digest !== after.candidate.digest) {
+      return {
+        commandNumber: index + 1,
+        message: name + ' modificó archivos versionados o no ignorados: ' +
+          (written.slice(0, 10).join(', ') || 'el índice de Git') + (written.length > 10 ? ' y otros' : '') +
+          '. Restaura esos archivos y ajusta el comando para que no escriba en ellos.',
+      }
+    }
+    guard.verify()
+    if (error || signal || !reported || code !== 0) {
+      const environment = environmentCode(tails)
+      return {
+        commandNumber: index + 1,
+        ...(Number.isInteger(code) && code !== 0 && { exitCode: code }),
+        ...(environment ? { environment } : failureOutput()),
+        message: name + (error ? ' no se pudo ejecutar (' + error + ')'
+          : signal ? ' terminó con la señal ' + signal
+            : !reported ? ' no terminó' : ' salió con código ' + code) +
+          (environment ? ' por un problema del entorno (npm ' + environment + ': dependencias, red o autenticación)' : '') + '.',
+      }
+    }
+  }
+  state.setupReady = true
+  store.save(state)
 }
 
 // A pull request is judged as it is, so a person needs to know which check writes to it.
@@ -320,7 +415,7 @@ export async function runChecks({
       scope.verify()
       onCheckBoundary?.(scope.ancestors())
     }
-    const { code, signal, error, output, captures, tails, reported } = result
+    const { code, signal, error, output, captures, tails, reported, failureOutput } = result
     const checked = snapshot(workspace, allowed, log)
     try {
       requireSameCandidate(expected, checked)
@@ -338,7 +433,8 @@ export async function runChecks({
             return {
               checkFailure: {
                 checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed, workspace.cwd),
-                ...(environment && { environment }),
+                // An environment failure already has its cause, so its output is not recorded.
+                ...(environment ? { environment } : failureOutput()),
               },
               expected,
             }
@@ -362,15 +458,24 @@ export async function runChecks({
 
 export async function runAttempt({
   task, workspace, agent, log, control, checkInterruption = () => {},
-  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck,
+  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck, failedCandidate, explainEmpty = true,
 }) {
   const allowed = new Set(task.files)
   checkInterruption()
   const scope = scopeGuard(workspace, allowed, checkInterruption)
   const reservation = onExecuting?.(scope.fingerprint(), scope.ancestors())
-  await runWorker({ task, cwd: workspace.cwd, agent, log, control, reservation, scope })
+  const message = await runWorker({ task, cwd: workspace.cwd, agent, log, control, reservation, scope })
   onVerifying?.(scope.ancestors())
   const expected = snapshot(workspace, allowed, log)
+  // The same content would fail the same check again.
+  if (failedCandidate && expected.candidate.digest === failedCandidate.digest) {
+    return { unchanged: true, expected, explanation: workerExplanation(message) }
+  }
+  if (!expected.files.length && !task.pullRequest) {
+    const evidence = task.allowNoChange && noChangeEvidence(message)
+    if (evidence) return { noChange: true, expected, evidence }
+    throw noChangesError(explainEmpty ? { explanation: workerExplanation(message) } : undefined)
+  }
   return runChecks({
     task, workspace, expected, scope, log, control, checkInterruption, onCheckBoundary, repairChecks, runCheck,
   })

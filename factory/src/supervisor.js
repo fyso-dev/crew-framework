@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
+import { checkOutput } from './check-output.js'
 import { assignFindings, blockLayout, BlockStop, integrator, requireLaunchBudget, runBlocks } from './block-runner.js'
 import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { contextCompressionThreshold, summarizeContext } from './context-compression.js'
 import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
+import { requireFactorySpace } from './disk-space.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { ensureSetup, environmentMessage, idleWorkerMessage, noChangeMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
 import { enterStage, flowStage, initialFlowState, pauseIfTouched, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
@@ -20,7 +22,9 @@ import { ProviderError } from './provider-error.js'
 import { BusyError, runState } from './run-state.js'
 import { scopeBaselineChanged, startScopeMonitor } from './scope-monitor.js'
 
-export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false }) {
+export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false, spaceChecked = false }) {
+  // The queue checks before it reserves the run.
+  if (!spaceChecked) requireFactorySpace(root)
   const store = runState(directory, task.id)
   return store.withOwner(async () => {
     if (store.read() || hasEvents(directory, task.id)) {
@@ -40,7 +44,10 @@ export async function startRun({ directory, root, task, agent, deferInspection, 
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
     // The architecture of a pull request comes from the base it branched from, not from its own changes.
-    state.task.architecture = pinnedArchitecture(root, task.pullRequest?.source.mergeBase ?? workspace.base)
+    const architecture = pinnedArchitecture(root, task.pullRequest?.source.mergeBase ?? workspace.base)
+    // Publishing without a person compares this state in memory with its saved copy, which drops undefined fields.
+    if (architecture === undefined) delete state.task.architecture
+    else state.task.architecture = architecture
     if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)
@@ -285,6 +292,7 @@ export async function resumeRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
   const requested = await store.readForResume()
   if (!requested) throw new Error('No hay estado de supervisión para esa ejecución')
+  requireFactorySpace(root)
   return store.withOwner(async () => {
     const state = knownState(store)
     // Status can record a crash without advancing the supervisor attempt.
@@ -354,6 +362,11 @@ export async function resumeRun({ directory, root, id, agent }) {
       }
       const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
       if (outside.length) throw new ScopeError(outside)
+      // What a failed setup left behind must not become part of the candidate.
+      if (state.outcome?.reason === 'setup-failed' && !state.workerAttempts && !state.task.pullRequest &&
+          changedFiles(state.workspace).length) {
+        throw new Error('El worktree tiene cambios que dejó el setup. Restáuralos antes de retomar.')
+      }
     }
     // A review only judges what passed the checks. Any other content in scope goes
     // back to them, with no worker.
@@ -426,7 +439,7 @@ export async function resumeRun({ directory, root, id, agent }) {
       }
       stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
       enterStage(state.flow, stage.id)
-      for (const field of ['rejected', 'exhausted', 'feedback', 'candidate', 'checked']) delete state.flow[field]
+      for (const field of ['rejected', 'exhausted', 'feedback', 'failedCheck', 'candidate', 'checked']) delete state.flow[field]
     }
     if (!flow && !evidence && !pendingRecheck(state) && state.task.workflow &&
         state.workerAttempts >= state.task.workflow.maxAttempts) {
@@ -454,6 +467,7 @@ function requireCleanWorkspace(workspace) {
 export async function approveRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
   knownState(store)
+  requireFactorySpace(root)
   return store.withOwner(async () => {
     const state = knownState(store)
     if (state.phase !== 'awaiting-approval' || !state.plan) {
@@ -478,14 +492,40 @@ export async function approveRun({ directory, root, id, agent }) {
   }, { execution: true })
 }
 
+const awaitsNoChange = state => state.phase === 'paused' && state.outcome?.reason === 'no-change-needed'
+
 export async function rejectRun(directory, id) {
   const store = runState(directory, id)
   knownState(store)
   return store.withOwner(async () => {
     const state = knownState(store)
-    if (state.phase !== 'awaiting-approval') throw new Error('La ejecución no tiene un plan pendiente de aprobación')
+    const noChange = awaitsNoChange(state)
+    if (state.phase !== 'awaiting-approval' && !noChange) {
+      throw new Error('La ejecución no tiene un plan pendiente de aprobación')
+    }
     reconcileEventTail(directory, id)
-    logOutcome(state, store, continueRun(directory, id), { type: 'failed', message: 'Plan rechazado por el operador' })
+    logOutcome(state, store, continueRun(directory, id), {
+      type: 'failed', message: noChange ? 'El operador no aceptó terminar sin cambios' : 'Plan rechazado por el operador',
+    })
+  }, { execution: true })
+}
+
+// A person accepts that the requirement needs no change. Nothing is recorded as checked or reviewed, and nothing is published.
+export async function acceptRun(directory, root, id) {
+  const store = runState(directory, id)
+  knownState(store)
+  return store.withOwner(async () => {
+    const state = knownState(store)
+    if (!awaitsNoChange(state)) throw new Error('La ejecución no espera que se acepte un resultado sin cambios')
+    reconcileEventTail(directory, id)
+    verifyWorkspace(root, state.workspace)
+    const { candidate, files } = captureCandidate(state.workspace)
+    if (files.length) throw new Error('El worktree ya tiene cambios, así que no se puede aceptar: ' + files.join(', '))
+    const { evidence } = state.outcome
+    const { cwd, branch } = state.workspace
+    const log = continueRun(directory, id)
+    log({ type: 'no-change-accepted', evidence })
+    logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate, noChange: true, evidence })
   }, { execution: true })
 }
 
@@ -569,11 +609,11 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       store.save(state)
     },
   }
-  function requestStop(reason, message, files) {
+  function requestStop(reason, message, files, check) {
     if (abort.signal.aborted) return
     if (files) log({ type: 'out-of-scope', files })
     log({ type: 'pause-requested', reason, message })
-    abort.abort({ reason, message })
+    abort.abort({ reason, message, check })
   }
   const stopBlock = () => requestStop(block.signal.reason.reason, block.signal.reason.message)
   function checkInterruption() {
@@ -740,6 +780,16 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     if (workflow?.mode === 'supervised' && !operatorApproved) return awaitApproval()
     const layout = remoteRepair ? undefined : blockLayout(task, state.plan)
     const parallel = layout?.mode === 'parallel'
+    // Before the monitor: a setup that writes is reported as such, not as a scope violation.
+    const failure = await ensureSetup({ state, store, log, control, checkInterruption, runCheck: block?.runCheck })
+    if (failure) {
+      logOutcome(state, store, log, {
+        type: 'paused', reason: 'setup-failed', ...failure, cwd: workspace.cwd,
+        message: failure.message + (block ? ' Retoma la ejecución para repetirlo.'
+          : ' Usa crew ' + (remoteRepair ? 'repair ' : 'resume ') + task.id + ' para repetirlo.'),
+      })
+      return 1
+    }
     watchScope()
     while (true) {
       checkInterruption()
@@ -784,13 +834,22 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
               validSessionId(event.sessionId)) workerSessionId = event.sessionId
           log(event)
         }
+        // Only a first pass over the requirement may end with nothing to change.
+        if (workflow && !block && !remoteRepair && !inBlocks && !task.pullRequest &&
+            !attemptTask.checkFeedback && !attemptTask.reviewFeedback) attemptTask.allowNoChange = true
+        // Confirming the launch drops the pending repair, so it is kept for the comparison.
+        const repairing = state.pendingCheckRepair
         checked = await runAttempt({
           task: attemptTask, workspace, log, control, checkInterruption,
+          // Only a worker that really runs to fix a check can leave the candidate idle.
+          failedCandidate: recheck ? undefined : repairing?.expected.candidate,
           agent: recheck ? async () => {} : inBlocks ? ({ reservation }) => runBlocks({
             root, store, state, layout, agent, log, control, reservation, context: roleTask.context,
           }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
           runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
+          // A block keeps the plain message.
+          explainEmpty: !block && !inBlocks,
           onExecuting(scopeBaseline, scopeAncestors) {
             // No worker is launched, so there is nothing to reserve.
             if (recheck) {
@@ -836,9 +895,31 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         if (persistentWorker && workerSessionId) {
           state.workerSession = {
             id: workerSessionId, attempt: state.workerAttempts, provider: worker.provider, model: worker.model,
-            workspace, workspaceIdentity, candidate: checked.checkFailure ? checked.expected.candidate : checked.candidate,
+            workspace, workspaceIdentity, candidate: checked.expected?.candidate ?? checked.candidate,
           }
           store.save(state)
+        }
+        if (checked.noChange) {
+          const { expected: { candidate }, evidence } = checked
+          logOutcome(state, store, log, {
+            type: 'paused', reason: 'no-change-needed', attempt: state.workerAttempts, candidate, evidence,
+            cwd: workspace.cwd, message: noChangeMessage(evidence),
+          })
+          return 1
+        }
+        if (checked.unchanged) {
+          const { expected: { candidate }, explanation } = checked
+          const { feedback } = repairing
+          const { checkNumber, exitCode } = feedback
+          delete state.pendingCheckRepair
+          // A resume repeats the checks of this candidate without a worker.
+          state.environmentCheck = candidate
+          store.save(state)
+          logOutcome(state, store, log, {
+            type: 'paused', reason: 'worker-no-changes', attempt: state.workerAttempts, checkNumber, exitCode,
+            candidate, ...checkOutput(feedback), cwd: workspace.cwd, message: idleWorkerMessage(explanation),
+          })
+          return 1
         }
         if (checked.checkFailure) {
           const { checkFailure: feedback, expected } = checked
@@ -867,11 +948,11 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           failures.push(failure)
           state.pendingCheckRepair = { feedback, expected, repeated }
           store.save(state)
-          log({ type: 'check-failed', ...failure, message })
+          log({ type: 'check-failed', ...failure, ...checkOutput(feedback), message })
           if (remoteRepair || repeated || state.workerAttempts >= workflow.maxAttempts) {
             const reason = remoteRepair ? 'repair-check-failed' : repeated ? 'check-repeated' : 'check-exhausted'
             logOutcome(state, store, log, {
-              type: 'paused', reason, ...failure, cwd: workspace.cwd,
+              type: 'paused', reason, ...failure, ...checkOutput(feedback), cwd: workspace.cwd,
               message: message + (remoteRepair ? '. La reparación requiere intervención.' : repeated ? '. El mismo candidato volvió a fallar.' :
                 '. Se alcanzó el límite de intentos del worker.'),
             })
@@ -942,7 +1023,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
   } catch (error) {
     if (error instanceof ScopeError) pauseForScope(error.files)
-    else if (error instanceof BlockStop) requestStop(error.reason, error.message)
+    else if (error instanceof BlockStop) requestStop(error.reason, error.message, undefined, error.check)
     else if (!abort.signal.aborted && state.workspaceReady) {
       try {
         const outside = changedFiles(workspace).filter(file => !allowed.has(file))
@@ -952,8 +1033,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       }
     }
     if (abort.signal.aborted) {
-      const { reason, message } = abort.signal.reason
-      logOutcome(state, store, log, { type: 'paused', reason, message })
+      const { reason, message, check } = abort.signal.reason
+      logOutcome(state, store, log, { type: 'paused', reason, ...check, message })
       return reason === 'operator' ? 0 : 1
     }
     if (workerStatus === 'launching') {

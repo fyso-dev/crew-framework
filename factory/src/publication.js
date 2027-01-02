@@ -24,6 +24,8 @@ export const initialPublication = {
 }
 
 export function publicationStatus(state) {
+  // A run accepted without changes has nothing to publish.
+  if (state?.outcome?.noChange) return
   const pullRequest = state?.task?.pullRequest
   if (pullRequest) {
     // Only approved fixes with push enabled are published.

@@ -10,8 +10,8 @@ const posix = file => file.split(sep).join('/')
 const find = patterns => globSync(patterns, { cwd: root }).map(posix).sort()
 
 // Lines that an agent writes in its answer, matched by Crew. They are not environment variables.
-const markers = new Set(['CREW_ACTION', 'CREW_APPROVAL_GRANT', 'CREW_APPROVAL_REQUEST', 'CREW_BASE', 'CREW_EVIDENCE',
-  'CREW_PLAN_BEGIN', 'CREW_PLAN_END', 'CREW_PLAN_READY', 'CREW_RESULT', 'CREW_SMALL_FIX', 'CREW_WAIT_CI'])
+const markers = new Set(['CREW_ACTION', 'CREW_APPROVAL_GRANT', 'CREW_APPROVAL_REQUEST', 'CREW_BASE', 'CREW_CASE', 'CREW_EVIDENCE',
+  'CREW_NO_CHANGE_NEEDED', 'CREW_PLAN_BEGIN','CREW_PLAN_END', 'CREW_PLAN_READY', 'CREW_RESULT', 'CREW_SMALL_FIX', 'CREW_WAIT_CI'])
 
 test('every guide is reachable from the documentation index', () => {
   const seen = new Set(['docs/INDEX.md'])

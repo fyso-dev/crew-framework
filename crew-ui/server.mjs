@@ -1182,7 +1182,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           const {task,attemptId,id,digest,decision,comment = ''} = body
           if (typeof task !== 'string' || !identityPattern.test(task) || typeof attemptId !== 'string' || !uuidPattern.test(attemptId) ||
               typeof id !== 'string' || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) ||
-              !['approve','reject','pause','resume'].includes(decision) || typeof comment !== 'string' || comment.length > 500)
+              !['approve','accept','reject','pause','resume'].includes(decision) || typeof comment !== 'string' || comment.length > 500)
             return json(400, {error:'Pedido, intento, comentario o decisión inválidos.'})
           try { return json(200, await flowApi.decideFactory({state,task,attemptId,id,digest,decision,comment,person:person?.user})) }
           catch { return json(409, {error:'No se pudo registrar la decisión. Revisa si cambió el plan o la etapa.'}) }

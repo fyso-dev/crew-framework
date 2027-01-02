@@ -18,7 +18,7 @@ const id = value => typeof value === 'string' && /^(?:lab-)?[a-f0-9-]{36}$/.test
 const pick = (value, allowed) => allowed.includes(value) ? value : null
 const usage = row => ({ input: number(row.input), cached: number(row.cached), output: number(row.output), usd: number(row.usd) })
 const reasons = ['accepted', 'acceptance-failed', 'not-started', 'timeout', 'unconfirmed', 'evidence-unavailable',
-  'review-exhausted', 'check-exhausted', 'check-repeated', 'run-unconfirmed', 'dispatch-unconfirmed',
+  'review-exhausted', 'check-exhausted', 'check-repeated', 'worker-no-changes', 'no-change-needed', 'run-unconfirmed','dispatch-unconfirmed',
   'workspace-mismatch', 'delivery-unconfirmed', 'acceptance-unconfirmed', 'recovery-unconfirmed', 'authentication', 'model-unavailable',
   'quota', 'transport', 'unsupported-cli', 'provider-configuration', 'provider-filesystem', 'provider-exit', 'provider-changed', 'invalid-edits', ...errors]
 

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { resolveTask } from './engine.js'
+import { controlCommands, resolveTask } from './engine.js'
 import { validateDelivery } from './delivery.js'
 import { readGitHubProject, validateGitHubProject } from './github-project.js'
 import { IssueScopeError, resolveIssueFiles, validateScope } from './issue-scope.js'
@@ -179,6 +179,7 @@ export function taskPolicy(template) {
   for (const field of ['mode', 'planner', 'worker', 'reviewer', 'maxAttempts', 'blocks', 'flow']) {
     if (workflow[field] !== undefined) policy.workflow[field] = workflow[field]
   }
+  if (Object.hasOwn(template, 'setup')) policy.setup = template.setup
   if (Object.hasOwn(template, 'persistCodexSessions')) policy.persistCodexSessions = template.persistCodexSessions
   if (Object.hasOwn(template, 'rolePrompts')) policy.rolePrompts = template.rolePrompts
   if (Object.hasOwn(template, 'context')) policy.context = template.context
@@ -236,7 +237,7 @@ export function readInbox(root, config, base = 'HEAD', { issueNumber } = {}) {
     let files = policy.files
     if (scope && criteria.length) {
       try {
-        files = resolveIssueFiles({ root, base, scope, checks: policy.checks, body })
+        files = resolveIssueFiles({ root, base, scope, checks: controlCommands(policy), body })
       } catch (error) {
         if (!(error instanceof IssueScopeError)) throw error
         console.error('Inbox: ' + key + ': ' + error.message)
