@@ -15,7 +15,7 @@ import {fetchBoardItems, fetchDeliveryPullRequest, fetchOpenPullRequests} from '
 import {designMessage} from './design-messages.mjs'
 import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
-import {flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
+import {agentAtWork, flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
 import {ticketPattern, writeJson} from './operator.mjs'
 import {git} from './placement.mjs'
 import {repositoryDefinitions} from './repository-plan.mjs'
@@ -495,6 +495,8 @@ async function tryTicket(turn, entry, ahead, gated = false) {
   const pull = openPulls.get(target.repo).find(pr => pr.head.toLowerCase() === 'feature/' + ticket.toLowerCase() ||
     [...pr.title.matchAll(ticketKeys)].some(match => match[0].toUpperCase() === ticket))
   if (pull) { drop('ya tiene el PR abierto ' + pull.url,card.url); return }
+  const wait = await anotherAtWork(turn,ticket)
+  if (wait) return wait
   const low = await lowDisk()
   if (low) return low
   const gate = gated ? {} : await baseGate(turn,ticket,repository,target.base)
@@ -513,19 +515,23 @@ async function tryTicket(turn, entry, ahead, gated = false) {
   const prompt = await readBrief(workspace,state,brief)
   const active = {kind:'ticket',ticket,repository,startedAt:new Date(now()).toISOString()}
   await save(state,statePath(state),{...data,active})
-  let started, refusal, reached = false
+  let started, refusal, atWork, reached = false
   const guard = autopilotGuard(state)
   try {
-    started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,
-      onWorktree:() => { reached = true },guard,env})
+    started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,alone:true,
+      besideQuestions:true,onWorktree:() => { reached = true },guard,env})
     // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
     const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
       started.createdAt >= active.startedAt
     // Any other run that was already there is another start's, and the feed does not take it over.
     if (started.existing && !ours) refusal = 'ya tiene un flujo en Crew'
     else if (!identity(started)) refusal = started.reason ?? started.stateLabel
-  } catch (error) { refusal = designMessage(error.message,'') || error.message }
-  if (guard.refused) return switchedOn(state,data)
+  } catch (error) {
+    if (error.turn) atWork = error.task
+    refusal = designMessage(error.message,'') || error.message
+  }
+  if (guard.refused) return withdraw(state,data,{result:'autopilot-on'})
+  if (atWork) return withdraw(state,data,{result:'in-progress',ticket:atWork})
   const others = (data.deferred ?? []).filter(item => item !== ticketMark(ticket))
   if (refusal === undefined) {
     data.active = {...active,createdAt:started.createdAt}
@@ -546,9 +552,20 @@ async function tryTicket(turn, entry, ahead, gated = false) {
 }
 
 /** Nothing ran: the intent is withdrawn and nothing is held against what was about to start. */
-async function switchedOn(state, data) {
+async function withdraw(state, data, result) {
   await save(state,statePath(state),{...data,active:null})
-  return {result:'autopilot-on'}
+  return result
+}
+
+/**
+ * The wait for the flow of another task that is at work, as one the autopilot left running, or null. It is asked before
+ * anything is checked or created; the reservation of the run asks again.
+ */
+async function anotherAtWork({state,now}, ticket) {
+  // A paused Factory stage keeps saying it runs, and waits for a person.
+  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item) &&
+    !item.factory?.decisions?.includes('resume'))
+  return run ? holding(state,run,now,{ticket:run.task}) : null
 }
 
 /** What starting the validation of this pull request gives, or nothing to go on with the next. */
@@ -597,6 +614,8 @@ async function tryPull(turn, {card,pr}) {
   const again = await readPullRequest(reference)
   if (again.head !== found.head || closed(again)) { drop('el PR cambió mientras se elegía'); return }
 
+  const wait = await anotherAtWork(turn,ticket)
+  if (wait) return wait
   const low = await lowDisk()
   if (low) return low
   const pullRequest = {repository:pr.repo,number:pr.number,url:pullUrl(pr.repo,pr.number)}
@@ -605,15 +624,19 @@ async function tryPull(turn, {card,pr}) {
   const active = {repository:pr.repo,number:pr.number,head:found.head,ticket,startedAt:new Date(now()).toISOString(),
     ...(prior ? {previous:identity(prior)} : {})}
   await save(state,statePath(state),{...data,active})
-  let started, refusal, reached = false
+  let started, refusal, atWork, reached = false
   const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
-      replaceCompleted:true,onWorktree:() => { reached = true },guard,env})
+      replaceCompleted:true,alone:true,besideQuestions:true,onWorktree:() => { reached = true },guard,env})
     // Without a run, as when the worktree could not be created, nothing started.
     if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
-  } catch (error) { refusal = designMessage(error.message,'') || error.message }
-  if (guard.refused) return switchedOn(state,data)
+  } catch (error) {
+    if (error.turn) atWork = error.task
+    refusal = designMessage(error.message,'') || error.message
+  }
+  if (guard.refused) return withdraw(state,data,{result:'autopilot-on'})
+  if (atWork) return withdraw(state,data,{result:'in-progress',ticket:atWork})
   const others = (data.deferred ?? []).filter(item => item !== pullMark(pr,found.head))
   if (refusal !== undefined && reached) {
     data.stuck = {repository:pr.repo,number:pr.number,head:found.head,ticket,reason:inert(refusal)}

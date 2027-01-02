@@ -651,9 +651,19 @@ const hasConversation = run => Boolean(run.timeline?.some(event => event.event =
 
 // An agent is at work, or about to be. A flow that waits for CI or for a person has none.
 export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
-const othersAtWork = async (state,task) => (await runs(state)).some(run => run.task !== task && agentAtWork(run))
-// Only the autopilot asks for this, and it reads `turn`: nothing was tried.
-const anotherWorking = () => Object.assign(Error('Another flow is working'), {code:'busy',status:409,turn:true})
+// With `besideQuestions`, a Factory stage that asks a person or is paused is not at work: its process is alive and its
+// record says running, but only a person can move it.
+async function otherAtWork(state,task,besideQuestions) {
+  for (const run of await runs(state)) {
+    if (run.task === task || !agentAtWork(run)) continue
+    const factory = besideQuestions ? await factoryView(state,run) : null
+    if (waitsForPerson(factory) || factory?.decisions.includes('resume')) continue
+    return run
+  }
+}
+// The autopilot and the feed ask for this, and read `turn`: nothing was tried. `task` is the flow at work.
+const anotherWorking = other =>
+  Object.assign(Error('Another flow is working'), {code:'busy',status:409,turn:true,task:other.task})
 
 // The line an autopilot flow's prompt carries the owner's note in. A retry whose note changed says the current one.
 export const noteLine = "The owner's note for this project: "
@@ -1019,11 +1029,12 @@ function checkPrompts(state, run, spec) {
   }
 }
 
-// A completed run may give way to a new validation. Follow-ups it has not scheduled yet would be lost with it.
+// A completed run may give way to a new validation. Follow-ups not yet dispatched would be lost with it:
+// a queued job is checked against this record when it runs.
 async function completedRun(state,task) {
   const run = await read(file(state,task))
   if (run?.task !== task || run.status !== 'completed') return null
-  if (run.completionJobs?.some(job => job.status === 'pending'))
+  if (run.completionJobs?.some(waiting))
     throw Error('The completed flow still has follow-up jobs to schedule. Try again in a moment.')
   return run
 }
@@ -1062,7 +1073,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 
 export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
-  alone = false, guard}) {
+  alone = false, besideQuestions = false, guard}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   await requireStartSpace(state)
@@ -1082,7 +1093,8 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       const reserved = await flowTaskKeys(state)
       if (reserved.has(task) && !replaced) throw Error('Task or session already reserved by a flow')
       // The autopilot runs one agent at a time.
-      if (alone && await othersAtWork(state,task)) throw anotherWorking()
+      const other = alone && await otherAtWork(state,task,besideQuestions)
+      if (other) throw anotherWorking(other)
       // A caller refuses here on what may have changed since it decided, as while a worktree was created.
       await guard?.({steps,after,plan:spec.plan,localStages})
       // Counted inside the reservation claim: two starts cannot both take the last place.
@@ -1218,7 +1230,8 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     delete run.undecided
     if (!alone) return enqueue(state, run, handoff, true)
     return withTaskClaim(state, ':reserve', async () => {
-      if (await othersAtWork(state,task)) throw anotherWorking()
+      const other = await otherAtWork(state,task)
+      if (other) throw anotherWorking(other)
       return enqueue(state, run, handoff, true)
     })
   })
@@ -1273,7 +1286,8 @@ async function relaunchBlocked(state,run,change,{current,taskTransitions,taskReq
   }
   if (!alone) return commit()
   return withTaskClaim(state, ':reserve', async () => {
-    if (await othersAtWork(state,run.task)) throw anotherWorking()
+    const other = await otherAtWork(state,run.task)
+    if (other) throw anotherWorking(other)
     return commit()
   })
 }

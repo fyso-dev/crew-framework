@@ -69,6 +69,14 @@ Going on after a broken login or a broken machine would only use up the list. No
 
 It is released when you retry or discard one of those runs, or edit `tickets.queue` in `.crew/pr-feed.json`. Pull requests are still validated meanwhile.
 
+## Before you enable the queue
+
+A queued run from start to end has not yet been proven with the real `bin/worktree`, SSH origins and a scheduled pass.
+
+- Each of the four repositories has a [declared base and one source checkout](#where-a-new-worktree-would-come-from).
+- `crew pr-feed --dry-run` names what you expect.
+- Take one listed ticket from start to finish before you list more.
+
 ## Run
 
 ```bash
@@ -83,7 +91,7 @@ crew pr-feed --state-root <workspace> --recheck   # repeat a failed check of the
 
 ## What a pass does
 
-1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`; an unreadable switch also waits for you, to repair or delete it. It does not follow the run it started either, which goes on by itself. The switch is read again where a run is reserved, so switching the [autopilot](autopilot.md) on while a worktree is created starts nothing, and the autopilot in turn takes nothing while a run of the feed is at work. Switching it off leaves its own flows running: the feed does not wait for those, nor does the autopilot ever retry or discard a run of the feed.
+1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`; an unreadable switch also waits for you, to repair or delete it. It does not follow the run it started either, which goes on by itself. The switch is read again where a run is reserved, so switching the [autopilot](autopilot.md) on while a worktree is created starts nothing, and the autopilot in turn takes nothing while a run of the feed is at work. Switching it off leaves its own flows running, and the feed [waits for them](#waiting-for-other-flows). The autopilot never retries or discards a run of the feed.
 2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked validation holds the feed until you retry or discard it; a blocked queued ticket does not, unless [the queue stops](#when-the-queue-stops). A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too, and so is a running one after 3 hours without any change in the run or in Factory's record of it: check that Crew is open.
 3. It reads the cards in the configured columns, open or closed, in column order and then board order. Their pull requests are the closing references and the links inside the `<!-- board-sync:pr -->` section of the issue.
 4. It drops, with its reason, every pull request that is closed, a draft, from a fork, in another repository, whose branch and title do not name exactly one `ETP-n`, or whose ticket has an unfinished flow.
@@ -91,6 +99,10 @@ crew pr-feed --state-root <workspace> --recheck   # repeat a failed check of the
 6. With no pull request to start, it takes the first ticket of the queue that can start.
 
 The board is read at most twice: the second read happens before the first start and serves the later cards.
+
+### Waiting for other flows
+
+The feed starts nothing while the flow of another task is starting, queued, running, advancing or stopping, whoever started it: the autopilot before it was switched off, or you by hand. It does not wait for a flow that is blocked, stopped, or waiting for CI or for a person. The pass reports `in-progress` with that task, before it checks or creates anything, and `--dry-run` says the same. It reports `needs-person` once that flow has not moved for the same time as a run of the feed. The question is asked again where the run is reserved, so a flow that starts while a worktree is created still comes first. The worktree stays for a later pass.
 
 ## When a start does not happen
 

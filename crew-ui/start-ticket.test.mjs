@@ -171,8 +171,10 @@ test('a completed run gives way to a new validation and stays readable; any othe
   const completed = await stored()
   await writeSnapshot(state,{task:ticket,attemptId:completed.jobId,id:'old-request',finished:true,status:'review'})
   await assert.rejects(replace({flow:'long'}),/Flow "long" cannot run on a pull request/)
-  await change({completionJobs:[{agent:'token-saver',session:'token-saver',status:'pending'}]})
-  await assert.rejects(replace(),/follow-up jobs/)
+  for (const status of ['pending','queued']) {
+    await change({completionJobs:[{agent:'token-saver',session:'token-saver',status}]})
+    await assert.rejects(replace(),/follow-up jobs/,status)
+  }
   await change({completionJobs:[]})
   // crew start does not replace anything.
   await assert.rejects(start({pullRequest:8}),/already has a flow run/)

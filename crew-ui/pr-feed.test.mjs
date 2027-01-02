@@ -972,6 +972,91 @@ test('the feed and the autopilot do not both start work', async t => {
   assert.equal((await pass()).result,'autopilot-on')
 })
 
+/** A workspace with a pull request or a queued ticket to start, beside the flow of another task, `repo-1`. */
+async function besideAnotherFlow(t, kind) {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  await exec(join(root,'bin','worktree'),['ETP-90'],{cwd:root})
+  await writeFile(join(state,'pr-feed.json'),
+    JSON.stringify({...settings,tickets:{flow:'validate',queue:[queued('ETP-8')]}}))
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  await writeFile(join(root,queued('ETP-8').brief),'Build it')
+  const source = github([kind === 'pull' ? {prs:[{number:7}]} : {ticket:'ETP-8'}])
+  const ticket = kind === 'pull' ? 'ETP-7' : 'ETP-8'
+  const pass = (extra = {}) => runFeed({workspace:root,state,...source,readOpenPulls:async () => [],...extra})
+  const reserve = () => startFlow({workspace:root,state,flow:'validate',task:'repo-1',prompt:'Board task'})
+  const path = join(state,'flows','repo-1.json')
+  const put = async status => writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),status}))
+  const untouched = async name => {
+    const data = await stored(state).catch(error => { if (error.code !== 'ENOENT') throw error; return {} })
+    assert.deepEqual([data.active ?? null,data.stuck,data.deferred],[null,undefined,undefined],name)
+    await assert.rejects(readFile(join(state,'flows',ticket + '.json')),{code:'ENOENT'},name)
+  }
+  return {root,state,ticket,pass,reserve,put,untouched}
+}
+
+test('the feed waits for the flow of another task that is at work, with the autopilot off', async t => {
+  for (const kind of ['pull','ticket']) {
+    const {root,pass,reserve,put,untouched} = await besideAnotherFlow(t,kind)
+    await reserve()
+    for (const status of ['starting','queued','running','advancing','stopping']) {
+      await put(status)
+      for (const dryRun of [true,false]) {
+        const done = await pass({dryRun,start:() => assert.fail('nothing is started')})
+        assert.deepEqual([done.result,done.ticket,done.needsPerson],['in-progress','repo-1',false],kind + ' ' + status)
+      }
+      await untouched(kind + ' ' + status)
+    }
+    assert.equal(await readFile(join(root,'attempts'),'utf8'),'ETP-90\n','no worktree was created')
+    // One that stopped moving is said, not waited for in silence.
+    await put('queued')
+    const late = await pass({now:() => Date.now() + 31 * 60_000})
+    assert.deepEqual([late.result,late.ticket],['needs-person','repo-1'],kind)
+    assert.match(late.reason,/no avanza/)
+    await untouched(kind)
+  }
+})
+
+test('the feed starts beside a flow that is blocked or waits for CI or a person', async t => {
+  for (const status of ['blocked','waiting-ci','waiting-human','approval','stopped']) {
+    for (const kind of ['pull','ticket']) {
+      const {ticket,pass,reserve,put} = await besideAnotherFlow(t,kind)
+      await reserve()
+      await put(status)
+      const done = await pass()
+      assert.deepEqual([done.result,done.ticket],['started',ticket],kind + ' ' + status)
+    }
+  }
+})
+
+test('the feed starts beside a Factory stage that asks a person or is paused, though its record says it runs', async t => {
+  for (const [kind,action,shown] of [['pull','approve','approval'],['ticket','approve','approval'],
+    ['pull','resume','running'],['ticket','resume','running']]) {
+    const {state,ticket,pass,reserve} = await besideAnotherFlow(t,kind)
+    await reserve()
+    const path = join(state,'flows','repo-1.json')
+    const run = JSON.parse(await readFile(path,'utf8')), jobId = randomUUID()
+    await writeFile(path,JSON.stringify({...run,status:'running',jobId,timeline:[...run.timeline,{jobId}]}))
+    await writeSnapshot(state,{task:'repo-1',attemptId:jobId,action,plan:'Add the change'})
+    assert.equal((await flowViews(state)).find(item => item.task === 'repo-1').status,shown)
+    const done = await pass()
+    assert.deepEqual([done.result,done.ticket],['started',ticket],kind + ' ' + action)
+  }
+})
+
+test('a flow reserved while the worktree is created comes first, and nothing is held', async t => {
+  for (const kind of ['pull','ticket']) {
+    const {ticket,pass,reserve,put,untouched} = await besideAnotherFlow(t,kind)
+    const done = await pass({start:async input => { await reserve(); return startEtendoTicket(input) }})
+    assert.deepEqual([done.result,done.ticket,done.skipped],['in-progress','repo-1',[]],kind)
+    await untouched(kind)
+    await put('completed')
+    const next = await pass()
+    assert.deepEqual([next.result,next.ticket],['started',ticket],kind)
+  }
+})
+
 test('a validation that a person stops and relaunches is still the run of the feed', async t => {
   for (const archived of [false,true]) {
     const {root,state} = await workspace(t)
