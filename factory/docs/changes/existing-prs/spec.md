@@ -1,6 +1,6 @@
 # Especificación: validar PR existentes
 
-Intención: [intent.md](intent.md). Se apoya en [flujos dinámicos](../dynamic-flows/spec.md). Rutas relativas a `factory/`, salvo que se indique otra cosa.
+Intención: [intent.md](intent.md). Prueba con un revisor real: [results.md](results.md). Se apoya en [flujos dinámicos](../dynamic-flows/spec.md). Rutas relativas a `factory/`, salvo que se indique otra cosa.
 
 ## Comportamiento
 

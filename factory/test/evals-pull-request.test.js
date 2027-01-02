@@ -97,6 +97,7 @@ test('findings in every review stop at maxReturns without converging', t => {
   assert.equal(code, 1, output)
   assert.equal(record.converged, false)
   assert.equal(record.pauseReason, 'flow-returns-exhausted')
+  assert.match(record.reason, /maxReturns/)
   assert.equal(record.rounds.length, 3)
 })
 

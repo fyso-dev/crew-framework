@@ -175,8 +175,9 @@ function judge(run, state, record) {
   if (state.phase === 'review') {
     return requested && record.workerLaunches ? [0, null] : [2, 'Aprobado sin correcciones de la revisión']
   }
-  if (state.phase === 'paused' && requested && !unjudged.has(record.pauseReason)) return [1, record.pauseReason]
-  return [2, state.outcome?.message?.split('\n')[0] ?? 'Crew quedó en la fase ' + state.phase]
+  // El mensaje completo: es lo único que queda de la causa al borrar el temporal.
+  const reason = state.outcome?.message ?? 'Crew quedó en la fase ' + state.phase
+  return [state.phase === 'paused' && requested && !unjudged.has(record.pauseReason) ? 1 : 2, reason]
 }
 
 function crewVersion() {
