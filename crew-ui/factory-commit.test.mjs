@@ -136,6 +136,25 @@ test('commits an applied and checked Factory candidate once and returns the same
   assert.deepEqual(f.originalEvidence.map(path => readFileSync(path)), original)
 })
 
+test('respects Git branch names with Unicode and plus signs without accepting detached or non-branch refs', async t => {
+  const f = fixture(t)
+  const name = 'feature/café+stock'
+  f.git('branch', '-m', name)
+  const ref = f.git('symbolic-ref', 'HEAD')
+  f.git('checkout', '-q', '--detach')
+  await assert.rejects(commitFactoryFlow(f.args))
+  f.git('update-ref', 'refs/notes/delivery', f.base)
+  f.git('symbolic-ref', 'HEAD', 'refs/notes/delivery')
+  await assert.rejects(commitFactoryFlow(f.args))
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base)
+  f.git('symbolic-ref', 'HEAD', ref)
+  const receipt = await commitFactoryFlow(f.args)
+  assert.equal(f.git('symbolic-ref', 'HEAD'), ref)
+  assert.equal(f.git('rev-parse', ref), receipt.commit)
+  assert.equal(f.git('rev-parse', 'HEAD^'), f.base)
+  assert.equal(receipt.tree, f.candidate.tree)
+})
+
 test('refuses changed delivery bytes and preserves an unrelated staged change', async t => {
   const f = fixture(t)
   const file = join(f.workspace, 'service.mjs')

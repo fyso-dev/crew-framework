@@ -162,8 +162,9 @@ function assertRunBinding(task, runId, flow, snapshot, run) {
 function verifyAppliedCandidate(root, expected) {
   const branch = gitValue(root, 'symbolic-ref', '-q', 'HEAD')
   const head = gitValue(root, 'rev-parse', '--verify', 'HEAD')
-  if (head !== expected.candidate.base || !/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(branch) ||
-      branch.split('/').some(part => part === '..' || part.startsWith('.'))) {
+  const name = branch.slice('refs/heads/'.length)
+  if (head !== expected.candidate.base || !branch.startsWith('refs/heads/') ||
+      gitValue(root, 'check-ref-format', '--branch', name) !== name) {
     throw new Error('Project branch moved from the approved Factory base')
   }
   const index = gitValue(root, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
@@ -171,7 +172,7 @@ function verifyAppliedCandidate(root, expected) {
     throw new Error('Project index is not clean at the approved base')
   }
   const indexBytes = readFileSync(index)
-  const current = captureDeliveryCandidate(root, { cwd: root, branch: branch.slice('refs/heads/'.length), base: head })
+  const current = captureDeliveryCandidate(root, { cwd: root, branch: name, base: head })
   if (current.candidate.base !== expected.candidate.base || current.candidate.tree !== expected.candidate.tree ||
       !equalFiles(current.files, expected.files)) {
     throw new Error('Applied project tree does not match the approved Factory candidate')
