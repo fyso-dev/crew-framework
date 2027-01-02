@@ -1,5 +1,40 @@
 # Laboratorio de aprendizaje de Crew
 
+## Operador global de Crew
+
+Desde la raíz de este checkout, prepará un proyecto nuevo de inventario.
+El comando genera el protocolo y el verificador, inicializa el proyecto
+y muestra su ruta sin abrir el navegador ni llamar a Claude.
+
+```sh
+node factory/evals/lab.mjs --operator --provider claude \
+  --requirement inventario-completo --delivery commit
+```
+
+Para una corrida real, agregá `--live`. El laboratorio abre la interfaz
+habitual de Crew en **Sesiones**, envía un solo pedido al operador global y
+comprueba el commit local y los 16 controles externos de aceptación.
+Con estas opciones el operador solo puede leer y usar herramientas de Crew.
+Factory ejecuta los controles en tu equipo. Usá un checkout de confianza.
+Consultá la [guía de ejecución](inventory/README.md#probar-t01-con-el-operador-global)
+para preparar el navegador y revisar el informe privado con la entrega,
+las validaciones y las herramientas observadas por rol.
+
+## Suite de inventario
+
+La [suite de seis sesiones](inventory/README.md#suite-de-seis-sesiones) usa
+un proyecto nuevo y una revisión local del motor. La cuarta tarea se
+ejecuta dos veces con la misma consigna y el mismo código inicial. Solo
+una de las dos sesiones recupera la lección anterior. Esta prueba simula
+al proveedor y permite observar los avances en Crew.
+
+```sh
+node factory/evals/lab.mjs --suite inventario --revision "$(git rev-parse HEAD)" \
+  --fixture reference --ui --out "$(mktemp -d)/inventario"
+```
+
+## Comparar dos revisiones
+
 El caso [reservas](cases/reservas/case.json) pide cambiar un servicio Node que
 administra stock, escribir regresiones ejecutables y documentar el contrato.
 Cada lado del par arranca con el mismo repositorio de un commit. El laboratorio

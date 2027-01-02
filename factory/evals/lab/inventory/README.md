@@ -1,0 +1,269 @@
+# Laboratorio de inventario
+
+Para darle un pedido a Claude desde la interfaz habitual de Crew, usá
+[el operador global](#probar-t01-con-el-operador-global). Podés pedir el
+primer ticket o el proyecto completo en una sola entrega. Para
+comparar cómo resuelve el mismo pedido con y sin una lección previa, usá
+la suite de seis sesiones.
+
+## Suite de seis sesiones
+
+El proyecto empieza **desde cero**. T01 recibe solo la premisa, el protocolo
+y un verificador fijo. Arranca sin implementación, README, historial de
+trabajo, datos ni recuerdos. La revisión local elegida aporta el motor de
+Factory. El agente trabaja con el contrato y los archivos visibles del
+ejercicio, sin acceso al repositorio ni a la memoria del usuario.
+
+Cada ticket siguiente hereda únicamente los archivos aceptados de su
+antecesor. El evaluador externo queda fuera del proyecto. La memoria de
+prueba se registra durante el ensayo y queda limitada a esa corrida. Solo
+el plan de las sesiones con memoria recibe directamente la lección.
+
+T04 tiene dos ejecuciones desde la misma entrega de T03. Una trabaja sin
+memoria y la otra recupera la lección. Cada ejecución tiene su propia sesión.
+La cronología separa planificación, implementación, controles, revisión y
+aceptación.
+
+## Probar sin consumir inferencia
+
+Usá Node 22 o superior, Git y un checkout local de Crew Framework en Linux o
+macOS. Ejecutá desde la raíz. Elegí una revisión local confiable con el motor
+de Factory. Usá un directorio privado nuevo fuera del checkout para cada ensayo.
+
+```sh
+revision=$(git rev-parse HEAD)
+lab=$(mktemp -d)
+node factory/evals/lab.mjs --suite inventario --revision "$revision" \
+  --fixture reference --ui --out "$lab/referencia"
+```
+
+Crew se abre en el navegador. En **Sesiones** elegí un ticket para ver su
+cronología y sus conversaciones. La referencia simula las respuestas de los
+agentes y debe aceptar las seis entregas. Factory ejecuta los controles.
+
+Para comprobar que el evaluador detecta un defecto en T04 sin memoria, ejecutá
+un ensayo independiente.
+
+```sh
+node factory/evals/lab.mjs --suite inventario --revision "$revision" \
+  --fixture memory-miss --ui --out "$lab/contraste"
+```
+
+El resultado esperado es una secuencia completa con cinco aceptaciones, un
+rechazo y código de salida 1. El resultado del proveedor está programado en
+ambas simulaciones. El contraste permite verificar el método de evaluación.
+
+## Qué deberías observar
+
+| Sesión | Cambio | Estado de partida |
+| --- | --- | --- |
+| T01 | Productos y existencias por almacén | Proyecto nuevo sin implementación |
+| T02 | Reservas | T01 aceptada |
+| T03 | Corregir el doble descuento al reintentar | T02 aceptada |
+| T04 sin memoria | Cancelar una reserva | T03 aceptada |
+| T04 con memoria | Cancelar una reserva recuperando la lección | La misma T03 aceptada |
+| T05 | Transferir existencias con una regla nueva | T04 con memoria aceptada |
+
+En T04, compará la semilla, la entrega de origen y la recuperación de la
+lección en el informe. La variante con memoria arranca desde T03 incluso si
+el control externo rechazó la variante sin memoria. T05 recupera la misma
+lección y debe respetar una excepción explícita del nuevo pedido. Un
+reintento de transferencia devuelve los saldos actuales sin volver a mover
+existencias.
+
+La prueba visible, el veredicto del revisor y la aceptación externa son
+señales independientes. El informe separa los controles ocultos del pedido
+nuevo de las regresiones sobre contratos previos. Los controles pendientes
+figuran sin dato. Un rechazo observado y una ejecución sin terminar se
+informan por separado.
+
+## Usar Claude Code con tu suscripción
+
+Verificá la sesión local de Claude.ai y la cuota disponible antes de iniciar.
+La ejecución real consume hasta 18 llamadas, hasta tres por sesión. Sonnet
+planifica e implementa con esfuerzo medio y Opus revisa con esfuerzo alto.
+Factory aplica los controles y el laboratorio verifica la aceptación.
+
+```sh
+node factory/evals/lab.mjs --suite inventario --revision "$revision" \
+  --live --provider claude --ui --out "$lab/real"
+```
+
+Una sola muestra describe estas entregas. Para atribuir una diferencia a la
+memoria harían falta más observaciones y controles. Una recuperación de la
+lección tampoco demuestra que el agente la haya aplicado correctamente.
+
+## Probar T01 con el operador global
+
+Este modo prepara un proyecto Git nuevo para un pedido de inventario. La
+semilla incluye el protocolo y el verificador. Crew configura su estado
+privado en el proyecto. Podés probar la preparación sin usar tu suscripción.
+
+```sh
+lab=$(mktemp -d)
+node factory/evals/lab.mjs --operator --provider claude \
+  --requirement inventario --out "$lab/preparacion"
+```
+
+Para la ejecución real, necesitás Claude Code autenticado, el paquete
+local `playwright` y Chromium o Chrome. Las etapas de un flujo requieren
+`dagu` en el `PATH`. Actualmente el operador global de Crew admite
+Claude. **En T01 el operador tiene acceso a la shell local** y puede ejecutar
+comandos con los permisos de tu usuario. Usá un checkout y un pedido de
+confianza. La cantidad de llamadas depende del trabajo del operador.
+
+```sh
+node factory/evals/lab.mjs --operator --provider claude --live \
+  --requirement inventario --out "$lab/operador"
+```
+
+Para pedir desde cero el catálogo, las reservas, las cancelaciones y las
+transferencias en una sola ejecución, elegí `--requirement inventario-completo`.
+Con `--delivery commit` el contrato exige que el operador entregue un commit Git
+local. La verificación independiente comprueba el commit descendiente de la semilla,
+la coincidencia con el árbol limpio del proyecto y los 16 controles externos
+acumulados del caso integral. Al omitir el flag, el informe verifica los
+archivos entregados.
+
+```sh
+node factory/evals/lab.mjs --operator --provider claude --live \
+  --requirement inventario-completo --delivery commit --out "$lab/completo"
+```
+
+Ejecutá el comando desde la raíz de Crew Framework. El laboratorio usa el
+checkout actual. `--crew-root` es opcional y sirve para probar otro
+checkout local de confianza. El proyecto nuevo configura la aprobación
+automática del plan y Claude para alcance, planificación, implementación
+y revisión. El laboratorio comprueba esa configuración antes del envío.
+Al combinar `inventario-completo` con `--delivery commit`, la política
+`operatorDelivery` limita al operador a la lectura y las herramientas de Crew.
+El operador no tiene acceso a la shell ni puede editar archivos o hacer push.
+Factory implementa, ejecuta los controles y revisa la entrega en tu equipo.
+Crew registra el commit local. El modo real devuelve código cero
+cuando el árbol aprobado por Factory coincide con el commit y pasa los 16
+controles funcionales. Antes de revisar y confirmar el commit, Factory
+comprueba el formato con `node verify.mjs` y ejecuta `regression.json`
+por HTTP sobre una SQLite temporal. Cada archivo de entrega puede ocupar
+hasta 64 KiB. El segundo control lee los archivos del candidato desde el
+worktree y usa el runner y su runtime fijados por el Lab. Si falla, informa
+la ubicación del primer escenario o paso sin incluir entradas ni respuestas.
+El informe identifica la aceptación funcional independiente y la ejecución
+de Factory por separado.
+
+En esta combinación, `--planner-model haiku`, `--planner-model sonnet` o
+`--planner-model opus` eligen el modelo para proponer el alcance y el plan.
+Sonnet es el valor predeterminado. La implementación usa Sonnet y la revisión
+usa Opus. El operador conserva la decisión sobre cómo organizar el trabajo.
+
+Para comparar dos corridas integrales cerradas, guardá cada una en su
+propio directorio. La comparación revalida las dos entregas sin abrir Crew
+ni invocar Claude.
+
+```sh
+node factory/evals/lab/evidence/compare.mjs \
+  --baseline "$lab/sonnet" --candidate "$lab/haiku" --out "$lab/comparacion"
+```
+
+El informe exige la misma semilla, pedido, política y versiones de runtime,
+con el modelo de alcance y plan como variable. Ambas corridas deben acreditar
+Factory y Dagu sobre el árbol entregado y usar el mismo perfil de controles.
+Las corridas históricas con solo el verificador de formato siguen disponibles
+para revalidación y comparación entre sí. El HTML y `comparison.json` muestran
+los tiempos, el consumo registrado, los modelos observados y el resultado
+conjunto. Los datos que falten se muestran sin estimar. Cada variante aporta
+una sola observación.
+
+Podés revalidar el árbol entregado y volver a leer las herramientas registradas
+de una corrida cerrada. El informe nuevo conserva los recibos originales. La sección «Ejecución de
+Factory» comprueba por separado el pedido global, el cierre de Dagu, la etapa
+aplicada y el árbol que pasó controles y revisión. Si el árbol revisado
+difiere del entregado, el informe indica la diferencia. Los controles
+funcionales se evalúan sobre la entrega. La duración del turno global y las
+herramientas por etapa provienen de los registros de esa corrida.
+
+Si vence el tiempo de espera mientras hay trabajo activo, la terminal conserva
+la URL del proyecto para que puedas seguirlo en Crew.
+
+```sh
+node factory/evals/lab/evidence/delivery.mjs --operator-run "$lab/completo" \
+  --out "$lab/revalidado"
+```
+
+Cada ejecución prepara otro proyecto. Si Playwright está instalado fuera
+de la ruta de módulos de Node, pasá `--playwright-path` con la ruta absoluta
+del paquete o configurá `NODE_PATH`. El laboratorio no instala paquetes.
+`--channel chrome` selecciona Chrome. `--timeout` fija la espera en segundos, con 1800
+por defecto y hasta 3600.
+
+Para cambiar el texto de T01, pasá `--requirement pedido.json` con este
+formato. El pedido queda en el informe privado. Se mantiene la aceptación
+del caso de inventario.
+
+```json
+{
+  "case": "inventario",
+  "ticket": "T01",
+  "request": "Creá un servicio de inventario para registrar productos, clientes y depósitos. Permití fijar y consultar existencias por producto y depósito. Documentá la API y agregá regresiones."
+}
+```
+
+Con `--live`, Playwright abre el proyecto en **Sesiones**, comprueba que
+el hilo global esté vacío y pulsa **Enviar** una vez. Podés seguir el
+avance en esa ventana. El operador recibe la consigna y una instrucción
+de entrega en Crew. Cuando publica el resultado, Lab verifica los archivos
+en una copia privada. El código de salida es 0 si pasa, 1 si se rechaza y
+2 si la ejecución queda incompleta. Si falta confirmación de envío, revisá
+el hilo antes de repetir el pedido. La terminal indica cómo reabrirlo.
+
+## Consultar la evidencia
+
+En la suite con `--ui`, la vista de Crew es de solo lectura y escucha en
+`127.0.0.1`. La URL queda disponible durante 30 minutos tras el cierre.
+El registro de etapas está en `progress.jsonl`. Al terminar, **Abrir informe** muestra el
+HTML autónomo. El informe también queda en `informe/report.html` y
+`informe/report.md`. En modo operador, usá la ruta que muestra la terminal.
+
+Conservá el directorio y los informes en privado. El HTML incluye los
+archivos completos de cada entrega verificada. Desplegá un archivo para
+leerlo con números de línea o revisar sus cambios. Las dos ejecuciones de
+T04 se comparan con T03. T05 se compara con T04 con memoria. Para el
+operador, distinguí el commit de partida, el `HEAD` del proyecto y el árbol
+de archivos evaluado, que puede incluir cambios sin commit.
+
+En una corrida de la suite con Claude, los agentes reciben texto y
+devuelven sus respuestas sin usar herramientas. Factory aplica los cambios
+y ejecuta `node verify.mjs`. El operador global puede usar herramientas.
+Cuando hay actividad confirmada, el informe cuenta las llamadas observadas
+por rol sin incluir argumentos. Que una llamada termine bien no alcanza
+para dar por aprobada una prueba.
+
+Desplegá un control de Lab para revisar la solicitud HTTP, el estado y el
+cuerpo esperados y observados. La prueba de persistencia vuelve a abrir
+SQLite tras reiniciar el servicio. Los escenarios de `regression.json` se
+resumen por cantidad de escenarios, pasos y resultado. Markdown resume
+la entrega sin copiar el contenido de los archivos ni los cuerpos HTTP.
+
+### Reexportar o revalidar una suite
+
+Conservá el directorio original, en particular tras una interrupción.
+Consultá los recibos y exportá otra copia a un destino nuevo sin volver a
+invocar al proveedor.
+
+```sh
+node factory/evals/lab.mjs --report "$lab/referencia" --json
+node factory/evals/lab.mjs --report "$lab/referencia" --export "$lab/informe"
+```
+
+Los recibos antiguos sin fuentes conservan su informe original. Si guardaste
+copias privadas, podés repetir el verificador y la aceptación externa sin
+volver a llamar a Claude. En el directorio de copias, usá una subcarpeta por
+ID de ejecución o por sesión (`T01`, `T02`, `T03`, `T04-off`, `T04-on`, `T05`).
+Cada copia debe contener únicamente `AGENTS.md`, `verify.mjs`, `service.mjs`,
+`README.md` y `regression.json`. Se verifica que el árbol coincida con la
+entrega registrada. El nuevo informe identifica la **revalidación posterior**
+y preserva los recibos originales.
+
+```sh
+node factory/evals/lab/evidence/backfill.mjs --report "$lab/referencia" \
+  --sources "$lab/copias" --export "$lab/revalidado"
+```

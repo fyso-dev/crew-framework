@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { here } from '../evals/lab/isolation.mjs'
+import { harness, harnessInputs, here } from '../evals/lab/isolation.mjs'
 import { loadCases } from '../evals/lib/harness.mjs'
 import { fixture } from '../evals/lab/chat/fixture.mjs'
 import { apiRecorder, compare, createPair } from '../evals/lab/report.mjs'
@@ -132,6 +132,27 @@ test('duplicate provider response IDs and altered or missing operation receipts 
   assert.equal(compare(dir).api.at(-1).outcome, 'unconfirmed')
   rmSync(join(dir, 'api-1.claim.json'))
   assert.throws(() => compare(dir), /incompatible/)
+})
+
+test('the chat guest loads the runner from its image inputs alone and reproduces the host harness', t => {
+  const [item] = loadCases(join(here, 'cases'), ['reservas'])
+  const root = mkdtempSync(join(tmpdir(), 'crew-chat-image-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const guest = join(root, 'factory/evals/lab')
+  for (const file of ['../../package.json', ...harnessInputs(item)]) {
+    const target = join(guest, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(join(here, file), target)
+  }
+  assert.equal(existsSync(join(guest, 'evidence')), false)
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { contract, measure } from './run.mjs'
+    import { harness, here } from './isolation.mjs'
+    import { loadCases } from '../lib/harness.mjs'
+    console.log(harness(loadCases(here + 'cases', ['reservas'])[0]))
+  `], { cwd: guest, env: cleanEnv, encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout.trim(), harness(item))
 })
 
 test('guest has no network, inherited credentials, host mounts or writable root and cannot select an image by tag', async () => {

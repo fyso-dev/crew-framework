@@ -19,6 +19,7 @@ const observation = {
 process.on('message', async update => {
   feed = update.feed
   if (update.report) observation.report = update.report
+  if (feed.finished && process.connected) process.send('finished')
   if (server) return
   try {
     server = await startUi(join(process.cwd(), 'progress.jsonl'), { observation })
