@@ -3,3 +3,18 @@
 `config.json`, `purpose.md`, and `goal.md` define this self-hosting Crew project. The reusable framework lives in `core/`, `skills/`, `tools/`, and `templates/`.
 
 `history/tasks.jsonl`, `debug/`, `live.log`, `sessions/`, and `proposals/` are private local evidence and are ignored by Git. Workflow runs, approvals and Dagu state stay private under `flows/`, `approvals/` and `scheduler/`. The project can version its templates in `flows.json` and policy in `workflow.json`.
+
+## How Crew develops itself
+
+- `flows.json` is the flow that the tasks of this repository follow: `planner`, `developer`, `reviewer` and `ship`. The first stage writes the plan, and the last two can send the work back to `developer`.
+- `agents/` has the instructions of those four roles.
+
+Change them here, in a pull request, like any other file. An installation that develops this repository from another project folder copies them, so bring back to this folder what it changes.
+
+These stay out of Git because they are local to an installation:
+
+- `autopilot.json` and `autopilot/`: repositories, local checkouts, exclusions and permission to merge.
+- `workflow.json`, when it has `flowPolicy.agentCommands`: the commands that agents may run on that machine. Git does not ignore this file, so check it before committing it.
+- Everything else listed in `.gitignore`: conversations, prompts, queues, runs, approvals and logs.
+
+This repository is public. Before committing anything here, check that it has no host names, local paths, private repositories, people, tokens or task text.

@@ -25,3 +25,5 @@
 /board-state-archive.md
 /.board-state-archive.md.*.tmp
 /agents/tool-maker.md
+/autopilot/
+/autopilot.json
