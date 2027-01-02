@@ -17,6 +17,7 @@ import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
 import {baseChecksFailed} from './base-checks.mjs'
 import {advanceCiWaits, advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
+import {waitForFlow} from './session-wait.mjs'
 import {factoryPolicy} from './factory-target.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
@@ -165,9 +166,11 @@ test('a Factory stage waits for the plan approval, can pause, and leaves the rev
   assert.equal(active.status,'running')
   await p.decide(active,'pause')
   const paused = await p.offers('resume')
+  assert.equal(paused.status,'paused')
   await rm(join(p.root,'hold'))
   await writeFile(join(p.root,'hold-check'),'')
   await p.decide(paused,'resume')
+  assert.equal((await p.view()).status,'running')
 
   const runningCheck = await p.until(async () => {
     const view = await p.view()
@@ -337,22 +340,30 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   await p.start()
   await p.dispatch()
   const approval = await p.offers('approve')
+  await advanceFlows(p.state)
   // Lost after the unchanged base passed.
   await writeFile(offline,'')
   await p.decide(approval,'approve')
   const paused = await p.offers('resume')
   assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
   assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  const stored = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8')).status
+  assert.deepEqual([paused.status,paused.reason,await stored()],['paused',paused.factory.reason,'running'])
+  const waited = await waitForFlow(p.state,{task,runId:paused.runId,timeout_s:5})
+  assert.deepEqual([waited.status,waited.timedOut],['paused',false])
   await rm(offline)
   const refused = join(p.root,'review-refused')
   await writeFile(refused,'')
   await p.decide(paused,'resume')
+  assert.equal((await p.view()).status,'running')
   const unanswered = await p.until(async () => {
     const run = await p.view()
     return /401 Unauthorized/.test(run.factory?.reason) && run.factory.decisions.includes('resume') && run
   },'the refused review')
+  assert.deepEqual([unanswered.status,unanswered.reason,await stored()],['paused',unanswered.factory.reason,'running'])
   await rm(refused)
   await p.decide(unanswered,'resume')
+  assert.equal((await p.view()).status,'running')
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)

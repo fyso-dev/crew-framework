@@ -12,7 +12,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {checkedSince,ghActivity,mergeGate} from './autopilot-merge.mjs'
 import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
-import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
+import {agentBusy,autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   hasTurn,isActive,oneAgentOnly,turnWait,orderUnits,personStep,plain,readJson,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,step,unblockContext} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
 import {closeMergedFlow,advanceCiWaits,advanceFlows,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
@@ -1482,6 +1482,42 @@ test('a flow whose checks answered goes next, and three waiting flows stop new w
   p.board.cards.find(c => c.number === 4).state = 'CLOSED'
   p.later(); await p.tick()
   assert.equal(p.asked.at(-1)[0],'job')
+})
+
+test('a paused Factory stage asks for a person once, frees the slot and is cleared by resuming',async t => {
+  const p = await setup(t)
+  const card = p.board.card('issue',1,'Dev')
+  p.board.card('issue',2,'Dev')
+  const jobId = randomUUID()
+  const run = runFile(p.state,'app-1',{status:'running',reason:'',handoff:'',jobId,timeline:[{jobId}],
+    prompt:'Autopilot task app-1',steps:[{status:'dev',agent:'developer',engine:'factory'}]})
+  await p.save('app-1',run)
+  const offer = action => writeSnapshot(p.state,{task:'app-1',attemptId:jobId,action,reason:'El control 1 falló.'})
+  // Work or checks in progress offer only a pause: the flow is at work.
+  await offer('pause')
+  await p.tick()
+  assert.deepEqual(p.asked,[])
+  assert.equal(await agentBusy(p.state,'app-2'),true)
+  await offer('resume')
+  assert.equal(await agentBusy(p.state,'app-2'),false)
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','app-2']])
+  const [need,...more] = (await autopilotStatus(p.state)).needs
+  assert.deepEqual(more,[])
+  assert.match(need.reason,/Crew Factory está en pausa: El control 1 falló\./)
+  assert.match(need.step,/Pulsa «Reanudar» en la tarea app-1/)
+  assert.equal(card.status,'Blocked')
+  p.later(); await p.tick()
+  assert.equal(p.board.comments.get(card.id).length,1)
+  // The record never says so.
+  assert.equal((await p.load('app-1')).status,'running')
+  // What a resume from the page leaves: the person's event, and the stage at work again.
+  await p.save('app-1',{...run,timeline:[{jobId},{event:'factory-resume',source:'local-ui',jobId}]})
+  await offer('pause')
+  p.later(); await p.tick()
+  p.later(); await p.tick()
+  assert.deepEqual((await autopilotStatus(p.state)).needs,[])
+  assert.equal(card.status,'Dev')
 })
 
 test('a start refused because another agent took the turn costs no attempt',async t => {

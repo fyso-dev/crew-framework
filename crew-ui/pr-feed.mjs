@@ -221,8 +221,7 @@ function autopilotGuard(state) {
 
 const identity = run => run.dagu?.runId ?? run.sessionId
 const unfinished = run => run.status !== 'completed'
-const waitsForPerson = run => ['approval','blocked','waiting-human','stopped'].includes(run.status) ||
-  Boolean(run.factory?.decisions?.includes('resume'))
+const waitsForPerson = run => ['approval','paused','blocked','waiting-human','stopped'].includes(run.status)
 const pullUrl = (repository, number) => `https://github.com/${repository}/pull/${number}`
 
 /** What Factory recorded for this run on this pull request, or {} when the record is of another run or another one. */
@@ -522,7 +521,7 @@ async function tryTicket(turn, entry, ahead, gated = false) {
   const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,alone:true,
-      besideQuestions:true,onWorktree:() => { reached = true },guard,env})
+      onWorktree:() => { reached = true },guard,env})
     // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
     const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
       started.createdAt >= active.startedAt
@@ -565,9 +564,7 @@ async function withdraw(state, data, result) {
  * anything is checked or created; the reservation of the run asks again.
  */
 async function anotherAtWork({state,now}, ticket) {
-  // A paused Factory stage keeps saying it runs, and waits for a person.
-  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item) &&
-    !item.factory?.decisions?.includes('resume'))
+  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item))
   return run ? holding(state,run,now,{ticket:run.task}) : null
 }
 
@@ -631,7 +628,7 @@ async function tryPull(turn, {card,pr}) {
   const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
-      replaceCompleted:true,alone:true,besideQuestions:true,onWorktree:() => { reached = true },guard,env})
+      replaceCompleted:true,alone:true,onWorktree:() => { reached = true },guard,env})
     // Without a run, as when the worktree could not be created, nothing started.
     if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
   } catch (error) {

@@ -31,12 +31,12 @@ export function factoryFlowProgress(factory, status) {
   return factoryFlowStages.map(([, label], index) => ({
     label,
     state: done || index < current ? 'done' : index > current ? 'pending'
-      : failed ? 'failed' : kind === 'approval' ? 'waiting' : 'active',
+      : status === 'paused' ? 'paused' : failed ? 'failed' : kind === 'approval' ? 'waiting' : 'active',
   }))
 }
 
 export function factoryStageEntries(stages, element) {
-  const states = {done:'completada',active:'en curso',waiting:'por aprobar',failed:'falló',pending:'pendiente'}
+  const states = {done:'completada',active:'en curso',waiting:'por aprobar',paused:'en pausa',failed:'falló',pending:'pendiente'}
   return stages.map(({label,state}) => {
     const step = element('li',label)
     step.dataset.state = state

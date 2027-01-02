@@ -155,7 +155,7 @@ function flowAudit(item) {
 }
 function flowRunRow(item,serial,known) {
   const key = 'r:' + item.task;
-  if (!flowOpen.has(key)) flowOpen.set(key,item.status === 'approval');
+  if (!flowOpen.has(key)) flowOpen.set(key,['approval','paused'].includes(item.status));
   const stage = item.steps[item.step - 1];
   const total = item.steps.length;
   const factoryOnly = item.steps.every(step => step.engine === 'factory');

@@ -309,8 +309,15 @@ export async function factoryView(state,run) {
     digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending)}
 }
 
-/** A plan or a result without changes waits for a person: the run shows as pending approval although its stage process is alive. */
-export const waitsForPerson = view => Boolean(view?.live && ['approve','accept'].some(decision => view.decisions.includes(decision)))
+/**
+ * What a live request waits for from a person: `approval` for a plan or a result without changes, `paused` for a pause
+ * they can resume, or nothing. The stage process is alive and its record says running, but only a person can move it.
+ */
+export function factoryWait(view) {
+  if (!view?.live) return undefined
+  if (view.decisions.includes('approve') || view.decisions.includes('accept')) return 'approval'
+  return view.decisions.includes('resume') ? 'paused' : undefined
+}
 
 
 const projectPromptPath = kind => 'factory-prompts/' + kind + '.md'

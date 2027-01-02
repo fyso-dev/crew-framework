@@ -42,7 +42,7 @@ import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, pl
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity, sameProcess } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
-import { factoryView, readSnapshot, saveDecision, waitsForPerson } from './factory-state.mjs'
+import { factoryView, factoryWait, readSnapshot, saveDecision } from './factory-state.mjs'
 import {fallback} from './log-once.mjs'
 import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
 import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
@@ -514,6 +514,15 @@ async function legacyMetadata(state, run) {
 
 const factoryPlanReady = 'Crew Factory plan waits for approval'
 const factoryNoChange = 'Crew Factory found nothing to change and waits for a decision'
+const factoryPaused = 'Crew Factory está en pausa y espera que la reanudes.'
+
+/** The status and reason a run shows while its Factory stage waits for a person. Never written to its record. */
+export function personWait(factory) {
+  const status = factoryWait(factory)
+  if (!status) return undefined
+  return {status,reason:status === 'paused' ? factory.reason || factoryPaused :
+    factory.decisions.includes('accept') ? factoryNoChange : factoryPlanReady}
+}
 
 export async function flowViews(state, {task} = {}) {
   // A long-running MCP wait reads only its own run, including live Factory gates.
@@ -551,9 +560,8 @@ export async function flowViews(state, {task} = {}) {
     const factory = await factoryView(state,run)
     if (factory) {
       result.factory = factory
-      // The stage process is alive, but nothing advances until a person answers.
-      if (waitsForPerson(factory)) Object.assign(result,{status:'approval',
-        reason:factory.decisions.includes('accept') ? factoryNoChange : factoryPlanReady})
+      // The stage process is alive, but nothing advances until a person answers or resumes it.
+      Object.assign(result,personWait(factory))
     }
     return result
   }))
@@ -651,15 +659,10 @@ const hasConversation = run => Boolean(run.timeline?.some(event => event.event =
 
 // An agent is at work, or about to be. A flow that waits for CI or for a person has none.
 export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
-// With `besideQuestions`, a Factory stage that asks a person or is paused is not at work: its process is alive and its
-// record says running, but only a person can move it.
-async function otherAtWork(state,task,besideQuestions) {
-  for (const run of await runs(state)) {
-    if (run.task === task || !agentAtWork(run)) continue
-    const factory = besideQuestions ? await factoryView(state,run) : null
-    if (waitsForPerson(factory) || factory?.decisions.includes('resume')) continue
-    return run
-  }
+// A Factory stage that asks a person or is paused is not at work.
+async function otherAtWork(state,task) {
+  for (const run of await runs(state))
+    if (run.task !== task && agentAtWork(run) && !factoryWait(await factoryView(state,run))) return run
 }
 // The autopilot and the feed ask for this, and read `turn`: nothing was tried. `task` is the flow at work.
 const anotherWorking = other =>
@@ -1076,7 +1079,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 
 export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
-  alone = false, besideQuestions = false, guard, onReserve}) {
+  alone = false, guard, onReserve}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   await requireStartSpace(state)
@@ -1096,7 +1099,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       const reserved = await flowTaskKeys(state)
       if (reserved.has(task) && !replaced) throw Error('Task or session already reserved by a flow')
       // The autopilot runs one agent at a time.
-      const other = alone && await otherAtWork(state,task,besideQuestions)
+      const other = alone && await otherAtWork(state,task)
       if (other) throw anotherWorking(other)
       // A caller refuses here on what may have changed since it decided, as while a worktree was created.
       await guard?.({steps,after,plan:spec.plan,localStages})

@@ -162,6 +162,7 @@ function flowUsage(name) {
   chip('Bloqueadas',count('blocked'),'down');
   chip('En curso',count('running'),'soft');
   chip('Por aprobar',count('approval'),'warn');
+  chip('En pausa',count('paused'),'warn');
   chip('Esperan respuesta',count('waiting-human'),'warn');
   chip('En cola',count('queued'));
   chip('Completadas',count('completed'),'ok');

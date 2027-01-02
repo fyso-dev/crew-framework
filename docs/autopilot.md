@@ -190,4 +190,4 @@ A refused CI run (billing) is treated as a failing check: the autopilot tries to
 
 Agents run as your system user. A shell command in a flow stage or unblock job can write files under `.crew`, including the autopilot's. The same limit applies to the rest of Crew.
 
-A [Crew Factory stage](flows.md#running-a-stage-with-crew-factory) that waits for you to approve its plan still counts as working: the autopilot does not ask for you and takes nothing else until you decide in **Flujos**. In an Etendo project it cannot start a flow with a Factory stage, because it does not choose the repository.
+A [Crew Factory stage](flows.md#running-a-stage-with-crew-factory) that waits for you, to approve its plan, to answer a result without changes or to **Reanudar** a pause, does not count as working: the autopilot asks for you once and takes the next task meanwhile. If you answer while that other task works, both run. In an Etendo project it cannot start a flow with a Factory stage, because it does not choose the repository.

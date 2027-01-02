@@ -192,7 +192,7 @@ pre, table { max-width:100%; }
 
 .flow-run { border-left-width:3px; }
 .flow-run[data-status=blocked] { border-left-color:var(--fy-down); background:var(--fy-down-bg); }
-.flow-run[data-status=approval] { border-left-color:var(--fy-warn); }
+.flow-run:is([data-status=approval],[data-status=paused]) { border-left-color:var(--fy-warn); }
 .run-head { display:grid; grid-template-columns:var(--run-tog,var(--fy-control-sm)) 104px minmax(0,1fr) minmax(170px,1.3fr) 96px 96px; grid-template-areas:'tog id tpl prog status when'; gap:4px 12px; align-items:center; }
 .run-head .flow-toggle { grid-area:tog; }
 .run-id { grid-area:id; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
@@ -207,7 +207,7 @@ pre, table { max-width:100%; }
 .run-factory-stages li { border-top:3px solid var(--fy-track); padding-top:3px; flex:1 0 auto; }
 .run-factory-stages li[data-state=done] { border-color:var(--fy-ok); }
 .run-factory-stages li[data-state=active] { border-color:var(--fy-accent); }
-.run-factory-stages li[data-state=waiting] { border-color:var(--fy-warn); }
+.run-factory-stages li:is([data-state=waiting],[data-state=paused]) { border-color:var(--fy-warn); }
 .run-factory-stages li[data-state=failed] { border-color:var(--fy-down); }
 .run-factory-stages li[aria-current] { font-weight:600; }
 .run-bar { display:flex; gap:2px; height:4px; }
@@ -215,7 +215,7 @@ pre, table { max-width:100%; }
 .run-bar i.done { background:var(--fy-ok); }
 .run-bar i.now { background:var(--fy-accent); }
 .run-bar[data-status=blocked] i.now { background:var(--fy-down); }
-.run-bar[data-status=approval] i.now { background:var(--fy-warn); }
+.run-bar:is([data-status=approval],[data-status=paused]) i.now { background:var(--fy-warn); }
 .run-bar[data-status=completed] i { background:var(--fy-ok); }
 .run-alert { display:flex; flex-direction:column; align-items:flex-start; gap:4px; padding-left:40px; }
 .run-alert > * { margin:0; }

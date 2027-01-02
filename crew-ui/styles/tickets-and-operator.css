@@ -45,7 +45,7 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .stage-line li[data-status=succeeded] .stage-mark { color:var(--fy-ok); }
 .stage-line li[data-status=running] :is(.stage-mark,.stage-state) { color:var(--fy-accent); }
 .stage-line li:is([data-status=blocked],[data-status=rejected],[data-status=failed]) :is(.stage-mark,.stage-name) { color:var(--fy-down); }
-.stage-line li:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-human],[data-status=waiting-ci],[data-status=interrupted]) :is(.stage-mark,.stage-name,.stage-state) { color:var(--fy-warn); }
+.stage-line li:is([data-status=approval],[data-status=paused],[data-status=approval-requested],[data-status=waiting-human],[data-status=waiting-ci],[data-status=interrupted]) :is(.stage-mark,.stage-name,.stage-state) { color:var(--fy-warn); }
 .stage-line li[data-status=pending] .stage-step { color:var(--fy-mute); font-weight:400; }
 /* Read aloud with the stage name; the mark and color already show it. */
 .stage-said, .autopilot-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
@@ -103,7 +103,7 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 /* The current row keeps the tint and side bar; the status keeps its own color. */
 .gantt-row[aria-current=step] { background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
 .gantt-row:is([data-status=blocked],[data-status=rejected],[data-status=failed]) > :last-child strong { background:var(--fy-down-bg); color:var(--fy-down); }
-.gantt-row:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-human],[data-status=waiting-ci],[data-status=interrupted]) > :last-child strong { background:var(--fy-warn-bg); color:var(--fy-warn); }
+.gantt-row:is([data-status=approval],[data-status=paused],[data-status=approval-requested],[data-status=waiting-human],[data-status=waiting-ci],[data-status=interrupted]) > :last-child strong { background:var(--fy-warn-bg); color:var(--fy-warn); }
 .gantt-row[data-status=running] > :last-child strong { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
 .gantt-row[data-status=succeeded] > :last-child strong { background:var(--fy-ok-bg); color:var(--fy-ok); }
 .gantt-row a.session-link { text-decoration:none; }

@@ -9,11 +9,11 @@ import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {caseView,causes,chooseCases,parseCase,personCauses,readCases,settleTrials} from './autopilot-cases.mjs'
-import {checkOutputView,factoryView,ownSnapshot,readSnapshot,waitsForPerson} from './factory-state.mjs'
+import {checkOutputView,factoryView,factoryWait,ownSnapshot,readSnapshot} from './factory-state.mjs'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
-import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,requireStartSpace,retryFlow,startFlow} from './flows.mjs'
+import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,personWait,requireStartSpace,retryFlow,startFlow} from './flows.mjs'
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {authorizationMissing} from './authorizations.mjs'
@@ -440,6 +440,17 @@ export async function readFlows(state) {
   return runs
 }
 
+/**
+ * Copies of the records as a person sees them: a run whose Factory stage waits for them reads `approval` or `paused`,
+ * with `stored` keeping what its record says. Only for deciding: what is written or compared uses the records.
+ */
+const shownFlows = (state,flows) => Promise.all(flows.map(async run => {
+  if (!['queued','running'].includes(run.status) || run.steps[run.step - 1]?.engine !== 'factory') return run
+  // A request that cannot be read leaves the run at work.
+  const wait = personWait(await factoryView(state,run).catch(fallback('autopilot factory view',null)))
+  return wait ? {...run,...wait,stored:run.status} : run
+}))
+
 export const roundOf = (task,key) => task === key ? 1 : task.startsWith(key + '-r') && /^\d{1,3}$/.test(task.slice(key.length + 2)) ?
   Number(task.slice(key.length + 2)) : 0
 export const flowFor = (flows,key) => flows.filter(run => roundOf(run.task,key)).sort((a,b) => roundOf(b.task,key) - roundOf(a.task,key))[0]
@@ -460,8 +471,9 @@ function flowMark(flows,key) {
 }
 /** The request a flow that stands still for a person makes, or nothing. */
 const flowAsks = run => run.status === 'approval' ? ['Hay una aprobación pendiente.','Decide la aprobación de la tarea ' + run.task + ' en la vista Flujos de Crew.'] :
+  run.status === 'paused' ? ['Crew Factory está en pausa: ' + plain(run.reason,300),'Pulsa «Reanudar» en la tarea ' + run.task + ' en Crew.'] :
   run.status === 'waiting-human' ? ['El diseño espera tu respuesta.','Responde en la tarea ' + run.task + ' en Crew.'] : undefined
-const idle = ['completed','discarded','blocked','approval','waiting-human','stopped']
+const idle = ['completed','discarded','blocked','approval','paused','waiting-human','stopped']
 export const isActive = run => Boolean(run) && !idle.includes(run.status)
 // A flow whose checks have answered goes on next, so it counts as working; one still waiting does not.
 const working = run => isActive(run) && (run.status !== 'waiting-ci' || Boolean(run.ciWait?.result))
@@ -835,7 +847,7 @@ const lastMerge = unit => Math.max(...[...unit.found?.merged ?? [],...unit.found
  * issue of it is open. One already marked, or already stopped for it, is not asked again.
  */
 function landed(config,unit,memory,run) {
-  return endableFlows.includes(run?.status) && ownsFlow(memory,unit.key,run) &&
+  return endableFlows.includes(run?.stored ?? run?.status) && ownsFlow(memory,unit.key,run) &&
     !(run.status === 'blocked' ? run.reason?.startsWith(mergedOutsideReason) : run.mergedOutside) &&
     !excluded(config,unit) && !unsettled(memory,unit.key) && !unclear(unit.found) && !openIssue(unit) &&
     mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length &&
@@ -1493,7 +1505,8 @@ export async function oneAgentOnly(state,run) {
 /** Is an agent of another flow, or an unblock job, at work? Records that cannot be read count as yes. */
 export async function agentBusy(state,task) {
   try {
-    if ((await readFlows(state)).some(run => run.task !== task && agentAtWork(run))) return true
+    const others = (await readFlows(state)).filter(run => run.task !== task)
+    if ((await shownFlows(state,others)).some(agentAtWork)) return true
     return (await listJobs({workspace:dirname(state),state})).some(job => job.autopilot && unfinished(job))
   } catch { return true }
 }
@@ -1525,8 +1538,7 @@ export async function hasTurn(state,run) {
     for (const other of others) {
       if (!agentAtWork(other) || inLineSince(other)) continue
       // A stage paused for a person holds no agent.
-      const factory = await factoryView(state,other)
-      if (!waitsForPerson(factory) && !factory?.decisions.includes('resume')) return busy()
+      if (!factoryWait(await factoryView(state,other))) return busy()
     }
     if ((await listJobs({workspace:dirname(state),state})).some(job => job.autopilot && unfinished(job))) return busy()
     const since = inLineSince(run) ?? ''
@@ -1598,7 +1610,9 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         .catch(fallback('autopilot case memory'))
       const names = await readdir(requestPath(state)).catch(() => [])
       const requests = names.filter(name => name.endsWith('.json')).map(name => ({key:name.slice(0,-5),name}))
-      const shape = JSON.stringify(flows.map(run => [run.task,run.status,run.step,run.jobId]))
+      const shown = await shownFlows(state,flows)
+      // A pause or a resume changes only what is shown, and the board is read again for it too.
+      const shape = JSON.stringify(shown.map(run => [run.task,run.status,run.step,run.jobId]))
       const enqueued = (await readJson(enqueuedPath(state),65536).catch(() => null))?.at
       const fresh = !cache || cache.shape !== shape || cache.enqueued !== enqueued || requests.length > 0 || now() - cache.at >= boardEvery
       if (fresh) {
@@ -1610,7 +1624,8 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       const jobs = await api.listJobs(options).catch(() => [])
       const proposals = readProposals(workspace,state)
       const act = async input => {
-        const {actions} = decide({config,board:cache.board,pulls:cache.pulls,flows,jobs,proposals,memory,now:now(),...input})
+        const {actions} = decide({config,board:cache.board,pulls:cache.pulls,jobs,proposals,memory,now:now(),...input,
+          flows:input.flows ? await shownFlows(state,input.flows) : shown})
         memory.view.checkedAt = new Date(cache.at).toISOString()
         delete memory.error
         await save()
@@ -1791,7 +1806,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     // A flow that waited for CI may have gone on since the decision.
     const later = () => { cache.at = 0; log('otro flujo volvió a trabajar, se espera'); memory.view.now = null }
-    if ((await readFlows(state)).some(agentAtWork)) return later()
+    if ((await shownFlows(state,await readFlows(state))).some(agentAtWork)) return later()
     // Said once while it lasts: every pass comes back to the same action until there is room.
     const short = error => {
       if (!memory.lowDisk) log(error.message)
@@ -1839,7 +1854,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         // Under the claim of the task too: a person's stop is seen here, or comes once the job exists and ends it.
         const job = await withTaskClaim(state,':reserve',() => withTaskClaim(state,action.task,async () => {
           const flows = await readFlows(state)
-          if (flows.some(agentAtWork) || !stillBlocked(flows,key,action.attemptId))
+          if ((await shownFlows(state,flows)).some(agentAtWork) || !stillBlocked(flows,key,action.attemptId))
             throw Object.assign(Error('Another flow is working'),{code:'busy',turn:true})
           return api.submitJob({...options,text:'Piloto automático: destraba la tarea ' + key + '.',scope:'thread',autopilot:key,queueOnly:true})
         })).catch(error => { if (error.code === 'busy') error.turn = true; throw error })
@@ -1941,7 +1956,8 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
   await linkParts({gh,activity,config:settings,board,flows,memory})
   const pulls = await readPulls(gh,settings,board,flows)
   const input = {config:settings,board,pulls,jobs:[],proposals:readProposals(workspace,state)}
-  const result = decide({...input,flows,memory:structuredClone(memory)})
+  const shown = await shownFlows(state,flows)
+  const result = decide({...input,flows:shown,memory:structuredClone(memory)})
   const columns = {}
   for (const card of board.cards) columns[card.status || 'sin estado'] = (columns[card.status || 'sin estado'] ?? 0) + 1
   const detail = key => {
@@ -1952,11 +1968,11 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
       `, ${pr.threads} hilos${pr.draft ? ', borrador' : ''}`
     return key + (reads.length ? ' (' + reads.map(said).join('; ') + ')' : ' (sin PR)')
   }
-  const active = flows.filter(working)
+  const active = shown.filter(working)
   const lines = [
     `Tablero ${settings.board.owner} #${settings.board.number}: ${board.cards.length} tarjetas, ${result.units.length} unidades.`,
     'Columnas: ' + Object.entries(columns).map(([name,count]) => name + ' ' + count).join(', '),
-    'Flujos: ' + (flows.map(run => `${run.task} ${run.status}${run.reason ? ' (' + run.reason + ')' : ''} etapa ${run.steps[run.step - 1]?.status}`).join('; ') || 'ninguno'),
+    'Flujos: ' + (shown.map(run => `${run.task} ${run.status}${run.reason ? ' (' + run.reason + ')' : ''} etapa ${run.steps[run.step - 1]?.status}`).join('; ') || 'ninguno'),
     '', 'Haría ahora:', ...(result.actions.length ? result.actions.map(action => '  - ' + describe(action)) : ['  - nada']),
     '  Ahora: ' + (result.view.now ? result.view.now.task + ' · ' + result.view.now.stage : 'nada'),
     '  Sigue: ' + (result.view.next ?? 'nada'),
@@ -1977,7 +1993,7 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
   } else lines.push('', 'Merge: desactivado.')
   if (active.length) {
     // The same board with the active flow gone, to see what would be taken next.
-    const later = decide({...input,flows:flows.filter(run => !working(run) || halted(run))
+    const later = decide({...input,flows:shown.filter(run => !working(run) || halted(run))
       .map(run => halted(run) ? {...run,status:'stopped'} : run),memory:structuredClone(memory)})
     lines.push('', 'Cuando termine el flujo en marcha (si todo lo demás sigue igual):',
       ...later.actions.filter(action => action.type !== 'move').map(action => '  - ' + describe(action)))

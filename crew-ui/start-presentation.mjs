@@ -4,6 +4,7 @@ const states = {
   running:['En curso','seguir la etapa actual en Crew'],
   advancing:['Avanzando','seguir la transición en Crew'],
   approval:['Por aprobar','aprobar o rechazar el plan en Crew'],
+  paused:['En pausa','reanudarla en Crew'],
   'waiting-human':['Espera una decisión','responder en Crew'],
   'waiting-ci':['Esperando CI','seguir el resultado de los controles en Crew'],
   completed:['Completado','ver el resultado en Crew'],
