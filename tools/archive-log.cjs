@@ -3,7 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-function main({root = process.cwd(), audit} = {}) {
+async function main({root = process.cwd(), audit} = {}) {
   const HELP = `archive-log [--apply] [--keep <líneas>] [--top <n>] [--file <board-state.md>]
 
     Sin --apply: solo muestra qué movería.
@@ -79,6 +79,14 @@ function main({root = process.cwd(), audit} = {}) {
   if (!apply) {
     console.log('Simulación: no cambié nada. Repetí con --apply.')
     process.exit(0)
+  }
+
+  // The file as it was stays in .crew/backups/. A file outside .crew/ is not project configuration.
+  const parts = file.split(path.sep)
+  const crew = parts.lastIndexOf('.crew')
+  if (crew >= 0) {
+    const {backupFile} = await import('./backups.mjs')
+    await backupFile(parts.slice(0, crew + 1).join(path.sep), file)
   }
 
   fs.mkdirSync(directory, { recursive: true })

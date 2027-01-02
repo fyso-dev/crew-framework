@@ -52,7 +52,7 @@ function buildFlowStop() {
     run = next;
     const busy = retryingFlows.has(run.task);
     const choices = kind === 'stopped' ? run.relaunchFrom ?? [] : [];
-    const options = JSON.stringify(choices.map(step => [step,flowStageName(run.steps[step - 1].status)]));
+    const options = JSON.stringify(choices.map(step => [step,flowStageName(run.relaunchStages?.[step - 1] ?? run.steps[step - 1].status)]));
     if (options !== offered) {
       offered = options;
       const chosen = from.value;

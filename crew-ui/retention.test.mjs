@@ -78,10 +78,10 @@ test('a run that cannot be read stops pruning but not rotation', async t => {
 
 test('retention settings have defaults and reject anything else', async t => {
   const {workspace,state} = await project(t)
-  assert.deepEqual(retentionSettings(state),{doneJobs:500, doneDays:30, logBytes:16777216})
+  assert.deepEqual(retentionSettings(state),{doneJobs:500, doneDays:30, logBytes:16777216, backupCopies:10, backupDays:30})
   const config = retention => writeFile(join(state,'config.json'),JSON.stringify({name:'x', framework:'0.5.2', retention}))
   await config({doneDays:7})
-  assert.deepEqual(retentionSettings(state),{doneJobs:500, doneDays:7, logBytes:16777216})
+  assert.deepEqual(retentionSettings(state),{doneJobs:500, doneDays:7, logBytes:16777216, backupCopies:10, backupDays:30})
   for (const bad of [[], 5, {doneJobs:0}, {doneDays:'7'}, {logBytes:1.5}, {other:1}]) {
     await config(bad)
     assert.throws(() => loadProjectConfig(workspace),/retention/,JSON.stringify(bad))

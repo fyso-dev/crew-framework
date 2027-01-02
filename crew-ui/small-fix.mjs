@@ -10,10 +10,10 @@ const lineBytes = 1200
 /** Recorded on the blocked event when a declared line did not give a round. */
 export const smallFixRefused = 'The small-fix line was not accepted'
 
-/** A round was granted since the last relaunch. */
+/** A round was granted since a person's last relaunch. The autopilot's own relaunch grants no other. */
 export function smallFixUsed(run) {
   const timeline = run.timeline ?? []
-  return timeline.slice(timeline.findLastIndex(event => event.event === 'relaunched') + 1)
+  return timeline.slice(timeline.findLastIndex(event => event.event === 'relaunched' && !event.automatic) + 1)
     .some(event => event.event === 'rejected' && event.smallFix)
 }
 

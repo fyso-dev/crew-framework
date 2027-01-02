@@ -46,7 +46,7 @@ Model and effort are resolved separately, the first one found wins:
 
 `effort` is `low`, `medium`, `high` or `xhigh`. `provider` accepts only `claude`. Another value in `workflow.json` or in a step is refused with a message naming the field, and no flow starts. A value Crew does not support in frontmatter, such as `model: inherit`, is skipped, because other tools read those files too.
 
-Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then. A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
+Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then, except a retry [after the template or workflow changed](#after-the-template-or-workflow-changed). A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
 
 ### Escalation on retry
 
@@ -132,7 +132,7 @@ This catches mistakes. It is not a safety barrier: many accepted entries, such a
 
 Each entry becomes the Claude Code rule `Bash(<prefix>:*)`, the prefix followed by any arguments, and the agent is told which ones it has. Only the agent of a flow stage gets them. Supervisor and steward roles, a stage marked `interactive`, completion analyses, the board reviewer and sessions started outside a flow do not. The list adds to what Claude Code already permits from its own settings. It removes nothing.
 
-The run pins the list with the rest of its policy when it starts. Retries, returns, check waits and recovery use the pinned list, so editing the file changes later runs only. A run started before the setting existed has none.
+The run pins the list with the rest of its policy when it starts. Returns, check waits and recovery use the pinned list. Retrying a blocked or stopped flow after the list changed [relaunches it from the first stage](#after-the-template-or-workflow-changed) with the current one, whether commands were added or removed. A run started before the setting existed has none.
 
 **What this permits.** A test command runs code that the agent has just written, such as the test files or the `test` script of `package.json`. That code can do whatever the user account running Crew can do: read and write any of its files, reach the network and use its credentials. Add a command only for a project where you accept that.
 
@@ -170,7 +170,7 @@ A step that needs no judgment, such as copying state to a tracker or checking th
 
 `localStages` maps a status to an argument array of 1 to 20 non-empty strings, each up to 200 characters and without control characters. It runs without a shell, in the stage directory, with the environment a Claude stage would get and `CREW_MODEL=local`. It receives no input and no prompt; `CREW_SESSION` names the task. Only the file defines it: `crew_save_flow` can set `"engine":"local"` but cannot supply a command, and while `localStages` is present the file editing tools of launched sessions cannot change `.crew/workflow.json` or `.crew/flows.json`.
 
-A flow whose local stage has no command does not start. The run pins the commands when it starts, so retries, returns and relaunches use those even if the file changes. `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
+A flow whose local stage has no command does not start. The run pins the commands when it starts, so returns use those even if the file changes. A retry or relaunch after they changed [adopts the current ones](#after-the-template-or-workflow-changed). `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
 
 | Command ends with | Stage result |
 |---|---|
@@ -549,6 +549,15 @@ A stopped flow is either relaunched or discarded. It keeps its task key, and not
 **Relanzar con indicaciones** takes a required text, at most 1500 bytes, and the stage to start from: any stage the flow had reached whose status the project workflow lets the task go back to, the first by default. The relaunch is a new Dagu run of the same record and history. Every stage from there on receives the text whole, as the owner's instruction, apart from the previous handoff, quoted and with Crew's markers neutralized. It widens no permission, evidence rule, scope, limit or approval. A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized: Crew does not move an item back. A later stage receives what it was handed before. Started at or before a [plan stage](#a-plan-stage), the plan is made again; started after it, the earlier plan and the instruction both reach the stage. Started at or before a design stage, the plan has to be approved again. Return limits count again from the relaunch; a project's own retry rule in the workflow still counts the task's moves.
 
 The page routes, `/flow-stop` and `/flow-relaunch`, make the same checks as an approval. The operator has `crew_stop_flow`, `crew_relaunch_flow` and `crew_discard_stopped_flow`. They work only in a turn with a person in it, never in a scheduled, delegated or automatic turn, a flow stage, a steward or a supervisor, and the reason of a stop or a discard and the instruction of a relaunch must be what that person wrote, word for word: the whole message, or whole consecutive sentences or lines of it. A conversation kept per ticket from earlier Etendo versions cannot use them.
+
+### After the template or workflow changed
+
+A run pins its template and workflow when it starts. When either differs from the current one, a blocked or stopped Dagu flow continues on the current definition under the same task key and history, with no manual archive. The template covers its steps, completion roles and plan path; the workflow covers `flowPolicy`, a global-limit `retry` rule and the commands of local stages. Model routes do not count, and are resolved again.
+
+- **Blocked:** the retry, shown as **Relanzar con la plantilla actual**, starts a new Dagu run at the furthest stage the project allows. A person may do it even where the flow could not be retried; the autopilot only where it could, and its relaunch starts no attempt or return limit over.
+- **Stopped:** the relaunch with instructions adopts the current definition, and offers only the allowed stages.
+
+A stage is allowed up to the first one that changed, never past where the flow was. Any change to `flowPolicy` or the return rule, even a small one such as `agentCommands`, allows only the first stage. A plan path that moved allows no stage past the plan or design one. Transitions, required evidence, GitHub Projects, token limits and supervisor authorization apply as before. A definition a start would refuse ends nothing. A deleted or invalid template keeps the retry with the pinned steps, and a verified exit is still recovered first. The timeline records `relaunched` with the cause, and the run keeps `relaunchOf`.
 
 ## Discarding a blocked flow
 

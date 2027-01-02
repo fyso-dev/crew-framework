@@ -166,6 +166,8 @@ export const flowReasons = {
   'Write the instructions for the relaunch':'Escribe las indicaciones para el relanzamiento.',
   'The instructions hold control characters':'Las indicaciones contienen caracteres no permitidos.',
   'The instructions are longer than 1500 bytes':'Las indicaciones superan el límite de 1500 bytes. Acórtalas.',
+  'Every linked stage must have a configured board status':
+    'Cada etapa de un flujo vinculado a GitHub Projects necesita un estado configurado en el tablero.',
   'Invalid approval grant':'La autorización entregada al paso es inválida.',
   'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
   'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verifícalo a mano.',
@@ -205,8 +207,10 @@ export function flowReason(reason) {
 }
 
 export function retryAction(flow) {
-  if (!flow?.canRetry || !flow.attemptId || ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
-  return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
+  if (!(flow?.canRetry || flow?.canRelaunch) || !flow.attemptId ||
+      ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
+  return {label:flow.recoverExit ? 'Revalidar salida' :
+    flow.definitionChanged ? 'Relanzar con la plantilla actual' : 'Relanzar paso ' + flow.step}
 }
 
 /** Why a blocked flow offers no retry, or '' when there is nothing to say. */
