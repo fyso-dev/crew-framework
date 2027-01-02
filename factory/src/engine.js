@@ -4,6 +4,7 @@ import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { validateRolePrompts } from './agent-process.js'
 import { checkOutputCollector } from './check-output.js'
+import { plainOutput, redactOutput } from './redact.js'
 import { validateDelivery } from './delivery.js'
 import { validatePullRequest } from './pull-request.js'
 import { createWorkspace } from './git.js'
@@ -269,9 +270,23 @@ export function scopeGuard(workspace, allowed, checkInterruption = () => {}) {
   }
 }
 
+// The worker's last message, fit to be recorded: redacted before it is cut.
+export function workerExplanation(message) {
+  if (typeof message !== 'string') return
+  const text = redactOutput(plainOutput(message)).replace(/\s+/g, ' ').trim()
+  return text.length > 1000 ? text.slice(0, 999) + '…' : text || undefined
+}
+
+// The page shows this message as it is, so it uses neutral Spanish and names no command.
+export function idleWorkerMessage(explanation) {
+  return 'El worker no cambió nada después del control fallido, así que los controles no se repitieron. ' +
+    (explanation ? 'Explicación del worker: «' + explanation + '». ' : 'El worker no dio ninguna explicación. ') +
+    'Al reanudar, los controles se repiten sin lanzar otro worker.'
+}
+
 export async function runWorker({ task, cwd, agent, log, control, reservation, scope }) {
   try {
-    await agent({ cwd, task: structuredClone(task), log, control, reservation })
+    return await agent({ cwd, task: structuredClone(task), log, control, reservation })
   } finally {
     try {
       reservation?.reconcile()
@@ -367,15 +382,19 @@ export async function runChecks({
 
 export async function runAttempt({
   task, workspace, agent, log, control, checkInterruption = () => {},
-  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck,
+  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck, failedCandidate,
 }) {
   const allowed = new Set(task.files)
   checkInterruption()
   const scope = scopeGuard(workspace, allowed, checkInterruption)
   const reservation = onExecuting?.(scope.fingerprint(), scope.ancestors())
-  await runWorker({ task, cwd: workspace.cwd, agent, log, control, reservation, scope })
+  const message = await runWorker({ task, cwd: workspace.cwd, agent, log, control, reservation, scope })
   onVerifying?.(scope.ancestors())
   const expected = snapshot(workspace, allowed, log)
+  // The same content would fail the same check again.
+  if (failedCandidate && expected.candidate.digest === failedCandidate.digest) {
+    return { unchanged: true, expected, explanation: workerExplanation(message) }
+  }
   return runChecks({
     task, workspace, expected, scope, log, control, checkInterruption, onCheckBoundary, repairChecks, runCheck,
   })

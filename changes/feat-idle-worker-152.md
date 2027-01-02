@@ -1,0 +1,1 @@
+- Factory no longer repeats a failed check when the next worker changes nothing. It pauses with `worker-no-changes` and the worker's last message, bounded and redacted; resuming repeats the checks without another worker.

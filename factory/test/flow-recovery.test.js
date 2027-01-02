@@ -179,7 +179,11 @@ if (fs.readFileSync(file, 'utf8').includes('fail')) { fs.writeFileSync(file, 'pa
     ...publication.task, checks: [...publication.task.checks, once], delivery: publication.delivery,
     workflow: { ...publication.task.workflow, maxAttempts: 2, flow: route },
   }))
-  assert.equal(run.status, 0, run.stdout + run.stderr)
+  // The second worker changes nothing, so a person asks for the second round.
+  assert.equal(run.status, 1, run.stdout + run.stderr)
+  assert.equal(f.state().outcome.reason, 'worker-no-changes')
+  const again = f.crew('resume', 'flow')
+  assert.equal(again.status, 0, again.stdout + again.stderr)
   const { outcome, delivery, phase } = f.state()
   assert.equal(phase, 'review')
   assert.equal(f.git('-C', f.remote, 'rev-parse', delivery.pr.sha + '^{tree}'), outcome.candidate.tree)

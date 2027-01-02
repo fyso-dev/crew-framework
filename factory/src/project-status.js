@@ -15,7 +15,7 @@ const stages = new Set([
 const ciValues = new Set(['none', 'pending', 'passed', 'failed'])
 const reasons = new Set([
   'operator', 'scope', 'candidate-changed', 'worker-launch-unconfirmed', 'worker-launch-interrupted',
-  'worker-spawn-failed', 'provider-error', 'check-failed', 'check-repeated', 'check-exhausted', 'check-environment',
+  'worker-spawn-failed', 'provider-error', 'check-failed', 'check-repeated', 'check-exhausted', 'check-environment', 'worker-no-changes',
   'review-exhausted', 'repair-review-rejected', 'flow-returns-exhausted', 'flow-rejected',
   'flow-attempts-exhausted', 'pr-out-of-scope', 'pr-changed', 'pr-unavailable',
   'pr-worktree-changed',

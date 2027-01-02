@@ -162,10 +162,17 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
       childLog({ type: 'check-failed', ...failure, environment, message })
       throw new BlockStop('check-environment', 'Bloque ' + label + ': ' + environmentMessage(feedback) + ' y retomá la ejecución.')
     }
+    // Repeating the checks of an idle worker with the same result is a repetition, not a new failure to repair.
+    const repeated = child.outcome?.reason === 'worker-no-changes' && (child.checkFailures ?? []).some(previous =>
+      previous.candidate.digest === failure.candidate.digest &&
+      previous.checkNumber === checkNumber && previous.exitCode === exitCode)
     child.checkFailures = [...child.checkFailures ?? [], failure]
-    child.pendingCheckRepair = { feedback, expected, repeated: false }
+    child.pendingCheckRepair = { feedback, expected, repeated }
     childStore.save(child)
     childLog({ type: 'check-failed', ...failure, ...checkOutput(feedback), message })
+    if (repeated) {
+      throw new BlockStop('check-repeated', 'El bloque ' + label + ' repitió el mismo fallo. Corregí su worktree antes de reanudar.', feedback)
+    }
   }
 
   // Launches left by a crash must be known before any block can spend the shared budget.

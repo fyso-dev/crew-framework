@@ -155,6 +155,7 @@ export async function claude({ cwd, task, log, control, reservation }) {
     '--disallowed-tools', 'mcp__*', '--model', task.model,
   ]
   let completed = false
+  let lastMessage
   const tools = toolTracker(log, 'worker')
   try {
     await runAgentProcess({
@@ -179,6 +180,7 @@ export async function claude({ cwd, task, log, control, reservation }) {
             throw new Error('Claude informó que falló la tarea')
           }
           completed = true
+          if (typeof event.result === 'string') lastMessage = event.result
         }
       },
     })
@@ -187,4 +189,5 @@ export async function claude({ cwd, task, log, control, reservation }) {
   }
   if (!completed) throw new Error('Claude finalizó sin confirmar la tarea')
   log({ type: 'activity', message: 'Claude terminó la tarea' })
+  return lastMessage
 }

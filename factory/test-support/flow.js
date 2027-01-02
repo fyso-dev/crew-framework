@@ -42,7 +42,8 @@ export const stage = (flow, id) => flow.stages.find(item => item.id === id)
 
 // What each simulated agent does is read from script.json:
 // work[stage] lists what each visit writes to app.txt (null writes nothing),
-// or [file, content]; review lists the verdicts; failures[stage] lists the provider
+// or [file, content]; say[stage] lists the last message of each work visit;
+// review lists the verdicts; failures[stage] lists the provider
 // error of each read-only visit (null answers). The last value repeats.
 export const agent = String.raw`
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
@@ -72,6 +73,8 @@ process.stdin.on('end', async () => {
     const action = pick(script.work?.[stage])
     if (Array.isArray(action)) writeFileSync(action[0], action[1])
     else if (action != null) writeFileSync('app.txt', action)
+    const message = pick(script.say?.[stage])
+    if (message) emit({ type: 'item.completed', item: { type: 'agent_message', text: message } })
   }
   while (existsSync(dir + '/hold-' + stage)) await new Promise(done => setTimeout(done, 20))
   const failure = role !== 'work' && pick(script.failures?.[stage])
