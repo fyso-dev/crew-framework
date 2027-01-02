@@ -1,0 +1,16 @@
+{
+  "labels": {
+    "unset": "No status",
+    "context": "Context",
+    "planned": "Planned",
+    "dev": "In development",
+    "review": "In review",
+    "qa": "In QA",
+    "ship": "Pull request validation",
+    "docs": "Documentation",
+    "waiting": "Waiting",
+    "blocked": "Blocked",
+    "approval": "Awaiting approval",
+    "done": "Done"
+  }
+}

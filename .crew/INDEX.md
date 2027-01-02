@@ -8,13 +8,14 @@
 
 - `flows.json` is the flow that the tasks of this repository follow: `planner`, `developer`, `reviewer` and `ship`. The first stage writes the plan, and the last two can send the work back to `developer`.
 - `agents/` has the instructions of those four roles.
+- `workflow.json` names the task statuses, including `ship`, which Crew does not have by default.
 
 Change them here, in a pull request, like any other file. An installation that develops this repository from another project folder copies them, so bring back to this folder what it changes.
 
 These stay out of Git because they are local to an installation:
 
 - `autopilot.json` and `autopilot/`: repositories, local checkouts, exclusions and permission to merge.
-- `workflow.json`, when it has `flowPolicy.agentCommands`: the commands that agents may run on that machine. Git does not ignore this file, so check it before committing it.
+- `flowPolicy.agentCommands`: the commands that agents may run on that machine. It lives in `workflow.json`, which Git does not ignore, so leave it out when you commit that file.
 - Everything else listed in `.gitignore`: conversations, prompts, queues, runs, approvals and logs.
 
 This repository is public. Before committing anything here, check that it has no host names, local paths, private repositories, people, tokens or task text.
