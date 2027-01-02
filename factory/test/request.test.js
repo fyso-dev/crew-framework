@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { captureCandidate } from '../src/candidate.js'
 import { reviewDiff } from '../src/review-diff.js'
 import { requestUsage } from '../src/request.js'
+import { authorizeWorkerLaunch, runState } from '../src/run-state.js'
 import { usageAttempts } from '../src/usage.js'
 import { writeFakeCli } from '../test-support/fake-cli.js'
 import { cli, fixture, proposal, scope } from '../test-support/request.js'
@@ -44,6 +45,37 @@ test('a free text request waits for a person and then runs in the proposed scope
   assert.equal(f.rows('app-1')[0].status, 'review')
   assert.equal(f.request('app-1').status, 1)
   assert.equal(f.agents().length, 4)
+})
+
+test('a pause has a settled receipt only while nothing of it can run', async t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  const directory = join(f.root, '.git/crew-runs')
+  const settled = () => f.rows('app-1')[0].settled
+  const clean = settled()
+  assert.equal(clean.phase, 'awaiting-approval')
+  assert.match(clean.checkpoint, /^[a-f0-9]{64}$/)
+  assert.deepEqual(settled(), clean)
+
+  const store = runState(directory, 'app-1')
+  await store.withOwner(async () => assert.equal(settled(), null, 'a live owner'), { execution: true })
+
+  const state = store.read()
+  store.save({ ...state, phase: 'interrupted' })
+  assert.equal(settled()?.phase, 'interrupted', 'an interrupted run offers Reanudar')
+  store.save(state)
+
+  const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
+  t.after(() => sleeper.kill('SIGKILL'))
+  await once(sleeper, 'spawn')
+  store.save({ ...state, group: { socket: '/tmp/crew-group-abc123/socket', pid: sleeper.pid } })
+  assert.equal(settled(), null, 'a live process group')
+
+  const reservation = store.reserveWorker(1, state.attempt || 1, null)
+  authorizeWorkerLaunch(reservation)
+  store.save({ ...state, attempt: state.attempt || 1,
+    checkpoint: { stage: 'executing', attempt: 1, reservation: reservation.record.token } })
+  assert.equal(settled(), null, 'a worker being launched')
 })
 
 test('a trusted CLI request can implement an automatic plan with the same reference context across roles', t => {

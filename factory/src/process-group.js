@@ -52,7 +52,8 @@ function probeSocket(socket) {
   })
 }
 
-function liveGroups(groups) {
+/** Whether one of these process groups has a member that can still run: a zombie cannot. It throws when unreadable. */
+export function liveGroups(groups) {
   if (!groups.length) return false
   const table = execFileSync('/bin/ps', ['-ax', '-o', 'pgid=,stat='], { encoding: 'utf8', timeout: 1000 })
   const rows = table.trim().split('\n').map(row => /^(\d+)\s+(\S+)$/.exec(row.trim()))

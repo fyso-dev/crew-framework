@@ -1499,6 +1499,11 @@ test('a paused Factory stage asks for a person once, frees the slot and is clear
   assert.deepEqual(p.asked,[])
   assert.equal(await agentBusy(p.state,'app-2'),true)
   await offer('resume')
+  // The pause that the page shows frees nothing until the stage records that nothing of it runs.
+  assert.equal(await agentBusy(p.state,'app-2'),true)
+  const parked = {...run,park:{version:1,task:'app-1',jobId,step:1,runId:run.dagu?.runId ?? null,requestId:'flow-1',
+    settled:{checkpoint:'abc'},generation:1,state:'parked'}}
+  await p.save('app-1',parked)
   assert.equal(await agentBusy(p.state,'app-2'),false)
   p.later(); await p.tick()
   assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','app-2']])
@@ -1518,6 +1523,33 @@ test('a paused Factory stage asks for a person once, frees the slot and is clear
   p.later(); await p.tick()
   assert.deepEqual((await autopilotStatus(p.state)).needs,[])
   assert.equal(card.status,'Dev')
+})
+
+test('a parked pause whose comment was created without a response is not commented again',async t => {
+  const p = await setup(t)
+  const card = p.board.card('issue',1,'Dev')
+  const jobId = randomUUID()
+  const run = runFile(p.state,'app-1',{status:'running',reason:'',handoff:'',jobId,timeline:[{jobId}],
+    prompt:'Autopilot task app-1',steps:[{status:'dev',agent:'developer',engine:'factory'}]})
+  await p.save('app-1',{...run,park:{version:1,task:'app-1',jobId,step:1,runId:run.dagu?.runId ?? null,requestId:'flow-1',
+    settled:{checkpoint:'abc'},generation:1,state:'parked'}})
+  await writeSnapshot(p.state,{task:'app-1',attemptId:jobId,action:'resume',reason:'El control 1 falló.'})
+  let lost = true, clock = Date.now()
+  // Each one is a scheduler that starts again.
+  const autopilot = () => createAutopilot({workspace:p.workspace,state:p.state,env:{},api:p.api,now:() => clock,
+    gh:async (query,variables) => {
+      const result = await p.board.gh(query,variables)
+      if (lost && query.includes('addComment(')) { lost = false; throw Error('connection reset') }
+      return result
+    }})
+  const first = autopilot()
+  await first.tick()
+  assert.equal(lost,false)
+  clock += 3 * 60000
+  await first.tick()
+  clock += 3 * 60000
+  await autopilot().tick()
+  assert.equal(p.board.comments.get(card.id).length,1)
 })
 
 test('a start refused because another agent took the turn costs no attempt',async t => {

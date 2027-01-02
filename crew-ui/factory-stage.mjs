@@ -9,11 +9,13 @@ import {tmpdir} from 'node:os'
 import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
+import {isDeepStrictEqual} from 'node:util'
 
 import {ciFailures} from './ci-wait.mjs'
 import {baseChecksFailed, baseChecksOf, describeFailure, ensureBaseChecks} from './base-checks.mjs'
-import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
-import {evidenceFields} from './flows.mjs'
+import {answersFor, clearDecision, ownSnapshot, peekDecision, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
+import {dispatchedFactory, dropFactoryAnswer, evidenceFields, parkFactory, reserveFactory, unparkFactory} from './flows.mjs'
+import {launching} from './factory-park.mjs'
 import {etendoFactoryTarget, factoryPolicy} from './factory-target.mjs'
 import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
@@ -160,10 +162,19 @@ function flowContext(run, configured) {
     run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
 }
 
+// A claim another process holds only means: on a later pass.
+const unlessBusy = (call,otherwise) => call.catch(error => {
+  if (error.code !== 'busy') throw error
+  return otherwise
+})
+
 // `unsettled` says that the directory holds uncommitted or applied changes, which accepting would close over.
 async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied,approvalMode:automatic ? 'automatic' : 'manual'}
   let shown = '', failure = '', unread = 0, approved = false, accepted = false
+  // The pause this stage gave the slot up for, until it launches again.
+  let parked
+  const attempt = {task,attemptId:run.jobId}
   const publish = async fields => {
     const snapshot = {...base,...fields}
     if (JSON.stringify(snapshot) === shown) return
@@ -187,9 +198,23 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) 
       continue
     }
     unread = 0
-    const {task:_,time:__,...fields} = row
+    const {task:_,time:__,settled,...fields} = row
     // Until the command that produced the plan ends, only a pause can reach the core.
     if (running && row.action !== 'pause') fields.action = null
+    // A settled pause gives up the slot before anyone is offered an answer to it, as the answer names the pause.
+    if (!running && settled && launching.includes(row.action)) {
+      // The same pause is already recorded: no claim is taken, so a person's decision does not meet one on every pass.
+      const record = parked && isDeepStrictEqual(parked.settled,settled) ? parked :
+        await unlessBusy(parkFactory(state,{...attempt,requestId:id,settled}),false)
+      if (record === false) {
+        await delay(poll)
+        continue
+      }
+      parked = record ?? undefined
+    } else if (parked && !running && !['paused','interrupted','awaiting-approval'].includes(row.status)) {
+      if (await unlessBusy(unparkFactory(state,attempt),false) !== false) parked = undefined
+    }
+    if (!running && parked) fields.generation = parked.generation
     const finished = !running && !row.action
     // While the plan waits or the environment failed, the core's reason names its terminal command. The page has the buttons.
     const {environment} = row
@@ -220,9 +245,18 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) 
     if (finished) blocked((run.pullRequest ? named(run,reason ?? row.status) : 'Crew Factory no terminó el cambio: ' + (reason ?? row.status)) +
       checkReport(row.checkFailure))
 
-    const decision = await takeDecision(state,task)
-    if (decision && decision.attemptId === run.jobId && decision.id === id && decision.digest === requestDigest({...fields,id}) &&
-        answersFor(fields.action).includes(decision.decision)) {
+    const answers = decision => Boolean(decision) && decision.attemptId === run.jobId && decision.id === id &&
+      decision.digest === requestDigest({...fields,id}) && answersFor(fields.action).includes(decision.decision)
+    let decision = await peekDecision(state,task), dispatchId
+    // A parked stage launches nothing before it has the slot again. Until then the answer stays where it is.
+    if (parked && answers(decision) && launching.includes(decision.decision)) {
+      dispatchId = await unlessBusy(reserveFactory(state,{...attempt,generation:parked.generation,
+        receipt:async () => (await describe(id))?.settled}),null)
+      if (!dispatchId) decision = null
+    }
+    if (decision) decision = await takeDecision(state,task)
+    if (decision && !answers(decision) && parked) await unlessBusy(dropFactoryAnswer(state,attempt))
+    if (answers(decision)) {
       if (decision.decision === 'pause') await crew(['pause',id]).done
       else if (decision.decision === 'reject') {
         if (['approve','accept'].includes(row.action)) await crew(['reject',id]).done
@@ -233,8 +267,12 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) 
         approved ||= decision.decision === 'approve'
         accepted ||= decision.decision === 'accept'
         running = crew([decision.decision,id])
+        // Without this record the reservation stands, which holds the slot just the same.
+        if (dispatchId) await unlessBusy(dispatchedFactory(state,{...attempt,dispatchId,pid:running.child.pid}))
       }
     }
+    // A reservation that launched nothing: the next pass records the pause again, as a new generation.
+    if (dispatchId) parked = undefined
     await delay(poll)
   }
 }
@@ -388,7 +426,7 @@ async function stage() {
   if (ci) await writeFile(ciFailure,JSON.stringify(ci),{mode:0o600})
   const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto',unsettled,ciFailure)
   if (!run.pullRequest && !row.noChange) await apply(id)
-  const {task:_,time:__,...fields} = row
+  const {task:_,time:__,settled:___,...fields} = row
   await publish({...fields,finished:true,applied:run.pullRequest ? applied : [...new Set([...applied,...row.changedFiles ?? []])]})
   const files = row.changedFiles?.length ? row.changedFiles.join(', ') : 'ninguno'
   let summary

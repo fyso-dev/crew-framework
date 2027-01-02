@@ -1,7 +1,7 @@
 // A flow stage that runs Crew Factory: real flows, scheduler, launcher, `crew run` and local core.
 // Only Dagu's API and the Codex binary are fixtures.
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFile, execFileSync} from 'node:child_process'
 import {readFileSync} from 'node:fs'
 import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -9,14 +9,17 @@ import {delimiter, join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {writeFakeCli} from '../factory/test-support/fake-cli.js'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
+import {agentBusy} from './autopilot.mjs'
 import {baseChecksFailed} from './base-checks.mjs'
-import {advanceCiWaits, advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
-import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
+import {advanceCiWaits, advanceFlows, decideFactory, flowViews, reserveFactory, retryFlow, startFlow} from './flows.mjs'
+import {peekDecision, readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
+import {withTaskClaim} from './flow-policy.mjs'
 import {waitForFlow} from './session-wait.mjs'
 import {factoryPolicy} from './factory-target.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
@@ -103,7 +106,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   })
   const view = async () => (await flowViews(state))[0]
   return {
-    root, workspace, state, env, git, view, until, stuck,
+    root, workspace, state, env, git, view, until, stuck, pids,
     core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
@@ -367,6 +370,206 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
+for (const pause of ['check-environment','provider-error']) test('a ' + pause + ' pause gives up the slot, and its resume waits while another agent works',async t => {
+  const p = await project(t)
+  const broken = join(p.root,pause === 'provider-error' ? 'review-refused' : 'offline')
+  const checked = join(p.root,'checks.log')
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e','const fs=require("node:fs"); fs.appendFileSync(' + JSON.stringify(checked) + ',"x"); if (' +
+      (pause === 'check-environment') + ' && fs.existsSync(' + JSON.stringify(broken) + ')) { console.error("npm error code ENOTCACHED"); process.exit(1) }']]}}))
+  const checks = async () => (await readFile(checked,'utf8')).length
+  const record = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  await startFlow({workspace:p.workspace,state:p.state,flow:'delivery',task,prompt:'Add the item to the list',alone:true})
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  // The plan that waits for a person holds no agent.
+  assert.equal(await agentBusy(p.state,'other'),false)
+  await writeFile(broken,'')
+  await p.decide(approval,'approve')
+  const paused = await p.offers('resume')
+  const {park} = await record()
+  assert.deepEqual([park.state,park.generation],['parked',2])
+  assert.equal(await agentBusy(p.state,'other'),false)
+  const launched = (await p.agents()).length
+  // A scheduler that starts again advances and dispatches what it finds.
+  const restart = async () => {
+    const server = await import('./flows.mjs?restart=' + ++restarts)
+    // The other agent below has no job behind it: its claim keeps the scheduler from closing it.
+    await withTaskClaim(p.state,'other-1',async () => {
+      await server.advanceFlows(p.state)
+      await p.dispatch()
+    })
+    await delay(2000)
+    assert.equal((await p.agents()).length,launched)
+  }
+  await restart()
+  assert.deepEqual((await record()).park,park)
+  // An answer to an earlier pause, and one of another attempt, are taken and change nothing.
+  for (const stale of [{attemptId:paused.attemptId,digest:approval.factory.digest,decision:'approve'},
+    {attemptId:'00000000-0000-4000-8000-000000000000',digest:paused.factory.digest,decision:'resume'}]) {
+    await saveDecision(p.state,task,{id:paused.factory.id,comment:'',...stale})
+    await p.until(async () => !await peekDecision(p.state,task),'the stale answer to be taken')
+    await delay(2000)
+    assert.deepEqual((await record()).park,park)
+    assert.equal((await p.agents()).length,launched)
+  }
+  // After the refused review the person also edits the candidate. The other pause resumes the one it left.
+  const edited = pause === 'provider-error'
+  const list = edited ? 'base\nedited by a person\n' : 'base\nedited\n'
+  if (edited) {
+    const {workspace} = JSON.parse(await readFile(join(p.workspace,'.git/crew-runs',paused.factory.id,'state.json'),'utf8'))
+    await writeFile(join(workspace.cwd,'src/list.txt'),list)
+  }
+  const checkedBefore = await checks()
+
+  const other = join(p.state,'flows','other-1.json')
+  await writeFile(other,JSON.stringify({task:'other-1',status:'running',jobId:'other',step:1,alone:true,timeline:[],
+    steps:[{status:'dev',agent:'developer'}]}))
+  await rm(broken)
+  // A claim that is held when the person answers delays the answer and does not refuse it.
+  let release, held
+  await p.until(() => new Promise(taken => {
+    held = withTaskClaim(p.state,task,() => new Promise(done => { release = done; taken(true) }))
+    held.catch(() => taken(false))
+  }),'the claim of the task')
+  const decided = p.decide(paused,'resume')
+  await delay(1000)
+  release()
+  await held
+  await decided
+  const waiting = await p.until(async () => {
+    const [run] = await flowViews(p.state,{task})
+    return run.factory.queued && run
+  },'the resume to wait for the slot')
+  assert.deepEqual([waiting.status,waiting.reason],['paused','Respuesta guardada; espera el turno del agente'])
+  await restart()
+  assert.equal((await record()).park.state,'parked')
+  // It is in line, so nothing new starts ahead of it.
+  assert.equal(await agentBusy(p.state,'third'),true)
+
+  await rm(other)
+  const done = await p.settle()
+  assert.equal(done.factory.id,paused.factory.id)
+  assert.equal(await p.read('src/list.txt'),list)
+  assert.ok(await checks() > checkedBefore,'the checks run again before the review')
+  assert.equal((await p.agents()).findLast(agent => agent.role === 'reviewer').list,list)
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+  assert.equal((await record()).park.state,'dispatched')
+})
+
+test('a dead stage keeps the slot until nothing of its process group is left',async t => {
+  const p = await project(t)
+  await p.start()
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  await writeFile(join(p.root,'hold'),'')
+  await p.decide(approval,'approve')
+  await p.offers('pause')
+  const [pid] = p.pids
+  // Only the runner dies: the stage it started is still there.
+  process.kill(pid,'SIGKILL')
+  await delay(1000)
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'running')
+  assert.equal(await agentBusy(p.state,'other'),true)
+  process.kill(-pid,'SIGKILL')
+  await p.until(async () => {
+    await advanceFlows(p.state)
+    return (await p.view()).status === 'blocked'
+  },'the run to block once its group is gone')
+})
+
+for (const moment of ['before the launch','after the launch and before its record']) test('a stage killed ' + moment + ' launches nothing again',async t => {
+  const p = await project(t)
+  const path = join(p.state,'flows',task + '.json')
+  const record = async () => JSON.parse(await readFile(path,'utf8'))
+  await p.start()
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  const [pid] = p.pids
+  await writeFile(join(p.root,'hold'),'')
+  if (moment === 'before the launch') {
+    // The stage stands still, and what it would do up to the launch is done in its place.
+    process.kill(-pid,'SIGSTOP')
+    await p.decide(approval,'approve')
+    const {park} = await record()
+    assert.ok(await reserveFactory(p.state,{task,attemptId:approval.attemptId,generation:park.generation,
+      receipt:async () => JSON.parse(p.core('requests',approval.factory.id)).requests[0].settled}))
+    assert.equal((await record()).park.state,'reserved')
+  } else {
+    await p.decide(approval,'approve')
+    await p.offers('pause')
+    const run = await p.until(async () => {
+      const value = await record()
+      return value.park.state === 'dispatched' && value
+    },'the launch to be recorded')
+    // The record as a stage leaves it when it dies right after it spawned.
+    const park = {...run.park,state:'reserved'}
+    delete park.child
+    delete park.dispatchedAt
+    await writeFile(path,JSON.stringify({...run,park}))
+  }
+  const workers = async () => (await p.agents()).filter(agent => agent.role === 'worker').length
+  const launched = moment === 'before the launch' ? 0 : 1
+  assert.equal(await agentBusy(p.state,'other'),true)
+  process.kill(-pid,'SIGKILL')
+  await rm(join(p.root,'hold'))
+  await p.until(async () => {
+    await advanceFlows(p.state)
+    return (await p.view()).status === 'blocked'
+  },'the run to block once nothing of it is left')
+  await (await import('./flows.mjs?restart=' + ++restarts)).advanceFlows(p.state)
+  await p.dispatch()
+  await delay(2000)
+  assert.equal((await p.view()).status,'blocked')
+  assert.equal(await workers(),launched)
+})
+
+test('a start that races a resume, each in its own process, launches at most one',async t => {
+  const p = await project(t)
+  const flows = JSON.stringify(new URL('./flows.mjs',import.meta.url).href)
+  const policy = JSON.stringify(new URL('./flow-policy.mjs',import.meta.url).href)
+  // Each child tries again what only a claim of the other refused.
+  const again = `const again = async call => { for (;;) {
+  try { return await call() } catch (error) { if (error.message !== 'Task ownership busy') throw error }
+} }`
+  const resume = `import {reserveFactory} from ${flows}
+import {withTaskClaim} from ${policy}
+import {readFile, writeFile} from 'node:fs/promises'
+${again}
+const [state] = process.argv.slice(1), path = state + '/flows/app-1.json'
+await again(() => withTaskClaim(state,'app-1',async () => {
+  const run = JSON.parse(await readFile(path,'utf8'))
+  run.park.answeredAt = new Date().toISOString()
+  await writeFile(path,JSON.stringify(run))
+}))
+console.log(JSON.stringify(await again(() => reserveFactory(state,{task:'app-1',attemptId:'job',generation:1,
+  receipt:async () => ({checkpoint:'abc'})}))))`
+  const start = `import {startFlow} from ${flows}
+${again}
+const [state,workspace,task] = process.argv.slice(1)
+try {
+  await again(() => startFlow({workspace,state,flow:'delivery',task,prompt:'Add the item',alone:true}))
+  console.log('true')
+} catch (error) {
+  // Refused because another agent is at work.
+  if (error.code !== 'busy') throw error
+  console.log('false')
+}`
+  const child = (code,...args) => promisify(execFile)(process.execPath,['--input-type=module','-e',code,...args],{env:process.env})
+    .then(({stdout}) => JSON.parse(stdout.trim().split('\n').at(-1)))
+  await mkdir(join(p.state,'flows'),{recursive:true})
+  for (let round = 0; round < 4; round++) {
+    await writeFile(join(p.state,'flows','app-1.json'),JSON.stringify({task:'app-1',status:'running',jobId:'job',step:1,alone:true,
+      timeline:[],steps:[{status:'dev',agent:'developer',engine:'factory'}],
+      park:{version:1,task:'app-1',jobId:'job',step:1,runId:null,requestId:'flow-1',settled:{checkpoint:'abc'},generation:1,state:'parked'}}))
+    const other = 'other-' + round
+    const [resumed,started] = await Promise.all([child(resume,p.state),child(start,p.state,p.workspace,other)])
+    assert.equal(Number(Boolean(resumed)) + Number(started),1,JSON.stringify({resumed,started}))
+    await rm(join(p.state,'flows',other + '.json'),{force:true})
+  }
 })
 
 test('a worker that changes nothing after a failed check explains it on the page, and Reanudar launches no worker', async t => {

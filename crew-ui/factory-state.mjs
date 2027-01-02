@@ -14,6 +14,7 @@ import {etendoFactoryTarget, factoryRepositories} from './factory-target.mjs'
 import {requestedRun, requestUsage} from '../factory/src/request.js'
 import {usageAttempts} from '../factory/src/usage.js'
 
+import {answered} from './factory-park.mjs'
 import {writeJson} from './operator.mjs'
 import {redact} from './redact.mjs'
 
@@ -34,9 +35,10 @@ const answers = {approve:['approve','reject'],accept:['accept','reject'],pause:[
 export const answersFor = action => Object.hasOwn(answers,action) ? answers[action] : []
 
 /** Binds a decision to what the person saw: another plan, scope or state needs another decision. */
-export const requestDigest = ({id,action,title,files,criteria,plan,noChange}) => createHash('sha256')
+// `generation` counts the parked pauses of an attempt: two equal pauses need two decisions.
+export const requestDigest = ({id,action,title,files,criteria,plan,noChange,generation}) => createHash('sha256')
   .update(JSON.stringify([id,action ?? null,title ?? null,files ?? null,criteria ?? null,plan ?? null,
-    ...(noChange ? [noChange.evidence] : [])])).digest('hex')
+    ...(noChange ? [noChange.evidence] : []),...(generation ? [generation] : [])])).digest('hex')
 
 export const readSnapshot = (state,task) => readOptional(snapshotFile(state,task))
 export const writeSnapshot = (state,snapshot) => writeJson(snapshotFile(state,snapshot.task),snapshot)
@@ -49,6 +51,9 @@ export async function saveDecision(state,task,decision) {
 }
 
 export const clearDecision = (state,task) => rm(decisionFile(state,task),{force:true})
+
+/** The pending decision, left where it is. An unreadable one reads as `{}`, for takeDecision to remove. */
+export const peekDecision = (state,task) => readOptional(decisionFile(state,task)).catch(() => ({}))
 
 export async function takeDecision(state,task) {
   const path = decisionFile(state,task)
@@ -78,7 +83,7 @@ export const checkOutputView = value => ({
   ...(typeof value?.outputTail === 'string' && {outputTail:redact(value.outputTail.slice(-1500))}),
 })
 
-async function factoryDirectory(state,run) {
+export async function factoryDirectory(state,run) {
   const workspace = dirname(state)
   const cwd = run.factoryRepository === undefined ? workspace : (await etendoFactoryTarget(workspace,run.task,run.factoryRepository)).cwd
   const {stdout} = await exec('git',['rev-parse','--path-format=absolute','--git-common-dir'],
@@ -306,7 +311,9 @@ export async function factoryView(state,run) {
   return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,...pullRequest,...checkFailure,...noChange,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
     files:displayList(snapshot.files),criteria:displayList(snapshot.criteria),plan:displayText(snapshot.plan),changedFiles:displayList(snapshot.changedFiles),
     blocks:(blocks ?? []).map(({kind,label,state}) => ({kind,label:displayText(label),state})),usage:usage ?? [],evidence,previous,...factoryRequestDetails(request,history),
-    digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending)}
+    digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending),
+    // Answered, and refused the agent slot: it still does not work.
+    ...(pending && answered(run)?.waiting ? {queued:true} : {})}
 }
 
 /**
@@ -315,6 +322,7 @@ export async function factoryView(state,run) {
  */
 export function factoryWait(view) {
   if (!view?.live) return undefined
+  if (view.queued) return 'paused'
   if (view.decisions.includes('approve') || view.decisions.includes('accept')) return 'approval'
   return view.decisions.includes('resume') ? 'paused' : undefined
 }
