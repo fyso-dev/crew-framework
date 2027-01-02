@@ -21,9 +21,14 @@ export function enterStage(flowState, stageId) {
   Object.assign(flowState, { stage: stageId, visit })
 }
 
-export function initialFlowState(flow) {
+// A red CI of a published correction counts as a rejection of its checks stage, and starts where that one returns.
+export function initialFlowState(flow, ciReturn) {
   const flowState = { visits: {}, rejections: {} }
-  enterStage(flowState, flow.stages[0].id)
+  if (ciReturn) {
+    flowState.rejections[ciReturn.stage] = ciReturn.count
+    flowState.ciFailure = ciReturn.failure
+  }
+  enterStage(flowState, ciReturn?.target ?? flow.stages[0].id)
   return flowState
 }
 
@@ -112,6 +117,7 @@ async function planStage(run, stage) {
       log: run.stageLog, cwd: workspace.cwd, control,
       task: {
         ...run.roleTask, steering, stage: stageInfo(run.flow, stage),
+        ...(state.flow.ciFailure && { ciFailure: state.flow.ciFailure }),
         ...(feedback?.check && { checkFeedback: feedback.check }),
         ...(feedback?.review && { reviewFeedback: feedback.review }),
       },
@@ -163,6 +169,7 @@ async function workStage(run, stage) {
     ...run.roleTask, provider: worker.provider, model: worker.model, workflow: { ...workflow, worker },
     stage: stageInfo(run.flow, stage),
     ...(state.plan && { plan: state.plan }),
+    ...(state.flow.ciFailure && { ciFailure: state.flow.ciFailure }),
     ...(feedback?.check && { checkFeedback: feedback.check }),
     ...(feedback?.review && { reviewFeedback: feedback.review }),
   }

@@ -6,7 +6,7 @@ import { recordUsage } from './usage.js'
 import { claudeReadOnly } from './claude.js'
 import { openCodeGoReadOnly } from './opencode-go.js'
 import { readOnlyRole } from './workflow.js'
-import { architectureContext, authorTestStrategy, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt } from './agent-process.js'
+import { architectureContext, authorTestStrategy, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt, ciFailurePrompt } from './agent-process.js'
 
 const restrictedReaders = new Map([
   ['claude', { run: claudeReadOnly, name: 'Claude' }],
@@ -141,6 +141,7 @@ export function planningPrompt(task) {
     ...taskContext(task.context),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
     ...sourceContext(task),
+    ...ciFailurePrompt(task.ciFailure),
     ...(task.checkFeedback ? [
       'Its failures and outputTail fields are ' + checkOutputLabel + '.',
       'Plan the fix for this failed check:',

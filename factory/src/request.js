@@ -16,7 +16,7 @@ import { describeFlow } from './flow.js'
 import { stopOrphan } from './process-group.js'
 import { ProviderError } from './provider-error.js'
 import { publicationStatus } from './publication.js'
-import { pullRequestContract, readPullRequest } from './pull-request.js'
+import { ciReturnStage, pullRequestContract, readPullRequest } from './pull-request.js'
 import { runState, validateId, withRunBase } from './run-state.js'
 import { recoverRuns, startRun } from './supervisor.js'
 
@@ -38,6 +38,9 @@ export function readRequestPolicy(path, { allowAuto = false } = {}) {
   if (!policy.scope) throw new Error('Pedido: la política requiere task.scope')
   // MCP and plain CLI requests always require human approval.
   if (!allowAuto || policy.workflow.mode !== 'auto') policy.workflow.mode = 'supervised'
+  if (policy.pullRequest?.ci && !ciReturnStage(policy.workflow.flow)) {
+    throw new Error('Pedido: task.pullRequest.ci requiere en workflow.flow una etapa checks con onRejected')
+  }
   // A flow that is valid as auto can lack the plan that the approval needs.
   if (policy.workflow.flow) {
     resolveWorkflow({ ...policy.workflow, criteria: ['Pedido'] }, { pullRequest: !!policy.pullRequest })
@@ -133,18 +136,64 @@ async function claimRequest(directory, root, id, store) {
   }
 }
 
-async function startRequestedRun({ directory, root, store, state, task, agent, pullRequest }) {
+async function startRequestedRun({ directory, root, store, state, task, agent, pullRequest, ciReturn }) {
   try {
-    return await withRunBase(directory, state.id, state.base, () => startRun({ directory, root, task, agent, pullRequest }))
+    return await withRunBase(directory, state.id, state.base,
+      () => startRun({ directory, root, task, agent, pullRequest, ciReturn }))
   } catch (error) {
     if (!runState(directory, state.id).read()) store.save({ ...state, phase: 'failed', reason: error.message })
     throw error
   }
 }
 
+const maxCiChecks = 5
+
+// What a red CI left for the correction: the published commit, the request that published it and the failed checks.
+export function readCiFailure(path) {
+  let value
+  try {
+    value = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    throw new Error('Pedido: no se pudo leer el fallo de CI')
+  }
+  const { sha, previous, checks } = value ?? {}
+  const text = (item, limit) => typeof item === 'string' && item.length > 0 && item.length <= limit
+  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || !text(previous, 200) || !Array.isArray(checks) ||
+      !checks.length || checks.length > maxCiChecks || !checks.every(check => text(check?.name, 150) &&
+        (check.url === undefined || text(check.url, 500)) &&
+        (check.outputTail === undefined || text(check.outputTail, 2000)) &&
+        (check.failures === undefined || (Array.isArray(check.failures) && check.failures.length <= 10 &&
+          check.failures.every(line => text(line, 200)))))) {
+    throw new Error('Pedido: el fallo de CI es inválido')
+  }
+  return { sha, previous, checks: checks.map(({ name, url, failures, outputTail }) => ({
+    name, ...(url && { url }), ...(failures && { failures }), ...(outputTail && { outputTail }),
+  })) }
+}
+
+// Only a commit that Crew published, and that is still the head, is corrected: within the returns its flow allows.
+function ciCorrection(directory, task, source, { sha, previous, checks }) {
+  validateId(previous)
+  const run = requestedRun(directory, previous)
+  const published = validation(run)
+  if (!published.pushed || published.validated !== sha || run.task.pullRequest.source.number !== source.number ||
+      run.task.pullRequest.repository.toLowerCase() !== task.pullRequest.repository.toLowerCase()) {
+    throw new Error('Pedido: Crew no publicó ese commit en el PR con el pedido ' + previous)
+  }
+  if (source.head !== sha) throw new Error('Pedido: el commit con la CI en rojo ya no es el head del PR')
+  // The resolved flow has the default maxReturns of a stage that does not set it.
+  const stage = ciReturnStage(resolveWorkflow(task.workflow, { pullRequest: true }).flow)
+  if (!stage) throw new Error('Pedido: el flujo no tiene una etapa checks con onRejected para corregir la CI')
+  const count = (run.flow?.rejections[stage.id] ?? 0) + 1
+  if (count > stage.maxReturns) {
+    throw new Error('Pedido: la etapa "' + stage.id + '" alcanzó maxReturns (' + stage.maxReturns + ') con la CI en rojo.')
+  }
+  return { stage: stage.id, target: stage.onRejected, count, failure: { sha, checks } }
+}
+
 // A request to validate an existing pull request. Nothing proposes a scope: the
 // pull request says which files changed and the policy which can be edited.
-export async function startPullRequest({ directory, root, policy, id, number, agent, onAccepted = () => {} }) {
+export async function startPullRequest({ directory, root, policy, id, number, agent, ciFailure, onAccepted = () => {} }) {
   validateId(id)
   if (!policy.pullRequest) throw new Error('Pedido: la política no define task.pullRequest')
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('Pedido: --pull-request requiere el número del PR')
@@ -156,7 +205,7 @@ export async function startPullRequest({ directory, root, policy, id, number, ag
       id, goal: 'Validar el PR #' + number + ' de ' + policy.pullRequest.repository, pullRequest: { number },
       cwd: null, phase: 'starting', time: new Date().toISOString(), group: null,
     }
-    let task
+    let task, ciReturn
     try {
       store.save(state)
       await requireCapacity(directory)
@@ -164,6 +213,7 @@ export async function startPullRequest({ directory, root, policy, id, number, ag
       const source = readPullRequest(root, policy.pullRequest, number)
       const title = 'PR #' + number + ': ' + Array.from(source.title.replace(/\s+/g, ' ')).slice(0, 100).join('')
       task = pullRequestContract({ root, policy, id, title: taskTitle({ title, goal: state.goal }), source })
+      if (ciFailure) ciReturn = ciCorrection(directory, task, source, ciFailure)
       Object.assign(state, {
         base: source.head, title, files: task.files, criteria: task.workflow.criteria,
         pullRequest: { number, url: source.url, head: source.head },
@@ -174,7 +224,7 @@ export async function startPullRequest({ directory, root, policy, id, number, ag
     } finally {
       store.save(state)
     }
-    return startRequestedRun({ directory, root, store, state, task, agent, pullRequest: true })
+    return startRequestedRun({ directory, root, store, state, task, agent, pullRequest: true, ciReturn })
   }, { wait: false, execution: true })
 }
 

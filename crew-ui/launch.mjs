@@ -159,7 +159,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role')
-  if (engine === 'factory' && (resume || !['generic','etendo'].includes(adapter.id)))
+  // The one resume of a Factory stage is the result of the CI it waited for, checked with its reservation.
+  if (engine === 'factory' && ((resume && !flowJob?.ciResume) || !['generic','etendo'].includes(adapter.id)))
     throw Error('The Factory engine requires a new reserved stage with a supported project adapter')
   if (engine === 'local' && resume) throw Error('A local stage requires a new reserved stage')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')

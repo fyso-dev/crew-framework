@@ -196,7 +196,8 @@ export async function verifyBoardWait(state,run) {
 export async function verifyBoardCiWait(state,run,wait) {
   const remote = await verifyBoardWait(state,run)
   if (remote && run.board.type === 'PullRequest')
-    requireThat(remote.head === wait.sha && (run.steps[run.step-1].status === 'dev' || run.board.head === remote.head),
+    requireThat(remote.head === wait.sha && (run.steps[run.step-1].status === 'dev' ||
+      run.steps[run.step-1].engine === 'factory' || run.board.head === remote.head),
       'The requested head is not the verified PR revision')
 }
 

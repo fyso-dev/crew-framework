@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
+import { ciFailures, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 
 const now = 1_000_000
 const sha = 'a'.repeat(40)
@@ -171,6 +171,97 @@ test('check runs that cannot be read, or not all of them, keep the wait pending'
     if (args[0] === 'api') throw Error('rate limited')
     return {stdout:JSON.stringify(open)}
   }),pending)
+})
+
+// A wait for every check of the commit: check runs by page, then commit statuses.
+const allWait = {repo:'Team/tool',pr:42,sha,all:['Tests'],minutes:1,deadlineMs:now + 60_000,nextCheckMs:now}
+const commit = ({runs = [], statuses = [], total = runs.length, head = sha} = {}) => async (_,args) => {
+  const path = args[3] ?? ''
+  const page = Number(args.at(-1).split('=')[1])
+  return {stdout:JSON.stringify(args[0] === 'pr' ? {state:'OPEN',headRefOid:head}
+    : path.endsWith('/check-runs') ? {total_count:total,check_runs:runs.slice((page - 1) * 100,page * 100)}
+    : {total_count:statuses.length,statuses})}
+}
+const ran = (name, conclusion, id = 1) => checkRun(id,conclusion ? 'completed' : 'in_progress',conclusion,{name})
+
+test('only Crew\'s own stage may ask for every check of a commit', () => {
+  const asked = {repo:'Team/tool',pr:42,sha,all:['Tests'],minutes:1}
+  assert.deepEqual(parseCiWait([marker(asked)],undefined,now,{allChecks:true}),
+    {...asked,deadlineMs:now + 60_000,nextCheckMs:now})
+  assert.throws(() => parseCiWait([marker(asked)],undefined,now),/Invalid CI wait request/)
+  for (const fields of [{all:'Tests'},{all:['Tests','Tests']},{all:[' Tests']},{check:'Tests'}])
+    assert.throws(() => parseCiWait([marker({...asked,...fields})],undefined,now,{allChecks:true}),/Invalid CI wait request/)
+})
+
+test('every check of a commit is green only after two polls agree, and nothing unknown is green', async () => {
+  const pending = {status:'pending',nextCheckMs:now+30_000}
+  const green = {runs:[ran('Tests','success'),ran('Docs','skipped',2)]}
+  const first = await pollCiWait(allWait,now,commit(green))
+  assert.equal(first.status,'pending')
+  assert.deepEqual(await pollCiWait({...allWait,seen:first.seen},now,commit(green)),{status:'passed',conclusion:'SUCCESS'})
+  // A check that appears late starts the count again.
+  const late = await pollCiWait({...allWait,seen:first.seen},now,commit({runs:[...green.runs,ran('Lint','success',3)]}))
+  assert.equal(late.status,'pending')
+  assert.notEqual(late.seen,first.seen)
+  for (const [answer,waiting] of [
+    [{},['ningún control publicado','Tests']],
+    [{runs:[ran('Tests','success'),ran('Lint',null,2)]},['Lint']],
+    [{runs:[ran('Lint','success')]},['Tests']],
+    [{runs:[ran('Tests','skipped')]},['Tests']],
+    [{runs:[ran('Tests','success')],statuses:[{context:'deploy',state:'pending'}]},['deploy']],
+  ]) assert.deepEqual(await pollCiWait(allWait,now,commit(answer)),{...pending,waiting},JSON.stringify(answer))
+  // A partial page, or an answer that cannot be read, says nothing.
+  assert.deepEqual(await pollCiWait(allWait,now,commit({...green,total:3})),pending)
+  assert.deepEqual(await pollCiWait(allWait,now,async (_,args) => {
+    if (args[0] === 'api') throw Error('rate limited')
+    return commit()(_,args)
+  }),pending)
+  const many = Array.from({length:101},(_,n) => ran('Job ' + n,n === 100 ? 'failure' : 'success',n + 1))
+  const failed = {status:'failed',conclusion:'FAILURE'}
+  assert.deepEqual(await pollCiWait(allWait,now,commit({runs:many})),failed)
+  assert.deepEqual(await pollCiWait(allWait,now,commit({runs:green.runs,statuses:[{context:'deploy',state:'error'}]})),failed)
+  // A rerun decides by its latest result.
+  assert.equal((await pollCiWait(allWait,now,commit({runs:[ran('Tests','failure',1),ran('Tests','success',2)]}))).status,'pending')
+  assert.deepEqual(await pollCiWait(allWait,now,commit({...green,head:otherSha})),{status:'stale',conclusion:'HEAD_CHANGED'})
+  assert.deepEqual(await pollCiWait(allWait,allWait.deadlineMs,commit(green)),{status:'timeout',conclusion:'DEADLINE_EXCEEDED'})
+})
+
+const from = (app, suite) => ({app:{id:app},check_suite:{id:suite}})
+const run = (id, conclusion, app, suite) => checkRun(id,'completed',conclusion,from(app,suite))
+
+test('a check of another app or suite with the same name cannot hide a failure', async () => {
+  for (const [app,suite] of [[2,20],[1,20]]) {
+    const failure = run(1,'failure',1,10), success = run(2,'success',app,suite)
+    const early = run(1,'success',1,10), late = run(2,'failure',app,suite)
+    for (const runs of [[failure,success],[success,failure],[early,late]])
+      assert.deepEqual(await pollCiWait(allWait,now,commit({runs})),{status:'failed',conclusion:'FAILURE'})
+  }
+  // A rerun stays in its suite. A new suite of a known name starts the count again.
+  const rerun = {runs:[run(1,'failure',1,10),run(2,'success',1,10)]}
+  const first = await pollCiWait(allWait,now,commit(rerun))
+  assert.equal((await pollCiWait({...allWait,seen:first.seen},now,commit(rerun))).status,'passed')
+  const added = {runs:[...rerun.runs,run(3,'success',2,20)]}
+  assert.equal((await pollCiWait({...allWait,seen:first.seen},now,commit(added))).status,'pending')
+})
+
+test('a base failure covers only as many failures of the same app as it has', async () => {
+  const base = 'b'.repeat(40)
+  const failures = async (head, onBase) => ciFailures(allWait,async (_,args) => {
+    const path = args[3] ?? ''
+    const runs = path.includes(base) ? onBase.map(row => ({...row,head_sha:base})) : head
+    return {stdout:args[0] === 'pr' ? JSON.stringify({baseRefName:'main'})
+      : path.endsWith('/branches/main') ? JSON.stringify({commit:{sha:base}})
+      : path.endsWith('/check-runs') ? JSON.stringify({total_count:runs.length,check_runs:runs})
+      : path.endsWith('/status') ? JSON.stringify({total_count:0,statuses:[]}) : ''}
+  })
+  const head = [run(1,'failure',1,10),run(2,'success',2,20)]
+  for (const onBase of [[run(3,'failure',2,30)],[run(3,'success',1,30),run(4,'failure',2,40)],[]]) {
+    const found = await failures(head,onBase)
+    assert.deepEqual([found.failed.map(check => check.name),found.inherited],[['Tests'],[]])
+  }
+  assert.deepEqual(await failures(head,[run(3,'failure',1,30)]),{failed:[],inherited:['Tests']})
+  const both = [run(1,'failure',1,10),run(2,'failure',1,20)]
+  assert.equal((await failures(both,[run(3,'failure',1,30)])).failed.length,1)
 })
 
 test('a moved head is never passed by the runs of the old commit', async () => {
