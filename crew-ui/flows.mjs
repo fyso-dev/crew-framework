@@ -712,9 +712,12 @@ export const dropFactoryAnswer = (state,{task,attemptId}) => changePark(state,ta
  */
 export async function reserveFactory(state,{task,attemptId,generation,receipt}) {
   const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
-  // A pause already told to wait takes no claim until its turn may have come.
+  // Projects that run in parallel reserve at once, unless a run that wants to be alone holds the slot.
+  const single = async run => run.alone || await oneAgentOnly(state,run) ||
+    (await runs(state)).some(other => other.task !== run.task && other.alone && holdsSlot(other))
+  // A pause already told to wait takes no claim until its turn may have come, or it needs none any more.
   const seen = await read(file(state,task))
-  if (validPark(seen)?.waiting && !await hasTurn(state,seen)) return null
+  if (validPark(seen)?.waiting && await single(seen) && !await hasTurn(state,seen)) return null
   // Read before the claim, so that a call to the core never makes a person's decision meet it. The claim would not stop
   // what can change the request anyway: only this stage and the core's own CLI execute it.
   const settled = await receipt()
@@ -722,10 +725,7 @@ export async function reserveFactory(state,{task,attemptId,generation,receipt}) 
     const run = await read(file(state,task))
     const park = parkable(run,attemptId) && validPark(run)
     if (park?.state !== 'parked' || park.generation !== generation || !same(park.settled,settled)) return null
-    // Projects that run in parallel reserve at once, unless a run that wants to be alone holds the slot.
-    const single = run.alone || await oneAgentOnly(state,run) ||
-      (await runs(state)).some(other => other.task !== task && other.alone && holdsSlot(other))
-    if (single && !await hasTurn(state,run)) {
+    if (await single(run) && !await hasTurn(state,run)) {
       if (!park.waiting) {
         park.waiting = true
         await writeRun(state,run)

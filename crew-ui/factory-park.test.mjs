@@ -57,6 +57,25 @@ for (;;) {
   }
 })
 
+test('a pause told to wait reserves once no flow needs it to be alone, even while another works',async t => {
+  const {reserveFactory} = await import('./flows.mjs')
+  const state = await mkdtemp(join(tmpdir(),'crew-factory-park-'))
+  t.after(() => rm(state,{recursive:true,force:true}))
+  await mkdir(join(state,'flows'))
+  const save = (task,record) => writeFile(join(state,'flows',task + '.json'),JSON.stringify(record))
+  const other = (task,alone) => save(task,{task,jobId:task,step:1,status:'running',alone,timeline:[],
+    steps:[{status:'dev',agent:'developer'}]})
+  const reserve = () => reserveFactory(state,{task:'app-1',attemptId:'job',generation:2,
+    receipt:async () => ({checkpoint:'abc'})})
+  await save('app-1',run({answeredAt:'2027-01-01T00:00:00Z',waiting:true},
+    {steps:[{status:'dev',agent:'developer',engine:'factory'}]}))
+  await other('alone-1',true)
+  assert.equal(await reserve(),null)
+  await rm(join(state,'flows','alone-1.json'))
+  await other('parallel-1')
+  assert.ok(await reserve())
+})
+
 test('a runner group that holds only a zombie is gone, and one with a process is not',async t => {
   const {runnerGone} = await import('./flows.mjs')
   // A parent that never reaps: it prints the pid of its group leader child and stands still.
