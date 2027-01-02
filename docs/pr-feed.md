@@ -54,7 +54,7 @@ A start that fails is not a run: it [holds the feed](#when-a-start-does-not-happ
 
 ### Where a new worktree would come from
 
-To look up the branches of a ticket without a worktree, every one of those four repositories needs its base in `.crew/repositories.json` (or `.crew/tools/pr-batch.repos.json` without it), and a source checkout, which is the one the worktrees of other tickets use. A repository without any such worktree, or whose worktrees come from different checkouts, cannot be looked up, and that is never read as "no branch": no ticket without a worktree starts, and you are told once which repository and why. Pull requests are still validated, and so are queued tickets that already have a worktree. To start the queue on a clean workspace, create one worktree with `bin/worktree`.
+To look up the branches of a ticket without a worktree, every one of those four repositories needs its base in `.crew/repositories.json` (or `.crew/tools/pr-batch.repos.json` without it), and a source checkout, which is the one the worktrees of other tickets use. Partial ticket folders and sparse checkouts count for this, though no stage runs in a sparse one, and the four repositories may be spread over several folders. A repository in no folder is named in the message: create a worktree that contains it. A repository without any such worktree, or whose worktrees come from different checkouts, cannot be looked up, and that is never read as "no branch": no ticket without a worktree starts, and you are told once which repository and why. Pull requests are still validated, and so are queued tickets that already have a worktree. To start the queue on a clean workspace, create one worktree with `bin/worktree`.
 
 ### When the base fails its checks
 

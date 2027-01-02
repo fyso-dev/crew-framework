@@ -10,7 +10,8 @@ export const factoryRepositories = Object.freeze({
   'modules/com.etendoerp.go':'modules/com.etendoerp.go',
 })
 
-export async function etendoFactoryTarget(workspace, ticket, repository) {
+/** The checkout of one Factory repository inside a ticket folder, complete or not. To run in it, use etendoFactoryTarget. */
+export async function etendoCheckout(workspace, ticket, repository) {
   if (typeof repository !== 'string' || !Object.hasOwn(factoryRepositories,repository))
     throw Error('Choose an explicit Etendo Factory repository: ' + Object.keys(factoryRepositories).join(', '))
   const {worktree} = await launchTarget(workspace,ticket)
@@ -19,9 +20,15 @@ export async function etendoFactoryTarget(workspace, ticket, repository) {
   if (real !== cwd) throw Error('The selected Factory repository is missing or resolves away from its ticket checkout')
   const top = await git(cwd,['rev-parse','--show-toplevel']).then(path => realpath(path.trim())).catch(() => null)
   if (top !== cwd) throw Error('The selected Factory directory is not an independent Git checkout')
+  return {root:worktree,worktree,cwd}
+}
+
+export async function etendoFactoryTarget(workspace, ticket, repository) {
+  const target = await etendoCheckout(workspace,ticket,repository)
+  const {cwd} = target
   if ((await git(cwd,['config','--type=bool','--default=false','--get','core.sparseCheckout'])).trim() === 'true')
     throw Error('The selected Factory repository is a sparse checkout, so some of its files are missing. Use a complete checkout')
-  return {root:worktree,worktree,cwd}
+  return target
 }
 
 // Checks run with the network, and a cache alone lacks whatever a version bump brought. The shape is the core's to judge.
