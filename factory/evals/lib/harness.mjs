@@ -73,6 +73,23 @@ export function readJson(path) {
   }
 }
 
+export function tokensByRole(history) {
+  const roles = { planning: 'plan', attempt: 'impl', reviewing: 'review' }
+  const tokens = { plan: null, impl: null, review: null }
+  let role
+  for (const event of history) {
+    if (Object.hasOwn(roles, event.type)) {
+      role = roles[event.type]
+    } else if (event.type === 'usage' && role) {
+      tokens[role] ??= { input: null, cached: null, output: null }
+      for (const key of ['input', 'cached', 'output']) {
+        if (Number.isFinite(event[key])) tokens[role][key] = (tokens[role][key] ?? 0) + event[key]
+      }
+    }
+  }
+  return tokens
+}
+
 function loadCase(directory, id) {
   const path = join(directory, id)
   const item = readJson(join(path, 'case.json'))

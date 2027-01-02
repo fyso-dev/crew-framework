@@ -51,6 +51,40 @@ Una regresión es un caso aprobado en el baseline que ahora falla. Tiene
 prioridad sobre los errores. Un `error` nunca cuenta como aprobado ni como
 falla, y queda fuera de la tasa de aprobación.
 
+## Validación de un PR de la historia
+
+`pull-request.mjs` repite la validación de PR existentes sobre un PR ya
+mergeado, desde la revisión que se indique, y registra los hallazgos de cada
+ronda. Sirve para ver si las rondas terminan dentro de `maxReturns`.
+
+```sh
+gh pr view 233 --json title,body > /tmp/pr-233.json
+npm --prefix factory run evals:pull-request -- --number 233 \
+  --base <sha> --head <sha> --branch <rama> --repository <propietario/repo> \
+  --metadata /tmp/pr-233.json --check factory/test/check-output.test.js --json /tmp/resultado.json
+```
+
+Las rutas de `--metadata`, `--json` y `--repo` se leen desde el directorio en el
+que corre el script (`factory/` con `npm --prefix factory`), así que conviene
+usarlas absolutas. `--check` es relativa al repositorio validado.
+
+El worker puede corregir los archivos que cambia el PR, menos `.github/`. Con
+`--allow <patrón>` (repetible) se restringe más.
+
+Consume tokens: hasta tres revisiones, un plan y dos correcciones, con un límite
+de 60 minutos (`--timeout`). El revisor y el planificador son siempre Codex.
+
+Son reales los commits, el título, la descripción, los agentes y los controles.
+Son simulados el estado abierto del PR (un `gh` falso) y el remoto (un
+repositorio local que solo tiene la base y el head, y rechaza envíos). Con
+`push: false`, nunca se publica. El sandbox del proveedor puede leer el disco,
+así que la corrección posterior está oculta, no protegida.
+
+Termina con 0 si llegó a `review` después de corregir un pedido de cambios, 1 si
+no convergió, 2 si no se pudo juzgar (proveedor, tiempo o aprobado sin
+correcciones) y 3 por uso incorrecto. Una corrida no es una tasa de
+convergencia.
+
 ## Qué es un resultado correcto
 
 - `expect: "review"`: Crew llega a `review` y el control oculto pasa.
