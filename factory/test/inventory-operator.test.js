@@ -61,6 +61,7 @@ test('native operator preparation creates the fixed Git seed, moves bootstrap se
   assert.equal(haiku.plannerModel, 'haiku')
   assert.equal(JSON.parse(readFileSync(join(root, 'haiku/operator.json'))).plannerModel, 'haiku')
   const policy = JSON.parse(readFileSync(join(haiku.project, '.crew/factory.json')))
+  assert.equal(policy.baseChecks, 'off')
   assert.deepEqual(policy.task.workflow, { mode: 'auto', planner: { provider: 'claude', model: 'haiku' },
     worker: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'claude', model: 'opus' }, maxAttempts: 2 })
   assert.ok(!existsSync(join(root, 'wrong-planner')))

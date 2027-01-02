@@ -210,6 +210,8 @@ function prepareOperator(options, requirement, regression, git, env, delivery, c
     ].join('\n'), { flag: 'wx', mode: 0o600 })
     if (regression) {
       save(join(crewState, 'factory.json'), {
+        // The inventory seed contains the verifier but no implementation yet.
+        baseChecks: 'off',
         planApproval: 'automatic',
         operatorDelivery,
         task: {
