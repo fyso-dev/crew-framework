@@ -51,7 +51,7 @@ export async function creationOpen(state, ticket) {
  * status: exists | created | dry_run | in_progress | incomplete | failed. An error is thrown only for invalid requests.
  */
 export async function createTicketWorktree({workspace, state, ticket, repository, dryRun = false, env = process.env,
-  timeoutMs = worktreeTimeoutMs}) {
+  timeoutMs = worktreeTimeoutMs, lockDeps}) {
   if (!ticketPattern.test(ticket ?? '')) throw fail('An explicit ticket (ETP-n) is required', 'invalid_ticket', 400)
   const ready = await launchTarget(workspace, ticket).catch(error => ({error}))
   const exists = ready.error ? null
@@ -82,13 +82,16 @@ export async function createTicketWorktree({workspace, state, ticket, repository
     const output = await execute(path, [ticket, '--dry-run'], {cwd:root, env:childEnv, timeoutMs:120000})
     return {ticket, status:'dry_run', created:false, exitCode:output.code, output:output.text, note:'Preview only: nothing was created.'}
   }
-  const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket, {cwd:root})
+  const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket, {cwd:root}, lockDeps)
   if (!lock) return {ticket, status:'in_progress', created:false, path:target, note:'A worktree creation for this ticket is already running.'}
   const started = Date.now()
+  // The lock takes the script's pid while the script runs, and is released only after that write ended. One still under way
+  // would recreate the lock's folders after this function returned.
+  let registering
   try {
     await mkdir(area(state), {recursive:true, mode:0o700})
     await writeJson(journalPath(state, ticket), {ticket, status:'running', startedAt:new Date(started).toISOString(), by:process.pid})
-    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(fallback('worktree lock update'))})
+    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => { registering = lock.set(pid).catch(fallback('worktree lock update')) }})
     const done = {ticket, startedAt:new Date(started).toISOString(), durationMs:Date.now() - started, exitCode:output.code, output:output.text}
     if (output.code !== 0) {
       await writeJson(journalPath(state, ticket), {...done, status:'failed'})
@@ -105,7 +108,10 @@ export async function createTicketWorktree({workspace, state, ticket, repository
       ({file, changed, repos, skipped}) => ({file, changed, repos, skipped}), error => ({error:error.message}))
     await writeJson(journalPath(state, ticket), {...done, status:'created', worktree:verified.worktree, cwd:verified.cwd, settings})
     return {...done, status:'created', created:true, worktree:verified.worktree, cwd:verified.cwd, settings}
-  } finally { await lock.release() }
+  } finally {
+    await registering
+    await lock.release()
+  }
 }
 
 function execute(program, args, {cwd, env, timeoutMs, onSpawn}) {

@@ -13,6 +13,8 @@ import { continueRun, events, watchRun } from '../src/events.js'
 import { writeFakeCli } from './fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
+// These waits end as soon as their event happens or their child exits. The limit is only a safety net on a loaded host.
+const safetyNet = 60_000
 
 function readReviews(trace) {
   if (!existsSync(trace)) return []
@@ -25,7 +27,8 @@ function withProtectedFileLock(action) {
   const { mkdirSync, rmdirSync } = require('node:fs')
   const lock = process.env.RECOVERY_TRACE + '.protected-lock'
   const signal = new Int32Array(new SharedArrayBuffer(4))
-  const deadline = Date.now() + 5000
+  // This function is copied into child scripts, so its limit cannot use a constant of this module.
+  const deadline = Date.now() + 60_000
   for (;;) {
     try {
       mkdirSync(lock)
@@ -252,7 +255,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
     },
   }
   const crew = (...args) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { ...options, encoding: 'utf8', timeout: 8000 })
+    const result = spawnSync(process.execPath, [cli, ...args], { ...options, encoding: 'utf8', timeout: safetyNet })
     assert.ifError(result.error)
     return result
   }
@@ -329,9 +332,9 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
         const result = spawn.call(this, options)
         if (require('node:path').basename(options.file) === 'codex' &&
             !options.args.includes('read-only')) {
-          const deadline = Date.now() + 5000
+          const deadline = Date.now() + ${safetyNet}
           const wait = new Int32Array(new SharedArrayBuffer(4))
-          const marker = process.env.RECOVERY_TRACE + '.workers'
+          const marker =process.env.RECOVERY_TRACE + '.workers'
           const started = () => fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === 'w'
           while (!started() && Date.now() < deadline) Atomics.wait(wait, 0, 0, 10)
           if (!started()) throw Error('Provider did not start')
@@ -355,7 +358,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
           const trace = process.env.RECOVERY_TRACE
           const supervisor = Number(fs.readFileSync(trace + '.supervisor', 'utf8'))
           const guard = originalParent
-          const deadline = Date.now() + 5000
+          const deadline = Date.now() + ${safetyNet}
           const wait = new Int32Array(new SharedArrayBuffer(4))
           while (!fs.existsSync(trace + '.provider') && Date.now() < deadline) Atomics.wait(wait, 0, 0, 10)
           const assert = require('node:assert/strict')
@@ -418,7 +421,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
     async pauseDuringAuth() {
       child = begin(['run', task])
       const closed = once(child, 'close')
-      const deadline = Date.now() + 12000
+      const deadline = Date.now() + safetyNet
       while (!existsSync(trace + '.ready') && child.exitCode === null && Date.now() < deadline) {
         await delay(25)
       }
@@ -431,7 +434,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
     run() {
       const result = stage === 'launcher-rejected'
         ? spawnSync(process.execPath, [cli, 'run', task], {
-          ...options, encoding: 'utf8', timeout: 8000,
+          ...options, encoding: 'utf8', timeout: safetyNet,
           env: { ...options.env, NODE_OPTIONS: `--require "${preload}"` },
         })
         : crew('run', task)
@@ -515,7 +518,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
           fs.writeFileSync(trace + marker + '.tmp', value)
           fs.renameSync(trace + marker + '.tmp', trace + marker)
           const wait = new Int32Array(new SharedArrayBuffer(4))
-          const deadline = Date.now() + 10000
+          const deadline = Date.now() + ${safetyNet}
           while (!fs.existsSync(trace + release)) {
             if (Date.now() >= deadline) throw Error('Timed out waiting to acquire ownership')
             Atomics.wait(wait, 0, 0, 10)
@@ -603,7 +606,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
         return { processChild, closed: once(processChild, 'close') }
       }
       async function waitFor(ready, processChild) {
-        const deadline = Date.now() + 10000
+        const deadline = Date.now() + safetyNet
         while (!ready() && processChild.exitCode === null &&
             processChild.signalCode === null && Date.now() < deadline) await delay(25)
         assert.ok(ready(), processChild.diagnostics)
@@ -651,7 +654,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
           const trace = process.env.RECOVERY_TRACE
           function waitForRelease(release) {
             const wait = new Int32Array(new SharedArrayBuffer(4))
-            const deadline = Date.now() + 10000
+            const deadline = Date.now() + ${safetyNet}
             while (!fs.existsSync(trace + release)) {
               if (Date.now() >= deadline) throw Error('Timed out waiting for ' + release)
               Atomics.wait(wait, 0, 0, 10)
@@ -829,7 +832,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
       let stderr = ''
       child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
       const exited = once(child, 'exit')
-      const deadline = Date.now() + 12000
+      const deadline = Date.now() + safetyNet
       while (!ready() && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
         await delay(25)
       }
