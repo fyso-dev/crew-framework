@@ -651,7 +651,15 @@ const hasConversation = run => Boolean(run.timeline?.some(event => event.event =
 
 // An agent is at work, or about to be. A flow that waits for CI or for a person has none.
 export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
-const otherAtWork = async (state,task) => (await runs(state)).find(run => run.task !== task && agentAtWork(run))
+// With `besideQuestions`, a Factory stage that asks a person is not at work: its process is alive and its record says
+// running, but flowViews shows it as pending approval.
+async function otherAtWork(state,task,besideQuestions) {
+  for (const run of await runs(state)) {
+    if (run.task === task || !agentAtWork(run)) continue
+    if (besideQuestions && waitsForPerson(await factoryView(state,run))) continue
+    return run
+  }
+}
 // The autopilot and the feed ask for this, and read `turn`: nothing was tried. `task` is the flow at work.
 const anotherWorking = other =>
   Object.assign(Error('Another flow is working'), {code:'busy',status:409,turn:true,task:other.task})
@@ -1063,7 +1071,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 
 export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
-  alone = false, guard}) {
+  alone = false, besideQuestions = false, guard}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   await requireStartSpace(state)
@@ -1083,7 +1091,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       const reserved = await flowTaskKeys(state)
       if (reserved.has(task) && !replaced) throw Error('Task or session already reserved by a flow')
       // The autopilot runs one agent at a time.
-      const other = alone && await otherAtWork(state,task)
+      const other = alone && await otherAtWork(state,task,besideQuestions)
       if (other) throw anotherWorking(other)
       // A caller refuses here on what may have changed since it decided, as while a worktree was created.
       await guard?.({steps,after,plan:spec.plan,localStages})

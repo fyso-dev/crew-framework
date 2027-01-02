@@ -1030,6 +1030,20 @@ test('the feed starts beside a flow that is blocked or waits for CI or a person'
   }
 })
 
+test('the feed starts beside a Factory stage that asks a person, though its record says it runs', async t => {
+  for (const kind of ['pull','ticket']) {
+    const {state,ticket,pass,reserve} = await besideAnotherFlow(t,kind)
+    await reserve()
+    const path = join(state,'flows','repo-1.json')
+    const run = JSON.parse(await readFile(path,'utf8')), jobId = randomUUID()
+    await writeFile(path,JSON.stringify({...run,status:'running',jobId,timeline:[...run.timeline,{jobId}]}))
+    await writeSnapshot(state,{task:'repo-1',attemptId:jobId,action:'approve',plan:'Add the change'})
+    assert.equal((await flowViews(state)).find(item => item.task === 'repo-1').status,'approval')
+    const done = await pass()
+    assert.deepEqual([done.result,done.ticket],['started',ticket],kind)
+  }
+})
+
 test('a flow reserved while the worktree is created comes first, and nothing is held', async t => {
   for (const kind of ['pull','ticket']) {
     const {ticket,pass,reserve,put,untouched} = await besideAnotherFlow(t,kind)

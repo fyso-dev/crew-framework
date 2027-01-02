@@ -519,7 +519,7 @@ async function tryTicket(turn, entry, ahead, gated = false) {
   const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,alone:true,
-      onWorktree:() => { reached = true },guard,env})
+      besideQuestions:true,onWorktree:() => { reached = true },guard,env})
     // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
     const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
       started.createdAt >= active.startedAt
@@ -626,7 +626,7 @@ async function tryPull(turn, {card,pr}) {
   const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
-      replaceCompleted:true,alone:true,onWorktree:() => { reached = true },guard,env})
+      replaceCompleted:true,alone:true,besideQuestions:true,onWorktree:() => { reached = true },guard,env})
     // Without a run, as when the worktree could not be created, nothing started.
     if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
   } catch (error) {
