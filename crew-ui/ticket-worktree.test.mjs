@@ -418,6 +418,32 @@ test('#32 a folder that is already a checkout is not ready while its creation ru
   } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
 })
 
+test('#156 a script that ends at once leaves no lock update behind: nothing recreates the state folder after the call', async () => {
+  const f = await fixture({tickets:[]})
+  let removed, asked, timer
+  // The identity of the script is held back until the state folder is gone, or for a while if the call waits for it.
+  const folderRemoved = new Promise(done => { removed = done })
+  const heldBack = new Promise(done => { timer = setTimeout(done, 3000) })
+  const identity = pid => {
+    if (pid === process.pid) return processIdentity(pid)
+    return asked = Promise.race([folderRemoved, heldBack]).then(() => null)
+  }
+  try {
+    const result = await createTicketWorktree({workspace:f.workspace, state:f.state, ticket:'ETP-7', env:{...f.env, FAKE_WT_FAIL:'1'}, lockDeps:{identity}})
+    assert.equal(result.status, 'failed')
+    await rm(f.state, {recursive:true})
+    removed()
+    assert.ok(asked, 'the lock asked for the script')
+    await asked
+    await wait(500)
+    assert.equal(existsSync(f.state), false)
+  } finally {
+    clearTimeout(timer)
+    removed()
+    await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150})
+  }
+})
+
 test('#32 concurrent creations of the same ticket start bin/worktree once', async () => {
   const f = await fixture({tickets:[]})
   try {

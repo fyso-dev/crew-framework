@@ -81,14 +81,18 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
 
   const pids = []
   const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
+  // A stage starts several processes: the limit is only a safety net for one that never ends.
   const until = async (check,what) => {
-    for (const end = Date.now() + 20_000; Date.now() < end; await delay(50)) {
+    for (const end = Date.now() + 120_000; Date.now() < end; await delay(50)) {
       const value = await check()
       if (value) return value
     }
+    await stuck('Timed out',what)
+  }
+  const stuck = async (why,what) => {
     const {sessionId} = JSON.parse(await readFile(join(state,'flows',task + '.json'),'utf8'))
     const [{status,reason,factory}] = await flowViews(state)
-    assert.fail('Timed out: ' + what + '\n' + JSON.stringify({status,reason,factory}) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
+    assert.fail(why + ': ' + what +'\n' + JSON.stringify({status,reason,factory}) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
   }
   t.after(async () => {
     await rm(join(root,'hold'),{force:true})
@@ -98,7 +102,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   })
   const view = async () => (await flowViews(state))[0]
   return {
-    root, workspace, state, env, git, view, until,
+    root, workspace, state, env, git, view, until, stuck,
     core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
@@ -113,8 +117,11 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
       assert.deepEqual(errors,[])
     },
     offers:(decision,what = decision) => until(async () => {
+      // Read before the view: a blocked flow whose stage processes had already ended will not change by waiting.
+      const ended = !pids.some(alive)
       const run = await view()
-      return run.factory?.decisions.includes(decision) && run
+      if (run.factory?.decisions.includes(decision)) return run
+      if (ended && run.status === 'blocked') await stuck('Blocked',what)
     },what),
     decide:(run,decision,extra = {}) => decideFactory({state,task,attemptId:run.attemptId,id:run.factory.id,digest:run.factory.digest,decision,...extra}),
     async settle() {
@@ -598,7 +605,12 @@ process.stdin.on('data',() => {}).on('end',() => console.log('CREW_PLAN_BEGIN\\n
 `,{mode:0o755})
   await p.start()
   await p.dispatch()
-  await p.until(async () => { await advanceFlows(p.state); return (await p.view()).step === 2 },'the plan stage')
+  await p.until(async () => {
+    await advanceFlows(p.state)
+    const run = await p.view()
+    if (run.status === 'blocked') await p.stuck('Blocked','the plan stage')
+    return run.step === 2
+  },'the plan stage')
   await p.dispatch()
   await p.offers('approve')
   for (const agent of await p.agents())

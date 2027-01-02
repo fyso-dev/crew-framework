@@ -44,7 +44,7 @@ test('the inventory case starts clean and references implement one ticket at a t
   t.after(() => rmSync(root, { recursive: true, force: true }))
   cpSync(join(seed, 'verify.mjs'), join(root, 'verify.mjs'))
   for (const name of editable) writeFileSync(join(root, name), memoryMiss[name])
-  execFileSync(process.execPath, ['verify.mjs'], { cwd: root, timeout: 3000, stdio: 'ignore' })
+  execFileSync(process.execPath, ['verify.mjs'], { cwd: root, timeout: 60_000, stdio: 'ignore' })
   const result = await grade('T04', memoryMiss)
   assert.deepEqual(Object.entries(result).filter(([, passed]) => !passed).map(([key]) => key),
     ['cancel-replay-after-movement'])

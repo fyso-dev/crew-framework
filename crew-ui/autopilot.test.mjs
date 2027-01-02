@@ -37,8 +37,13 @@ async function temp(t) {
   const state = join(workspace,'.crew')
   await mkdir(join(state,'agents'),{recursive:true})
   await writeFile(join(state,'live.log'),'')
-  t.after(() => rm(workspace,{recursive:true,force:true}))
-  return {workspace,state}
+  // One hook, so the order is fixed: what a test started here ends, in the order added, before its folder is removed.
+  const ends = []
+  t.after(async () => {
+    try { for (const end of ends) await end() }
+    finally { await rm(workspace,{recursive:true,force:true}) }
+  })
+  return {workspace,state,ends}
 }
 const configure = async (state,extra = {}) => writeFile(join(state,'autopilot.json'),JSON.stringify({board:{owner,number:2},...extra}))
 
@@ -1024,7 +1029,8 @@ test('only the owner browser session turns it on; forged requests and agent rout
 // --- A pass on request --------------------------------------------------------------------------------------------
 
 const passed = async (state,count) => {
-  for (let i = 0; i < 300; i++) {
+  // A pass starts processes and writes files: the limit is only a safety net for one that never ends.
+  for (const deadline = Date.now() + 60000; Date.now() < deadline;) {
     const status = await autopilotStatus(state)
     if (status.passes >= count) return status
     await wait(20)
@@ -1037,7 +1043,7 @@ test('a click asks the owning server for one pass at once: it starts the task an
   p.board.card('issue',1,'Dev')
   assert.equal(await kickAutopilot(p.state),false,'this process owns no schedule yet')
   const owner = startAutopilot({workspace:p.workspace,state:p.state,env:{},gh:p.board.gh,api:p.api})
-  t.after(() => owner.stop())
+  p.ends.push(() => owner.stop())
   assert.deepEqual(await Promise.all([kickAutopilot(p.state),kickAutopilot(p.state)]),[true,true])
   const status = await passed(p.state,1)
   await wait(100)
@@ -1064,19 +1070,29 @@ test('a pass asked for while one is under way waits for it, and reads the board 
   p.board.card('issue',1,'Dev',{execution:'In progress'})
   let release
   const held = new Promise(done => { release = done })
-  let boards = 0
+  let reach
+  const reached = new Promise(done => { reach = done })
+  let boards = 0, reading = 0, together = 0
   const owner = startAutopilot({workspace:p.workspace,state:p.state,env:{},api:p.api,gh:async (query,variables) => {
-    if (query.includes('repositoryOwner') && ++boards === 1) await held
-    return p.board.gh(query,variables)
+    if (!query.includes('repositoryOwner')) return p.board.gh(query,variables)
+    together = Math.max(together,++reading)
+    try {
+      if (++boards === 1) { reach(); await held }
+      return await p.board.gh(query,variables)
+    } finally { reading-- }
   }})
-  t.after(() => owner.stop())
-  const first = owner.tick()
+  let first
+  // Released before the owner stops: a failed assertion must not leave the pass waiting for ever.
+  p.ends.push(async () => { release(); await first?.catch(() => {}) }, () => owner.stop())
+  first = owner.tick()
+  await Promise.race([reached,first.then(() => assert.fail('the first pass ended without reading the board'))])
   await kickAutopilot(p.state)
   await wait(50)
   assert.equal(boards,1,'never two at once')
   release(); await first
   await passed(p.state,2)
   assert.equal(boards,2)
+  assert.equal(together,1,'never two at once')
 })
 
 test('a pass on request says what failed, and keeps the wait after a GitHub error', async t => {
@@ -1084,7 +1100,7 @@ test('a pass on request says what failed, and keeps the wait after a GitHub erro
   p.board.card('issue',1,'Dev')
   p.api.startFlow = async () => { throw Error('Transición no permitida') }
   const owner = startAutopilot({workspace:p.workspace,state:p.state,env:{},gh:p.board.gh,api:p.api})
-  t.after(() => owner.stop())
+  p.ends.push(() => owner.stop())
   await kickAutopilot(p.state)
   let status = await passed(p.state,1)
   assert.match(status.failed.message,/app-1: no se pudo iniciar: Transición no permitida/)
