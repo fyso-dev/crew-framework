@@ -10,6 +10,7 @@ import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
+import {baseChecksFailed, baseChecksOf, describeFailure, ensureBaseChecks} from './base-checks.mjs'
 import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
 import {evidenceFields} from './flows.mjs'
 import {etendoFactoryTarget, factoryPolicy} from './factory-target.mjs'
@@ -293,6 +294,15 @@ try {
   const applied = ownSnapshot(run,previous) ? previous.applied ?? [] : []
   // A pull request starts from its own head in a worktree of the core. This directory is neither read nor changed.
   const base = run.pullRequest ? undefined : await snapshotCommit(applied,plan)
+  // A directory with changes of an earlier attempt or of the person is not the unchanged base. What the feed already
+  // verified is reused.
+  const checks = base && !applied.length && base === git(['rev-parse','--verify','HEAD^{commit}']).trim() && baseChecksOf(policy)
+  if (checks) {
+    const name = run.factoryRepository ?? 'project'
+    const verdict = await ensureBaseChecks({state,name,source:cwd,commit:base,checks,task})
+    if (!verdict.ok) blocked(baseChecksFailed + describeFailure(verdict,name,400) +
+      ' Corrige la base y reintenta, o pon "baseChecks": "off" en .crew/factory.json si solo pueden pasar con el cambio.')
+  }
   folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
   // The core reads the policy checked above, whatever happens to the project's file meanwhile.
   const pinned = join(folder,'policy.json')

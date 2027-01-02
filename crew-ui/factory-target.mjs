@@ -48,6 +48,9 @@ export async function factoryPolicy(state, repository, ticket, {pullRequest = fa
   if (Object.hasOwn(policy.task,'delivery'))
     throw Error('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
   requireOnlineChecks(policy.task,repository)
+  // Only the owner turns the check of the unchanged base off; no request can.
+  if (policy.baseChecks !== undefined && policy.baseChecks !== 'off')
+    throw Error('baseChecks solo admite "off" en .crew/factory.json.')
   // Only the owner's top-level development policy can preauthorize a generic plan.
   // Never inherit that choice for a pull request or a repository-specific task.
   const projectApproval = repository === undefined && !pullRequest ? config.planApproval : undefined

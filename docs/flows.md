@@ -231,6 +231,12 @@ The project needs Git, with the workspace as the root of the repository, and sig
 
 For a generic single-repository development stage, the owner can add `"planApproval":"automatic"` beside `task` in this private file. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch. This setting applies only to the plan. Scope, checks, review, later approvals and publication authority stay in force. Repository-specific stages and pull request checks do not inherit it. A prompt or MCP request cannot set it.
 
+### Checks on the unchanged base
+
+Before a stage asks any model, Crew runs `task.checks` once on the unchanged base commit, in a fresh worktree like the one Factory works in, for at most 60 minutes. If they fail, the stage ends `BLOCKED` with the command, how it ended and its last lines. A result is reused for the same repository, commit and check list; a failure runs again when a task that got it is retried. A stage is not checked when it validates a pull request, or when its directory already holds a change of an earlier attempt or of yours.
+
+The check is on by default. A project whose checks can only pass with the change in place turns it off with `"baseChecks":"off"` beside `task` (or in a `repositories` entry) in `.crew/factory.json`. No other value is accepted, and a prompt or MCP request cannot set it.
+
 To use a local Claude.ai subscription for read-only work, set `task.workflow.planner` or `task.workflow.reviewer` to `{"provider":"claude","model":"sonnet"}`. The other accepted aliases are `opus` and `haiku`. The planner also proposes the scope. Each omitted role keeps Codex. A pull request still requires a Codex reviewer to inspect the full Git diff. Configure the worker independently.
 
 The checks run as normal processes, with network and the person's environment, including their package registry credentials. Factory works in a fresh worktree without `node_modules`, so a project with dependencies needs an install check before the ones that use them, such as `["npm","ci","--prefer-offline"]`. A check with `--offline` blocks the stage before any agent runs: it fails as soon as a needed package version is missing from the cache. A check that fails with npm's own dependency, network or authentication error pauses the stage without another worker attempt: fix the environment and press **Reanudar** to repeat the checks on the same change. See [environment failures](../factory/README.md#fallos-del-entorno).

@@ -15,6 +15,7 @@ import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {authorizationMissing} from './authorizations.mjs'
+import {baseChecksFailed} from './base-checks.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
 import {readEntries} from './human-action-store.mjs'
 import {applyReasons} from './human-action-view.mjs'
@@ -889,6 +890,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   const resume = (key,why) => {
     (memory.resume ??= {})[key] = memory.needs[key]
     forget(key,why)
+    const run = flowFor(flows,key)
+    if (baseHeld(run)) (memory.recheck ??= {})[key] = run.jobId
     ;(memory.owned ??= {})[key] = true
   }
   const resumedBy = {button:'retomada a pedido tuyo',card:'volvió a la cola',flow:'siguió su flujo'}
@@ -1054,6 +1057,9 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   // Finish first: a task with a flow or a pull request goes before one that would start from nothing.
   const starts = unit => !flowFor(flows,unit.key) && !unit.targets.length
   const queue = orderUnits(eligible,pulls).sort((a,b) => starts(a) - starts(b))
+  // While the base fails, no task starts from nothing. Work already started goes on.
+  const baseFails = units.some(unit => !excluded(config,unit) && baseHeld(flowFor(flows,unit.key)))
+  const waitsForBase = (unit,action) => baseFails && action.type === 'start' && starts(unit)
 
   const running = flows.filter(working)
   const waitingCi = flows.filter(run => isActive(run) && !working(run))
@@ -1123,7 +1129,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   for (const unit of current ? [current,...queue.filter(u => u !== current)].sort((a,b) => starts(a) - starts(b)) : queue) {
     if (asking.has(unit.key)) continue
     const action = step({config,unit,pulls,flows,proposals,memory,now})
-    if (!action) continue
+    if (!action || waitsForBase(unit,action)) continue
     actions.push(action)
     if (action.type === 'needs') { if (memory.current?.key === unit.key) memory.current = null; continue }
     view.now = {task:unit.key,stage:action.type === 'unblock' ? 'destrabando' : 'por empezar'}
@@ -1185,7 +1191,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     const inHand = unit => unit.key === copy.current?.key ? 0 : 1
     return orderUnits(eligible,pulls).sort((a,b) => starts(a) - starts(b) || inHand(a) - inHand(b)).flatMap(unit => {
       const action = step({config,unit,pulls,flows:rest,proposals,memory:copy,now})
-      return action ? [{unit,action}] : []
+      return action && !waitsForBase(unit,action) ? [{unit,action}] : []
     })
   }
 
@@ -1213,7 +1219,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
         unfinishedTask(unit,memory,flowFor(flows,unit.key))) ? [[unit.key,list]] : []
     }))
     view.hold = waitingCi.length >= maxWaiting ?
-      'Hay ' + waitingCi.length + ' tareas esperando checks: no se toma otra hasta que una termine.' : null
+      'Hay ' + waitingCi.length + ' tareas esperando checks: no se toma otra hasta que una termine.' : baseFails ?
+      'La base no pasa sus controles: no se empieza una tarea nueva hasta resolverlo.' : null
     memory.view = {...view,checkedAt:memory.view?.checkedAt ?? null}
     return {actions,view,queue:queue.map(unit => unit.key),skipped,units}
   }
@@ -1287,6 +1294,10 @@ function partsSaid(unit) {
     step:restStep}
 }
 
+// A Factory stage that found the unchanged base failing its checks: any other task would fail the same way.
+const baseHeld = run => run?.status === 'blocked' && run.steps[run.step - 1]?.engine === 'factory' &&
+  String(run.blockedReport ?? run.handoff ?? '').startsWith(baseChecksFailed)
+
 /** The one next thing for an eligible unit, or nothing. */
 export function step({config,unit,pulls,flows,proposals,memory,now}) {
   const reads = readsOf(unit,pulls)
@@ -1358,6 +1369,11 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
       'Acepta la acción pendiente de la tarea ' + run.task + ' en Crew. La etapa continúa sola.' :
       'Abre la tarea ' + run.task + ' en Crew y revisa qué autorización falta. Si una etapa anterior no informó ' +
         'repositorios válidos, relánzala desde esa etapa.')
+  // No agent can fix the base from the task's copy. A person who says it is done has the check run again.
+  if (baseHeld(run)) return memory.recheck?.[unit.key] === run.jobId
+    ? {type:'retry',key:unit.key,task:run.task,attemptId:run.jobId,head,signature:run.reason + '|base|' + head}
+    : ask(atWord(unmarked(String(run.blockedReport ?? run.handoff).replace(/\s*CREW_RESULT:[^]*$/,'')),400),
+      'Corrige la base del proyecto y pulsa «Ya lo hice, continuar», o reintenta la tarea ' + run.task + ' en Crew.')
   // Retrying, restarting or unblocking would spend more, so only a person continues it.
   if (limitReasons.includes(run.reason)) return ask(reasonText(run) +
     (run.limit ? ' Tokens usados: ' + run.limit.used + '. Permitidos: ' + run.limit.cap + '.' : ''),
