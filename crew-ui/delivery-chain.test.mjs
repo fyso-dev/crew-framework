@@ -19,7 +19,7 @@ const plan = { flow: 'delivery', tasks: [{ task: 'one', prompt: 'Private goal 1'
 
 // Exercise Git, private files, locks and real launch preflight. Stand in for
 // the external scheduler and an approved Factory delivery without starting a model.
-async function fixture(t) {
+async function fixture(t, integration) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'crew-chain-')))
   t.after(() => rm(workspace, { recursive: true, force: true }))
   const state = join(workspace, '.crew')
@@ -33,12 +33,17 @@ async function fixture(t) {
   const tree = repo('mktree')
   const seed = repo('commit-tree', tree, '-m', 'seed')
   repo('update-ref', 'HEAD', seed)
-  await writeJson(join(state, 'factory.json'), { operatorDelivery: { engine: 'factory', commit: 'local' },
+  await writeJson(join(state, 'factory.json'), { operatorDelivery: { engine: 'factory', commit: 'local', integration },
     task: { scope: { allow: ['src/**'], protected: ['tests/**'] }, checks: [['node', 'verify.mjs']] } })
   await writeJson(join(state, 'agents/developer.md'), {})
-  await writeJson(join(state, 'workflow.json'), { labels: { build: 'Develop', done: 'Finished' },
-    roles: { build: 'developer' }, transitions: { unset: ['build'] }, flowPolicy: { allowedPaths: [['build']] } })
-  await writeJson(join(state, 'flows.json'), { delivery: spec })
+  const statuses = ['build', ...integration ?? []]
+  const byStatus = fn => Object.fromEntries(statuses.map((key, i) => [key, fn(key, i)]))
+  const localStages = Object.fromEntries((integration ?? []).map(key => [key, ['node', key + '.mjs']]))
+  const delivery = { steps: [...spec.steps, ...(integration ?? []).map(status => ({ status, agent: 'developer', engine: 'local' }))], after: [] }
+  await writeJson(join(state, 'workflow.json'), { labels: { ...byStatus(key => key), done: 'Finished' },
+    roles: byStatus(() => 'developer'), transitions: { unset: ['build'], ...byStatus((_, i) => [statuses[i + 1] ?? 'done']) },
+    flowPolicy: { allowedPaths: [statuses] }, localStages })
+  await writeJson(join(state, 'flows.json'), { delivery })
   await writeJson(join(state, 'scheduler/engine.json'), { kind: 'external' })
   const dir = join(state, 'delivery-chains')
   const chainId = sha(JSON.stringify([sessionId, plan.flow, plan.tasks.map(({ task, prompt }) => [task, prompt])]))
@@ -48,7 +53,7 @@ async function fixture(t) {
   const operations = {
     async startFlow({ task, flow, guard, onReserve }) {
       events.push('start ' + task)
-      await guard(spec)
+      await guard({ ...delivery, localStages })
       const runId = randomUUID()
       await onReserve(runId)
       return { task, runId, flow }
@@ -130,6 +135,52 @@ test('a timeout and a human decision retain the exact run, including a lost comm
   assert.equal(final.status, 'completed')
   assert.equal(final.tasks[0].runId, first.tasks[0].runId)
   assert.deepEqual(events.filter(event => !event.startsWith('wait')), ['start one', 'commit one', 'start two', 'commit two'])
+})
+
+test('a native integration commits inside its flow and advances only after the final Dagu checkpoint', async t => {
+  const integration = ['pr', 'acceptance', 'integrate']
+  const { operations, events, run, saved, chainId, repo, options } = await fixture(t, integration)
+  const { waitForFlow, commitFactoryFlow } = operations
+  let phase = 'timeout'
+  const commits = new Map()
+  operations.commitFactoryFlow = () => assert.fail('The chain must not commit integrated work')
+  operations.waitForFlow = async (state, args) => {
+    const { runId } = args
+    const result = await waitForFlow(state, args)
+    if (!commits.has(runId)) commits.set(runId, await commitFactoryFlow({ ...args, authorize: options.authorize }))
+    return { ...result, step: 4, stage: 'integrate', status: phase === 'blocked' ? 'blocked' : 'completed',
+      timedOut: phase === 'timeout', dagu: { runId, stepId: null, status: phase === 'early' ? 'waiting' : 'succeeded' } }
+  }
+  const pending = await run()
+  assert.equal(pending.status, 'waiting')
+  assert.deepEqual((await saved()).integration, integration)
+  assert.equal(repo('rev-parse', 'HEAD'), commits.get(pending.tasks[0].runId).commit)
+  await assert.rejects(run({ ...plan, tasks: plan.tasks.map(row => ({ ...row, task: row.task + '-other' })) }))
+  for (phase of ['blocked', 'early']) {
+    const stopped = await run({ chainId })
+    assert.equal(stopped.status, 'blocked')
+    assert.deepEqual(stopped.tasks.map(row => row.status), ['blocked', 'queued'])
+  }
+  const path = join(options.state, 'workflow.json')
+  const original = JSON.parse(await readFile(path))
+  await writeJson(path, { ...original, localStages: { ...original.localStages, pr: ['node', 'changed.mjs'] } })
+  const count = events.length
+  assert.equal((await run({ chainId })).status, 'blocked')
+  assert.equal(events.length, count)
+  await writeJson(path, original)
+  phase = 'merged'
+  const final = await run({ chainId })
+  assert.equal(final.status, 'completed')
+  assert.deepEqual(final.tasks.map(row => row.commit), [...commits.values()].map(item => item.commit))
+  assert.deepEqual(events.filter(event => !event.startsWith('wait')), ['start one', 'commit one', 'start two', 'commit two'])
+})
+
+test('a successful Dagu response cannot substitute for the flow commit receipt', async t => {
+  const { run, operations, events } = await fixture(t, ['integrate'])
+  operations.waitForFlow = async (state, { task, runId }) => ({ task, runId, flow: 'delivery', status: 'completed',
+    step: 2, stage: 'integrate', dagu: { runId, status: 'succeeded', stepId: null } })
+  assert.equal((await run()).status, 'blocked')
+  assert.deepEqual(events, ['start one'])
 })
 
 test('interrupting an active native wait leaves the same external run pending and resumable', async t => {

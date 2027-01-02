@@ -15,7 +15,7 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 }
 ```
 
-Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Valid roles come from `.crew/agents/` (with Crew's supplied `designer` role available when an extended template uses it); a status must be configured in the project's workflow. Instructions are worker context, never shell commands interpreted by the flow engine. Do not repeat role or Crew rules in an instruction: every stage already gets them, and a copy is paid for again on every attempt. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
+Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Valid roles come from `.crew/agents/` (with Crew's supplied `designer` role available when an extended template uses it). A status must be configured in the project's workflow. Instructions are worker context, never shell commands interpreted by the flow engine. Do not repeat role or Crew rules in an instruction. Every stage already gets them, and a copy is paid for again on every attempt. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions. The project owner can configure an [integration stage](#integrating-each-task-inside-its-flow) to merge approved changes.
 
 Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 UTF-8 bytes and optional `model` (see [model and effort](#model-and-effort)). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
 
@@ -317,7 +317,7 @@ To require Factory for direct requests to the [global operator](operator-chat.md
 
 Use a single-repository development policy with checks. Keep `.crew` and the policy file owned by the current user and protected from group and other writes. Crew rejects linked files and invalid options. Only a direct Global turn can select this delivery route. Factory checks still run with their configured process permissions.
 
-The operator can reuse a compatible template or create one with `crew_save_flow` in `create` mode. Exactly one stage must use `engine:"factory"`, and it must come first. For additional Factory work, use separate tasks and commit each before starting the next. Crew checks this when saving and before launching an existing template. Each stage accepts `status`, `agent`, `engine` and an optional `instruction`. Any following stages must be `local`, with no fallback and with an owner-configured `localStages` command identical to an entry in `task.checks`. Existing templates must explicitly disable completion roles with `"after":[]`. Creation through this restricted tool defaults to that empty list.
+The operator can reuse a compatible template or create one with `crew_save_flow` in `create` mode. Exactly one stage must use `engine:"factory"`, and it must come first. For additional Factory work, use separate tasks and commit each before starting the next. Crew checks this when saving and before launching an existing template. Each stage accepts `status`, `agent`, `engine` and an optional `instruction`. By default, any following stages must be `local`, with no fallback and with an owner-configured `localStages` command identical to an entry in `task.checks`. Existing templates must explicitly disable completion roles with `"after":[]`. Creation through this restricted tool defaults to that empty list.
 
 For one task, the operator starts the selected version once, waits for its run ID, then calls `crew_commit_flow` with that same task and run ID. A blocked flow, a missing review or failed checks prevent delivery. The local commit receipt verifies the owner opt-in, completed Dagu run, Factory review approval, recorded successful checks and the exact applied candidate. It uses those recorded checks, so the operator does not ask the user to run them again. The operator has no command for bypassing the gate or pushing the result.
 
@@ -338,6 +338,18 @@ Crew checks all 2–14 task keys and prompts before launching the first flow on 
 While the operator runs the chain, the task list shows **En cola** and the position of each pending task. In **Flujos**, **Ejecuciones programadas** shows which task must finish first. The chain owns those dependencies, so the scheduler cannot dispatch them a second time.
 
 On `waiting` the same active operator session calls `crew_continue_flow_chain` with the returned `chainId`. Both calls take an optional `timeout_s` of 1–600 seconds, default 500. The timeout bounds one call. A continuation reuses the existing run and verifies the original template, policy, branch and commit receipts. The private record in `.crew/delivery-chains/` includes the prompts. A closed operator session cannot authorize new work in the background.
+
+#### Integrating each task inside its flow
+
+The owner can require a sequence of [local stages](#running-a-stage-without-a-model) after Factory. Set `operatorDelivery` in `.crew/factory.json` and define the corresponding commands in `.crew/workflow.json`.
+
+```json
+{"operatorDelivery":{"engine":"factory","commit":"local","integration":["pr","acceptance","integrate"]}}
+```
+
+Here the template must contain the Factory stage followed by exactly `pr`, `acceptance` and `integrate` with `engine:"local"`. The names belong to the project's workflow. Only the owner supplies the commands and their publication authority. The operator can use the chain tools and cannot start or commit an individual task outside the chain.
+
+The first local command uses Crew's verified local commit operation while its Dagu step is running. It must leave the commit receipt for that task and run. The remaining commands must verify their own results, including the accepted commit on the target branch, before returning success. A project can use fast-forward integration to preserve that exact commit. A blocked command stops the flow. The chain checks Dagu's final checkpoint, the pinned commands, the receipt and the clean branch before starting the next task. [The Lab's per-task pull requests](../factory/evals/lab/inventory/README.md#varias-tareas-y-pr-local) use this option.
 
 ### Validating an existing pull request
 

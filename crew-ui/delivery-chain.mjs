@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { git } from '../factory/src/github.js'
 import { checkStart, flowSpec, flowTaskKeys, promptMaxBytes, startFlow, templateVersion } from './flows.mjs'
 import { area, identityPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
 import { processIdentity, sameProcess } from './processes.mjs'
 import { redact } from './redact.mjs'
-import { checkDeliveryFlow } from './operator-delivery.mjs'
+import { checkDeliveryFlow, validIntegration } from './operator-delivery.mjs'
 import { maxWaitSeconds, waitForFlow } from './session-wait.mjs'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -38,6 +39,8 @@ function validateRecord(chain, sessionId, chainId) {
     validPlan(chain.flow, chain.tasks) && chainId === keyOf(sessionId, chain.flow, chain.tasks) &&
     hex(chain.templateVersion) && oid(chain.seed) && typeof chain.branch === 'string' && chain.branch.startsWith('refs/heads/') &&
     date(chain.createdAt) && date(chain.updatedAt) && chain.createdAt <= chain.updatedAt)
+  requireValid(chain.integration === undefined ? chain.integrationVersion === undefined :
+    validIntegration(chain.integration) && hex(chain.integrationVersion))
   let pending = false
   const started = new Set()
   for (const row of chain.tasks) {
@@ -50,7 +53,7 @@ function validateRecord(chain, sessionId, chainId) {
     if (row.status === 'committed') requireValid(oid(row.commit) && oid(row.tree) && approved(row) && date(row.committedAt) &&
       row.committedAt >= row.startedAt && row.committedAt <= chain.updatedAt && row.committing === undefined)
     else {
-      requireValid(row.committing === undefined || row.committing === true && row.runId)
+      requireValid(row.committing === undefined || !chain.integration && row.committing === true && row.runId)
       pending = true
     }
   }
@@ -173,8 +176,28 @@ function repository(workspace) {
 
 async function pinnedVersion(state, flow) {
   const spec = await flowSpec(state, flow)
-  await checkDeliveryFlow(state, spec)
-  return templateVersion(spec.steps, spec.after, spec.plan)
+  const integration = await checkDeliveryFlow(state, spec)
+  return { templateVersion: templateVersion(spec.steps, spec.after, spec.plan), ...integration }
+}
+
+async function unchanged(state, chain) {
+  const current = await pinnedVersion(state, chain.flow)
+  requireValid(current.templateVersion === chain.templateVersion &&
+    current.integrationVersion === chain.integrationVersion && isDeepStrictEqual(current.integration, chain.integration))
+}
+
+// While a flow is integrating its commit, another chain cannot build on
+// that commit before the last configured step has been accepted by Dagu.
+async function requireNoIntegrationInProgress(state) {
+  const directory = join(state, 'delivery-chains')
+  for (const file of await readdir(directory)) {
+    if (!/^[a-f0-9]{64}\.json$/.test(file)) continue
+    const other = await privateRecord(join(directory, file))
+    if (other?.integration && other.status !== 'completed') {
+      validateRecord(other, other.sessionId, file.slice(0, -5))
+      requireValid(!other.tasks.some(row => row.runId && row.status !== 'committed'))
+    }
+  }
 }
 
 // Keep keys distinct even where two differently cased flow filenames alias.
@@ -186,12 +209,13 @@ async function requireUnreserved(state, tasks) {
 async function prepare({ workspace, state, sessionId }, args, chainId, repo) {
   const { flow } = args
   const version = await pinnedVersion(state, flow)
+  if (version.integration) await requireNoIntegrationInProgress(state)
   await requireUnreserved(state, args.tasks)
   for (const { task, prompt } of args.tasks) {
-    await checkStart({ workspace, state, flow, task, prompt, expectedVersion: version })
+    await checkStart({ workspace, state, flow, task, prompt, expectedVersion: version.templateVersion })
   }
   const createdAt = now()
-  const chain = { version: 1, chainId, sessionId, flow, templateVersion: version, branch: repo.branch(), seed: repo.head(),
+  const chain = { version: 1, chainId, sessionId, flow, ...version, branch: repo.branch(), seed: repo.head(),
     createdAt, updatedAt: createdAt, status: 'waiting', tasks: args.tasks.map(({ task, prompt }) => ({ task, prompt, status: 'queued' })) }
   repo.check(chain, chain.seed, true)
   return chain
@@ -238,7 +262,7 @@ async function run(options, operations, path, chainId, deadline, permit) {
         await checkDeliveryFlow(state, pinned, pinned.localStages ?? {})
         requireValid(templateVersion(pinned.steps, pinned.after, pinned.plan) === expectedVersion)
       }
-      requireValid(await pinnedVersion(state, flow) === expectedVersion)
+      await unchanged(state, chain)
       await permit()
       requireValid(!expired())
       repo.check(chain, expectedHead, !row.runId)
@@ -260,7 +284,10 @@ async function run(options, operations, path, chainId, deadline, permit) {
         requireValid(row.runId && launched.task === task && launched.runId === row.runId && launched.flow === flow)
       }
       if (expired()) break
-      const resumeHead = row.committing ? repo.head() : base
+      // A native integration step may already have committed while this
+      // caller was away. Only its exact receipt justifies a different HEAD.
+      const staged = chain.integration && await repo.receipt(row, base)
+      const resumeHead = row.committing ? repo.head() : (staged?.commit ?? base)
       await guard(undefined, resumeHead)
       const { runId } = row
       const remaining = Math.max(1, Math.ceil(deadline - performance.now()))
@@ -278,8 +305,12 @@ async function run(options, operations, path, chainId, deadline, permit) {
       requireValid(result.status === 'completed')
       // After a crash between updating the ref and checkpointing the chain,
       // reuse the verified receipt. The commit helper can recover a lost receipt.
-      let proof = row.committing && await repo.receipt(row, base)
-      if (!proof) {
+      let proof = (row.committing || chain.integration) && await repo.receipt(row, base)
+      if (chain.integration) {
+        requireValid(proof && result.step === chain.integration.length + 1 && result.stage === chain.integration.at(-1) &&
+          result.dagu?.runId === runId && result.dagu.status === 'succeeded' && result.dagu.stepId === null && !result.dagu.pending)
+        await guard(undefined, proof.commit)
+      } else if (!proof) {
         if (!row.committing) {
           await guard()
           row.committing = true

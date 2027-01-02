@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { readActivity } from '../evals/lab/evidence/activity.mjs'
+import { readActivity, readPendingChain } from '../evals/lab/evidence/activity.mjs'
 import { verifyDelivery } from '../evals/lab/evidence/delivery.mjs'
-import { observeTaskChain } from '../evals/lab/evidence/factory-execution.mjs'
+import { observeTaskChain, pendingIntegration } from '../evals/lab/evidence/factory-execution.mjs'
 import { operatorSuffix } from '../evals/lab/evidence/operator.mjs'
 import { revalidateOperatorRun } from '../evals/lab/evidence/operator-record.mjs'
 import { publicRegressionCheck } from '../evals/lab/evidence/regression-check.mjs'
@@ -17,6 +17,7 @@ import { startLocalForge } from '../evals/lab/forge/gitea.mjs'
 import { prepareLocalRepository, publishLocalPR } from '../evals/lab/forge/local-pr.mjs'
 import { complexInventory, reference } from '../evals/lab/inventory/case.mjs'
 import { sha } from '../evals/lab/isolation.mjs'
+import { templateVersion } from '../../crew-ui/flows.mjs'
 
 function write(path, value) {
   mkdirSync(dirname(path), { mode: 0o700, recursive: true })
@@ -141,6 +142,62 @@ function installChainedJob({ project, jobs, options, paths, request, minTasks })
   write(join(project, '.crew', 'delivery-chains', chainId + '.json'), record)
   write(jobs, state)
   return chainId
+}
+
+function installPendingIntegration({ project, jobs, options, paths, git }) {
+  const state = JSON.parse(readFileSync(jobs, 'utf8'))
+  const [job] = state.jobs
+  const sessionId = randomUUID()
+  const prompts = options.commits.map((row, index) => ({
+    task: row.task, prompt: 'Implement and verify increment ' + (index + 1) + ' for ' + row.task + '.',
+  }))
+  const chainId = createHash('sha256')
+    .update(JSON.stringify([sessionId, 'delivery', prompts.map(({ task, prompt }) => [task, prompt])]))
+    .digest('hex')
+  const firstReceipt = JSON.parse(readFileSync(paths[0].receipt, 'utf8'))
+  const rows = [
+    { ...prompts[0], status: 'committed', runId: options.commits[0].runId, commit: options.commits[0].commit,
+      tree: options.commits[0].tree, checksPassed: firstReceipt.verification.checksPassed, review: 'approved',
+      startedAt: new Date(job.startedAt).toISOString(), committedAt: new Date(job.startedAt + 2000).toISOString() },
+    { ...prompts[1], status: 'running', runId: options.commits[1].runId,
+      startedAt: new Date(job.startedAt + 3000).toISOString() },
+  ]
+  const flowPath = join(project, '.crew', 'flows', 'step-2.json')
+  const flowJobId = randomUUID(), flowSessionId = randomUUID()
+  const steps = [
+    { status: 'dev', agent: 'developer', engine: 'factory' },
+    { status: 'pr', agent: 'developer', engine: 'local' },
+    { status: 'acceptance', agent: 'developer', engine: 'local' },
+    { status: 'integrate', agent: 'developer', engine: 'local' },
+  ]
+  const at = new Date(job.startedAt + 5000).toISOString()
+  write(flowPath, {
+    task: 'step-2', flow: 'delivery', engine: 'dagu', status: 'running', step: 2, steps, after: [],
+    version: templateVersion(steps, []), jobId: flowJobId, sessionId: flowSessionId,
+    dagu: { runId: options.commits[1].runId, name: 'crew-' + options.commits[1].runId.replaceAll('-', ''),
+      status: 'waiting', stepId: 'stage_2' }, createdAt: at, updatedAt: at,
+    timeline: [
+      { event: 'succeeded', step: 1, jobId: paths[1].attemptId ?? JSON.parse(readFileSync(paths[1].flow, 'utf8')).timeline[0].jobId },
+      { event: 'running', step: 2, jobId: flowJobId, attemptId: flowJobId, sessionId: flowSessionId,
+        session: 'step-2', status: 'pr', agent: 'developer' },
+    ],
+  })
+  write(join(project, '.crew', 'factory.json'), {
+    operatorDelivery: { engine: 'factory', commit: 'local', integration: ['pr', 'acceptance', 'integrate'] },
+  })
+  write(join(project, '.crew', 'delivery-chains', chainId + '.json'), {
+    version: 1, chainId, sessionId, flow: 'delivery', templateVersion: templateVersion(steps, []),
+    branch: 'refs/heads/main', integration: ['pr', 'acceptance', 'integrate'], integrationVersion: sha('integration-version'),
+    seed: options.seed, createdAt: at, updatedAt: at, status: 'waiting', tasks: rows,
+  })
+  job.sessionId = sessionId
+  job.status = 'running'
+  job.tools = [{ name: 'mcp__crew__crew_run_flow_chain', status: 'pending',
+    input: JSON.stringify({ flow: 'delivery', tasks: prompts, timeout_s: 120 }) }]
+  write(jobs, state)
+  git(['read-tree', 'HEAD'])
+  git(['checkout-index', '--all', '-f'])
+  return { chainId, base: options.commits[0].commit }
 }
 
 async function verifyPublishedDelivery(t, { chained = false, gitea = false } = {}) {
@@ -314,4 +371,44 @@ test('rejects other jobs, stale Factory attempts, missing approvals and forged r
   rows.splice(4, 0, { type: 'attempt', attempt: 2, id: rows[0].id })
   write(journal, rows.map(row => JSON.stringify(row) + '\n').join(''))
   assert.notEqual((await inspect()).status, 'confirmed')
+})
+
+test('a pending native integration is tied to the running Factory task and its clean approved commit', async t => {
+  const f = await fixture(t, ['T01', 'T05'])
+  const { options, jobs, paths, git, project } = f
+  const { chainId, base } = installPendingIntegration({ project, jobs, options, paths, git })
+  const state = JSON.parse(readFileSync(jobs, 'utf8'))
+  const [job] = state.jobs
+  assert.equal(readPendingChain(project, job.id)?.chainId, chainId)
+  const result = await pendingIntegration(project, { jobId: job.id, seed: options.seed,
+    regressionCheck: options.regressionCheck, minTasks: 2, index: 2, base, stage: 'pr' })
+  assert.deepEqual(Object.keys(result).sort(), [
+    'base', 'chainId', 'checks', 'checksPassed', 'head', 'index', 'runId', 'task', 'total', 'tree', 'visible',
+  ].sort())
+  assert.equal(result.chainId, chainId)
+  assert.equal(result.index, 2)
+  assert.equal(result.total, 2)
+  assert.equal(result.task, options.commits[1].task)
+  assert.equal(result.head, options.commits[1].commit)
+  assert.equal(result.tree, options.commits[1].tree)
+  assert.equal(result.visible, null)
+  assert.equal(result.checks, null)
+
+  const flowPath = join(project, '.crew', 'flows', 'step-2.json')
+  const originalFlow = readFileSync(flowPath, 'utf8')
+  const flow = JSON.parse(originalFlow)
+  flow.dagu.stepId = 'stage_3'
+  write(flowPath, flow)
+  assert.equal(await pendingIntegration(project, { jobId: job.id, seed: options.seed,
+    regressionCheck: options.regressionCheck, minTasks: 2, index: 2, base, stage: 'pr' }), null)
+  write(flowPath, originalFlow)
+
+  const receiptPath = paths[1].receipt
+  const originalReceipt = readFileSync(receiptPath, 'utf8')
+  const receipt = JSON.parse(originalReceipt)
+  receipt.verification.review = 'rejected'
+  write(receiptPath, receipt)
+  assert.equal(await pendingIntegration(project, { jobId: job.id, seed: options.seed,
+    regressionCheck: options.regressionCheck, minTasks: 2, index: 2, base, stage: 'pr' }), null)
+  write(receiptPath, originalReceipt)
 })

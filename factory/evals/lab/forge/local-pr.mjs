@@ -22,7 +22,7 @@ const gitEnv = {
   GIT_ALLOW_PROTOCOL: '', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0',
 }
 
-function readCommit(project, delivery) {
+export function readCommit(project, delivery) {
   if (!privateDirectory(project) || !privateDirectory(join(project, '.git'))) throw Error()
   const git = (...args) => execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], {
     cwd: project, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 128 * 1024, timeout: 5000,
@@ -146,6 +146,30 @@ function expectedRefs(pull, base, delivery) {
     base.commit === delivery.seed && base.tree === delivery.seedTree
 }
 
+// A flow has already integrated these PRs. This audit cannot write any remote ref.
+export async function auditFlowDelivery(directory, report, tasks) {
+  const delivery = originalDelivery(directory, report)
+  const chain = delivery.run.evidence?.taskChain
+  if (!delivery.config.operatorDelivery?.integration || !tasks.length || chain?.tasks?.length !== tasks.length ||
+      tasks.some((task, index) => {
+        const row = chain.tasks[index]
+        return task.state !== 'merged' || task.index !== index + 1 || task.total !== tasks.length ||
+          task.chainId !== delivery.run.evidence.chainId || task.task !== row.task || task.runId !== row.runId ||
+          task.base !== row.base || task.head !== row.commit || task.tree !== row.tree ||
+          task.checksPassed !== row.checksPassed || !isDeepStrictEqual(task.gained, row.gained) ||
+          task.passed.length !== row.passed || !isDeepStrictEqual(task.proof, { commit: row.commit, tree: row.tree, parents: [row.base] })
+      })) throw Error('unconfirmed-flow-delivery')
+  const output = join(dirname(directory), basename(directory) + '-pr-revalidation-' + randomUUID())
+  const repeated = await revalidateOperatorRun(directory, output, verifyDelivery)
+  if (!privateDirectory(output)) throw Error('unconfirmed-revalidation')
+  const { sha256, ...verified } = readPrivateJson(join(output, 'delivery.json'), 2 * 1024 * 1024)
+  if (sha256 !== fingerprint(verified) || sha256 !== fingerprint(repeated) || rejection(delivery, repeated)) {
+    throw Error('unconfirmed-acceptance')
+  }
+  readCommit(delivery.project, delivery)
+  return output
+}
+
 const recordPath = 'pull-request.json'
 
 function pullBody({ run, head, minTasks }) {
@@ -190,6 +214,7 @@ export async function publishLocalPR({ root, binary, preparedForge, mergeIfValid
   let result
   try {
     delivery = originalDelivery(directory, report)
+    if (delivery.config.operatorDelivery?.integration) throw Error('The flow owns delivery')
     reason = 'forge-unavailable'
     forge = preparedForge ?? await createForge({ binary, directory: join(directory, 'gitea') })
     reason = 'push-unverified'

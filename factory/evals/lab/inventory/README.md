@@ -185,7 +185,7 @@ local de Claude y puede consumir varias llamadas por tarea.
 node factory/evals/lab.mjs --operator --provider claude --live \
   --requirement inventario-completo --delivery commit --min-tasks 2 --chain \
   --gitea "$(command -v gitea)" --gitea-home "$lab/forja" \
-  --merge-if-valid --timeout 2400 \
+  --merge-if-valid --pr-per-task --timeout 2400 \
   --out "$lab/entrega"
 ```
 
@@ -196,7 +196,20 @@ y `--gitea` por separado en el caso integral con commit.
 Con `--gitea` el Lab crea un repositorio nuevo `crew-lab/inventario-<id>`
 antes de enviar el pedido. Publica la semilla en `main`, protege esa rama
 y muestra la URL del repositorio, también disponible en `repository.json`.
-Si la entrega se bloquea, el repositorio conserva la semilla.
+Si la entrega se bloquea, el repositorio conserva la semilla y los avances ya integrados.
+
+`--pr-per-task` requiere `--chain`, `--gitea` y `--merge-if-valid`.
+El operador decide el desglose y usa el flujo `delivery` configurado por el proyecto.
+Cada tarea recorre cuatro etapas de Dagu visibles en **Flujos**.
+
+1. **Desarrollo** usa Factory para implementar, ejecutar los controles y revisar el resultado.
+2. **PR** confirma el cambio aprobado y abre una solicitud de `delivery-<n>` a `main`.
+3. **Validación** comprueba la regresión pública y los criterios de aceptación sobre ese commit. Exige al menos un aporte funcional nuevo y que se conserven los criterios que ya pasaban. La última tarea debe cumplir los 16.
+4. **Merge** repite los controles y comprueba que el árbol, el commit y la base del PR sigan intactos. El flujo integra por avance rápido y confirma el SHA de `main` antes de dar paso a la siguiente tarea.
+
+Las tres últimas etapas son comandos locales del proyecto. Los ejecuta Crew sin otra llamada al proveedor.
+Un error bloquea el flujo y detiene las dependencias. El informe y `pull-request.json` registran los PR.
+La auditoría posterior vuelve a verificar la entrega completa sin integrar cambios.
 
 Con `--gitea-home` elegí un directorio nuevo o el de una instancia anterior
 del Lab, privado (0700), fuera de los checkouts y separado de las corridas.
@@ -208,8 +221,8 @@ El Lab inicia Gitea en `127.0.0.1`, con base SQLite propia,
 sin registro de usuarios, SSH ni Actions. Cualquiera con acceso a ese puerto
 local puede leer el repositorio. Solo recibe la semilla y los commits del
 proyecto de prueba. El operador no recibe credenciales ni permisos en la forja.
-El PR propone integrar `delivery` en `main` y exige el estado
-`crew-lab/acceptance`. El Lab revalida la entrega sin otra llamada a Claude.
+Gitea exige el estado `crew-lab/acceptance`. Sin `--pr-per-task`, el Lab abre
+un solo PR de `delivery` a `main` al finalizar y revalida la entrega sin otra llamada a Claude.
 Sin `--merge-if-valid`, el PR queda abierto. Con ese flag, el Lab integra
 solo si ambas verificaciones coinciden y confirma los dos padres del merge
 y su árbol. Una validación fallida deja el PR abierto con el control en rojo.

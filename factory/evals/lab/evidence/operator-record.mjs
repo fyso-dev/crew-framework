@@ -55,6 +55,9 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
       (manifest.minTasks !== undefined && (!Number.isSafeInteger(manifest.minTasks) ||
         manifest.minTasks < 2 || manifest.minTasks > 14 || !isRegressionProfile(manifest.regressionCheck))) ||
       (manifest.chained !== undefined && (manifest.chained !== true || manifest.minTasks === undefined)) ||
+      (Boolean(manifest.operatorDelivery?.integration) !== (manifest.localForge?.perTask === true)) ||
+      (manifest.localForge?.perTask && (manifest.chained !== true || manifest.localForge.mergeIfValid !== true ||
+        manifest.localForge.engine !== 'gitea')) ||
       (manifest.plannerModel !== undefined && (!operatorPlannerModels.includes(manifest.plannerModel) ||
         manifest.requirement !== 'inventario/completo' || manifest.delivery !== 'commit')) ||
       manifest.provider !== 'claude' || manifest.project !== project || manifest.report !== join(previousReport, 'report.html') ||
@@ -66,7 +69,7 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
     !job.delegated && !job.scheduled && !job.autopilot)
   if (roots.length !== 1) invalid()
   const [job] = roots
-  const suffix = operatorSuffix(manifest.delivery, manifest.minTasks, manifest.chained)
+  const suffix = operatorSuffix(manifest.delivery, manifest.minTasks, manifest.chained, manifest.localForge?.perTask)
   if (typeof job.text !== 'string' || !job.text.endsWith(suffix)) invalid()
   const request = job.text.slice(0, -suffix.length)
   if (sha(request) !== manifest.requestDigest) invalid()

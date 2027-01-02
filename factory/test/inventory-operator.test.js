@@ -120,6 +120,34 @@ test('multi-task and local PR options belong to full committed operator deliveri
   assert.doesNotMatch(operatorSuffix('commit', 3), /crew_run_flow_chain/)
 })
 
+test('per-task PRs require explicit integration and a chain, and prepare a fresh gated project without inference', t => {
+  const { root, call } = fixture(t)
+  const args = ['--operator', '--provider', 'claude', '--requirement', 'inventario-completo', '--crew-root', checkout,
+    '--delivery', 'commit', '--min-tasks', '2', '--pr-per-task', '--json', '--out', join(root, 'per-task')]
+  const forge = ['--gitea', process.execPath]
+  for (const missing of [['--chain', ...forge], ['--chain', '--merge-if-valid'], [...forge, '--merge-if-valid']]) {
+    call(lab, [...args, ...missing], 3)
+    assert.ok(!existsSync(join(root, 'per-task')))
+  }
+  const result = JSON.parse(call(lab, [...args, '--chain', ...forge, '--merge-if-valid'], 0))
+  const policy = JSON.parse(readFileSync(join(result.project, '.crew', 'factory.json')))
+  const integration = ['pr', 'acceptance', 'integrate']
+  assert.deepEqual(policy.operatorDelivery, { engine: 'factory', commit: 'local', integration })
+  const flow = JSON.parse(readFileSync(join(result.project, '.crew', 'flows.json'))).delivery
+  const workflow = JSON.parse(readFileSync(join(result.project, '.crew', 'workflow.json')))
+  assert.deepEqual(flow.steps.map(step => step.status), ['dev', ...integration])
+  assert.deepEqual(flow.steps.map(step => step.engine), ['factory', 'local', 'local', 'local'])
+  assert.deepEqual(Object.keys(workflow.localStages), integration)
+  assert.equal(workflow.labels.integrate, 'Merge')
+  assert.deepEqual(workflow.flowPolicy.allowedPaths, [['dev', ...integration]])
+  assert.ok(!JSON.stringify(workflow).includes('Authorization'))
+  assert.deepEqual(result.operatorDelivery, policy.operatorDelivery)
+  assert.equal(result.localForge.perTask, true)
+  assert.match(readFileSync(join(result.project, '.crew', 'goal.md'), 'utf8'), /PR por tarea/)
+  assert.ok(!existsSync(join(root, 'per-task', 'gitea')))
+  assert.ok(!existsSync(join(result.project, '.crew', 'sessions')))
+})
+
 test('manual delivery evaluates a private T01 copy, reports allowlisted tool counts and does not change the project', async t => {
   const { root, flags, call } = fixture(t)
   const prepared = JSON.parse(call(lab, [...flags, '--out', join(root, 'native'), '--json'], 0))

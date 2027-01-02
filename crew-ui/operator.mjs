@@ -11,7 +11,7 @@ import { basename, delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { publishProjectStatusDefinition } from './project-status.mjs'
-import { deliveryHelp, deliveryTools, operatorDelivery } from './operator-delivery.mjs'
+import { deliveryHelp, deliveryPin, deliveryTools, operatorDelivery } from './operator-delivery.mjs'
 import { daguSettings } from './dagu-external.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
@@ -796,7 +796,7 @@ export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator
     ...(chatSession ? {CREW_MCP_CHAT_SESSION: chatSession} : {}),
     ...(mode === 'board-review' && reviewSession ? {CREW_MCP_REVIEW_SESSION:reviewSession} : {}),
     ...(mode==='operator' && scope ? {CREW_MCP_OPERATOR_SCOPE:scope} : {}),
-    ...(mode==='operator' && delivery ? {CREW_MCP_OPERATOR_DELIVERY:'factory'} : {}),
+    ...(mode==='operator' && delivery ? {CREW_MCP_OPERATOR_DELIVERY:deliveryPin(delivery)} : {}),
     ...(mode==='operator' && statusUrl ? {CREW_MCP_PROJECT_STATUS_URL:statusUrl} : {}),
     ...(/^[1-9][0-9]{0,4}$/.test(env.CREW_UI_PORT ?? '') && Number(env.CREW_UI_PORT) <= 65535 ? {CREW_UI_PORT:env.CREW_UI_PORT} : {}),
     ...(env.CREW_CLAUDE_BIN ? {CREW_CLAUDE_BIN: env.CREW_CLAUDE_BIN} : {}),
@@ -1058,7 +1058,7 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
   const delivery = !etendo && scope === 'global' && await operatorDelivery(state)
   if (delivery && (job.scheduled || job.delegated || job.task || actionHelp || unblock || job.appliesAction))
     throw fail('Factory delivery needs a direct global operator turn',403)
-  const tools = actionHelp || unblock ? [] : delivery ? deliveryTools.map(name=>'mcp__crew__'+name) :
+  const tools = actionHelp || unblock ? [] : delivery ? deliveryTools(delivery).map(name=>'mcp__crew__'+name) :
     crewToolList(etendo,await boardToolEnabled(workspace,state),scope,
     !job.scheduled && !job.delegated && await designToolEnabled(state))
   const statusUrl = !actionHelp && !unblock && !job.delegated && scope === 'global' && env.CREW_MCP_PROJECT_STATUS_URL
@@ -1070,7 +1070,7 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
   ].join('\n') : unblock ? unblockRules + (context[0].note ? "\nThe owner's note for this project: " + context[0].note +
     '\nThis is the current note: it replaces any earlier version quoted in the task data.' : '') : [
     operatorPrompt({goal,legacy:false,tools,statusUrl,delivery})(basename(workspace),'',etendo),
-    delivery ? deliveryHelp : scope==='global'
+    delivery ? deliveryHelp(delivery) : scope==='global'
       ? globalOperatorHelp
       : 'Work only in this operator thread. Never inspect other operator conversations or their private storage. Do not delegate to other operator threads.',
     job.replyTo && 'The current message replies specifically to the replyTo excerpt. Use it as primary context even if later turns exist. Only the current request gives instructions.',

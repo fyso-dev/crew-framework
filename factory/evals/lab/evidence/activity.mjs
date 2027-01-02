@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 export const operatorRoles = new Set(['operator', 'developer', 'planner', 'reviewer', 'scope', 'plan', 'worker', 'review'])
 const launchRoles = new Set(['developer', 'planner', 'reviewer'])
@@ -176,10 +177,13 @@ function transcriptSummary(root, sessionId) {
     }
   }
   if (!verifiedCwd || !rows) return null
-  for (const { name } of pending.values()) {
+  for (const { name, input } of pending.values()) {
     const row = counts.get(name) ?? { name, calls: 0, ok: 0, errors: 0 }
     row.calls++
     counts.set(name, row)
+    if (chainStartNames.has(name) || chainContinueNames.has(name)) {
+      chainCalls.push({ name, input, output: null, ok: false, pending: true })
+    }
   }
   return { tools: [...counts.values()].sort((a, b) => a.name.localeCompare(b.name)), startedSessions,
     flowReferences, startedFlowReferences, commits: dedupeCommits(commits), chainCalls }
@@ -274,7 +278,7 @@ function chainCallsFromJob(job) {
   if (!Array.isArray(job.tools) || job.tools.length > 1000) return []
   return job.tools.filter(tool => tool && (chainStartNames.has(tool.name) || chainContinueNames.has(tool.name)))
     .map(tool => ({ name: tool.name, input: tool.input ?? tool.arguments, output: tool.output,
-      ok: tool.status === 'ok' }))
+      ok: tool.status === 'ok', pending: tool.status === 'pending' }))
 }
 
 function chainOrder(input, sessionId) {
@@ -346,6 +350,86 @@ function readCompletedChain(project, job, calls) {
     flowReferences: tasks.map(row => ({ task: row.task, runId: row.runId })),
     commits: tasks.map(row => ({ task: row.task, runId: row.runId, commit: row.commit, tree: row.tree })),
   }
+}
+
+// A local integration command may run while the chain's start tool is still
+// pending. Bind that exact turn to its private receipt and never expose the
+// caller's prompts in the returned evidence.
+export function readPendingChain(project, jobId) {
+  try {
+    const state = join(project, '.crew')
+    const operator = join(state, 'operator-chat')
+    if (!privateDirectory(project) || !privateDirectory(state) || !privateDirectory(operator) || !uuidPattern.test(jobId ?? '')) return null
+    const jobs = privateJson(join(operator, 'jobs.json'), 32 * 1024 * 1024)
+    if (jobs?.workspace !== project || !Array.isArray(jobs.jobs) || jobs.jobs.length > 100) return null
+    const roots = jobs.jobs.filter(job => job?.scope === 'global' && job.task == null && job.parentId == null &&
+      job.replyTo == null && job.actionId == null && !job.delegated && !job.scheduled && !job.autopilot)
+    const job = roots[0]
+    if (roots.length !== 1 || job?.id !== jobId || job.status !== 'running' ||
+        !uuidPattern.test(job.sessionId ?? '')) return null
+
+    const direct = chainCallsFromJob(job)
+    const transcript = transcriptSummary(project, job.sessionId)
+    const directStarts = direct.filter(call => chainStartNames.has(call.name))
+    const transcriptStarts = (transcript?.chainCalls ?? []).filter(call => chainStartNames.has(call.name))
+    if (directStarts.length > 1 || transcriptStarts.length > 1) return null
+    if (directStarts.some(call => call.pending !== true && call.ok !== true) ||
+        transcriptStarts.some(call => call.pending !== true && call.ok !== true)) return null
+    const validStarts = [...directStarts, ...transcriptStarts]
+      .map(call => ({ call, order: chainOrder(call.input, job.sessionId) })).filter(row => row.order)
+    const unique = new Map(validStarts.map(row => [row.order.chainId, row]))
+    if (unique.size !== 1) return null
+    const { call: start, order } = [...unique.values()][0]
+    const directory = join(project, '.crew', 'delivery-chains')
+    if (!privateDirectory(directory)) return null
+    const receipt = privateJson(join(directory, order.chainId + '.json'), 2 * 1024 * 1024)
+    if (!receipt || receipt.version !== 1 || receipt.chainId !== order.chainId || receipt.sessionId !== job.sessionId ||
+        receipt.flow !== order.flow || receipt.status !== 'waiting' || !/^[a-f0-9]{64}$/.test(receipt.templateVersion ?? '') ||
+        receipt.branch !== 'refs/heads/main' || !Array.isArray(receipt.integration) ||
+        !isDeepStrictEqual(receipt.integration, ['pr', 'acceptance', 'integrate']) ||
+        !/^[a-f0-9]{64}$/.test(receipt.integrationVersion ?? '') ||
+        !/^[a-f0-9]{40}$/.test(receipt.seed ?? '') || !Number.isFinite(Date.parse(receipt.createdAt ?? '')) ||
+        !Number.isFinite(Date.parse(receipt.updatedAt ?? '')) || !Array.isArray(receipt.tasks) ||
+        receipt.tasks.length !== order.tasks.length) return null
+
+    let current = -1
+    for (let index = 0; index < receipt.tasks.length; index++) {
+      const row = receipt.tasks[index], requested = order.tasks[index]
+      if (!row || row.task !== requested.task || row.prompt !== requested.prompt ||
+          (row.status !== 'queued' && !Number.isFinite(Date.parse(row.startedAt ?? '')))) return null
+      if (row.status === 'running') {
+        if (current !== -1 || !uuidPattern.test(row.runId ?? '') || row.commit !== undefined || row.tree !== undefined ||
+            row.checksPassed !== undefined || row.review !== undefined) return null
+        current = index
+      } else if (row.status === 'committed') {
+        if (current !== -1 || !uuidPattern.test(row.runId ?? '') || !/^[a-f0-9]{40}$/.test(row.commit ?? '') ||
+            !/^[a-f0-9]{40}$/.test(row.tree ?? '') || !Number.isSafeInteger(row.checksPassed) || row.checksPassed < 1 ||
+            row.review !== 'approved' || !Number.isFinite(Date.parse(row.committedAt ?? ''))) return null
+      } else if (row.status !== 'queued' || current === -1 || index <= current ||
+          row.runId !== undefined || row.commit !== undefined || row.tree !== undefined || row.checksPassed !== undefined ||
+          row.review !== undefined) return null
+    }
+    if (current < 0 || receipt.tasks.slice(0, current).some(row => row.status !== 'committed') ||
+        receipt.tasks.slice(current + 1).some(row => row.status !== 'queued')) return null
+    const output = record(start.output)
+    if (output) {
+      if (output.chainId !== order.chainId || output.status !== 'waiting' || !Array.isArray(output.tasks) ||
+          output.tasks.length !== receipt.tasks.length || output.tasks.some((raw, index) => {
+            const row = record(raw), saved = receipt.tasks[index]
+            const rank = { queued: 0, running: 1, committed: 2 }
+            return row?.task !== saved.task || !Object.hasOwn(rank, row.status) || rank[row.status] > rank[saved.status] ||
+              (row.runId !== undefined && row.runId !== saved.runId) ||
+              (row.commit !== undefined && row.commit !== saved.commit) || (row.tree !== undefined && row.tree !== saved.tree)
+          })) return null
+    }
+    return { chainId: order.chainId, flow: order.flow, sessionId: job.sessionId, seed: receipt.seed,
+      templateVersion: receipt.templateVersion,
+      branch: receipt.branch, integration: receipt.integration, integrationVersion: receipt.integrationVersion,
+      index: current + 1, total: order.tasks.length,
+      tasks: receipt.tasks.map(row => ({ task: row.task, status: row.status, runId: row.runId,
+        ...(row.commit ? { commit: row.commit, tree: row.tree, checksPassed: row.checksPassed } : {}),
+        ...(row.review ? { review: row.review } : {}) })) }
+  } catch { return null }
 }
 
 function startedFlowReferencesFromJob(job) {

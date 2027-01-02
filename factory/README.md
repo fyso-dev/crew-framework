@@ -607,6 +607,8 @@ todas las tareas juntas. El Lab comprueba qué agrega cada una. Con
 `--gitea /ruta/a/gitea` crea un repositorio por prueba y abre un PR al recibir la entrega.
 Usá `--gitea-home /ruta/privada` para compartir la instancia local entre pruebas.
 Agregá `--merge-if-valid` para [integrarlo tras la revalidación](evals/lab/inventory/README.md#varias-tareas-y-pr-local).
+Con `--pr-per-task`, cada flujo ejecuta las etapas **Desarrollo → PR → Validación → Merge**.
+La tarea siguiente parte del commit que Gitea confirmó en `main`.
 
 Para comparar el uso de una lección en seis sesiones independientes, usá
 la [suite de inventario](evals/lab/inventory/README.md#suite-de-seis-sesiones).

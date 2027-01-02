@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { startLocalForge, stopLocalForge } from '../evals/lab/forge/gitea.mjs'
+import { acquireInstance, unixRequest } from '../evals/lab/forge/gitea-instance.mjs'
 
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(join(tmpdir(), 'crew-forge-test-'))
@@ -50,6 +51,7 @@ test('Gitea publishes exact refs and integrates only an accepted delivery on loo
       assert.equal((await stat(directory)).mode & 0o777, 0o700)
       await assert.rejects(forge.push({ project, seed: head, head: seed }), /merge-base/)
       await forge.push({ project, seed, head })
+      await assert.rejects(forge.task({ project, base: seed, head, index: 1 }), /modo de entrega única/)
       assert.equal(await readFile(join(project, '.git', 'config'), 'utf8'), initialConfig)
       assert.equal(git('status', '--porcelain'), '')
       assert.equal((await forge.proof()).commit, seed)
@@ -166,6 +168,126 @@ test('shared Gitea isolates repositories, seeds once, and restarts safely on loo
       assert.equal(traffic, 0)
     } finally {
       if (stale) await new Promise(resolve => stale.close(resolve))
+      await stopLocalForge({ home })
+    }
+  })
+
+test('Gitea integrates consecutive task PRs at the exact reviewed commits by fast-forward only',
+  { skip: binary ? false : 'set CREW_LAB_GITEA_BINARY to a local Gitea executable', timeout: 90000 }, async t => {
+    const root = await temporaryDirectory(t)
+    const home = join(root, 'shared')
+    const project = join(root, 'project')
+    await mkdir(project, { mode: 0o700 })
+    const env = { PATH: '/usr/bin:/bin', HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+    const git = (...args) => execFileSync('git', args, { cwd: project, env, encoding: 'utf8' }).trim()
+    git('init', '-q', '--template=', '--object-format=sha1', '-b', 'main')
+    git('config', 'user.name', 'Lab Fixture')
+    git('config', 'user.email', 'crew@example.invalid')
+    git('commit', '-qm', 'Seed', '--allow-empty')
+    const seed = git('rev-parse', 'HEAD')
+    await writeFile(join(project, 'service.txt'), 'first feature\n')
+    git('add', 'service.txt')
+    git('commit', '-qm', 'First reviewed task')
+    const first = git('rev-parse', 'HEAD')
+    await writeFile(join(project, 'service.txt'), 'first feature\nsecond feature\n')
+    git('add', 'service.txt')
+    git('commit', '-qm', 'Second reviewed task')
+    const second = git('rev-parse', 'HEAD')
+    git('switch', '-q', '--detach', seed)
+    git('commit', '-qm', 'Unrelated change', '--allow-empty')
+    const divergent = git('rev-parse', 'HEAD')
+    git('switch', '-q', 'main')
+    const foreign = join(root, 'foreign')
+    git('clone', '-q', project, foreign)
+
+    const repository = 'inventario-000000000001'
+    const start = name => startLocalForge({ binary, home, directory: join(root, name), repository: name })
+    const remote = (fixture, branch) => git('ls-remote', fixture.url + '.git', 'refs/heads/' + branch).split(/\s+/)[0]
+    const updateFixtureRef = (branch, commit) => git('--git-dir=' + join(home, 'repositories', 'crew-lab', repository + '.git'),
+      'update-ref', 'refs/heads/' + branch, commit)
+    try {
+      const forge = await start(repository)
+      await assert.rejects(forge.task({ project, base: seed, head: first, index: 1 }), /semilla/)
+      await forge.seed({ project, seed })
+      await assert.rejects(forge.task({ project: foreign, base: seed, head: first, index: 1 }), /proyecto/)
+      await assert.rejects(forge.task({ project, base: first, head: second, index: 1 }), /base/)
+      await assert.rejects(forge.task({ project, base: seed, head: first, index: 2 }), /índice/)
+      await assert.rejects(forge.task({ project, base: seed, head: second, index: 1 }), /hijo directo/)
+
+      const one = await forge.task({ project, base: seed, head: first, index: 1 })
+      assert.equal(remote(forge, 'delivery-1'), first)
+      assert.equal(remote(forge, 'main'), seed)
+      await assert.rejects(forge.push({ project, seed, head: first }), /PR por tarea/)
+      await assert.rejects(forge.task({ project, base: first, head: second, index: 2 }), /tarea anterior/)
+      const pr1 = await one.open({ title: 'First reviewed task', body: '' })
+      const firstPR = await one.inspect(pr1.number)
+      assert.equal(firstPR.base, seed)
+      assert.equal(firstPR.head, first)
+      assert.equal(firstPR.headRef, 'delivery-1')
+      await one.status(first, 'pending', 'Checking the first task')
+      await assert.rejects(one.merge(pr1.number, first), /aceptación/)
+      await one.status(first, 'failure', 'First attempt rejected')
+      await assert.rejects(one.merge(pr1.number, first), /aceptación/)
+      await assert.rejects(one.merge(pr1.number, second), /SHA/)
+      await one.status(first, 'success', 'First task accepted')
+
+      const instance = await acquireInstance({ home: await realpath(home), binary: await realpath(binary) })
+      const headers = { host: instance.host, authorization: instance.authorization }
+      const path = '/api/v1/repos/crew-lab/' + repository + '/branch_protections'
+      assert.equal((await unixRequest(instance.socket, path + '/main', { method: 'DELETE', headers })).status, 204)
+      await assert.rejects(one.merge(pr1.number, first), /protección/)
+      const protection = JSON.stringify({ branch_name: 'main', rule_name: 'main', enable_push: false,
+        enable_status_check: true, status_check_contexts: ['crew-lab/acceptance'], block_on_outdated_branch: true })
+      assert.equal((await unixRequest(instance.socket, path, { method: 'POST', body: protection, headers: {
+        ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(protection),
+      } })).status, 201)
+      await one.merge(pr1.number, first)
+      assert.deepEqual(await one.proof(), { commit: first, tree: git('rev-parse', first + '^{tree}'), parents: [seed] })
+      await assert.rejects(forge.task({ project, base: first, head: divergent, index: 2 }), /hijo directo/)
+
+      updateFixtureRef('main', seed)
+      await assert.rejects(forge.task({ project, base: first, head: second, index: 2 }), /referencias/)
+      updateFixtureRef('main', first)
+
+      const two = await forge.task({ project, base: first, head: second, index: 2 })
+      const pr2 = await two.open({ title: 'Second reviewed task', body: '' })
+      assert.notEqual(pr2.number, pr1.number)
+      await assert.rejects(two.inspect(pr1.number), /PR ajeno/)
+      const secondPR = await two.inspect(pr2.number)
+      assert.equal(secondPR.base, first)
+      assert.equal(secondPR.head, second)
+      assert.equal(secondPR.headRef, 'delivery-2')
+      assert.equal(remote(forge, 'main'), first)
+      await two.status(second, 'success', 'Second task accepted')
+      updateFixtureRef('delivery-2', first)
+      await assert.rejects(two.merge(pr2.number, second), /referencias|PR cambió/)
+      updateFixtureRef('delivery-2', second)
+      const merged = await two.merge(pr2.number, second)
+      assert.equal(merged.mergeCommit, second)
+      assert.equal(remote(forge, 'main'), second)
+      const proof = await two.proof()
+      assert.deepEqual(proof, { commit: second, tree: git('rev-parse', second + '^{tree}'), parents: [first] })
+      assert.deepEqual(await two.merge(pr2.number, second), merged)
+
+      const unauthorizedRepo = 'inventario-000000000002'
+      const unauthorized = await start(unauthorizedRepo)
+      await unauthorized.seed({ project, seed })
+      const outOfBand = await unauthorized.task({ project, base: seed, head: first, index: 1 })
+      const outOfBandPR = await outOfBand.open({ title: 'Out-of-band merge', body: '' })
+      await outOfBand.status(first, 'success', 'Acceptance was recorded')
+      const body = JSON.stringify({
+        Do: 'fast-forward-only', head_commit_id: first, force_merge: false, delete_branch_after_merge: false,
+      })
+      const unauthorizedMerge = await unixRequest(instance.socket,
+        '/api/v1/repos/crew-lab/' + unauthorizedRepo + '/pulls/' + outOfBandPR.number + '/merge', { method: 'POST', body, headers: {
+          ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+        } })
+      assert.ok([200, 204].includes(unauthorizedMerge.status))
+      assert.equal((await outOfBand.inspect(outOfBandPR.number)).merged, true)
+      await assert.rejects(outOfBand.merge(outOfBandPR.number, first), /sin autorización/)
+      await assert.rejects(unauthorized.task({ project, base: first, head: second, index: 2 }), /tarea anterior/)
+      assert.equal(git('status', '--porcelain'), '')
+    } finally {
       await stopLocalForge({ home })
     }
   })

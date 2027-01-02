@@ -1,5 +1,7 @@
 // Audit committed snapshots without checking them out or running repository commands.
 import { execFileSync } from 'node:child_process'
+import { lstatSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { grade } from '../inventory/case.mjs'
 import { executable, flatTree } from '../isolation.mjs'
@@ -16,7 +18,7 @@ function reader(project) {
   }))
 }
 
-function matchesCommit(read, sha, tree, parent) {
+export function matchesCommit(read, sha, tree, parent) {
   // Raw headers bypass history simplification, shallow boundaries and grafts.
   if (read('cat-file', '-t', sha).trim() !== 'commit') return false
   const headers = read('cat-file', 'commit', sha).split('\n\n', 1)[0].split('\n')
@@ -75,4 +77,29 @@ export async function evaluateChain(project, { seed, head, deliveredTree, minTas
   }
   const report = result('confirmed', 'verified')
   return report.contributingTasks >= minTasks ? report : result('rejected', 'insufficient-contributions')
+}
+
+// Rebuild one approved candidate from Git objects. Callers still have to bind
+// the commit to a verified Factory run and receipt before using this snapshot.
+export function readDeliverySnapshot(project, { base, tree, files }) {
+  try {
+    if (!/^[a-f0-9]{40}$/.test(base ?? '') || !/^[a-f0-9]{40}$/.test(tree ?? '') ||
+        !Array.isArray(files) || files.length < 1 ||
+        files.some(name => !sourceNames.includes(name)) || new Set(files).size !== files.length) return null
+    const read = reader(project)
+    const fixed = readSnapshot(trustedSeed, fixedNames)
+    const candidate = Object.fromEntries(sourceNames.map(name => [name, read('cat-file', 'blob', tree + ':' + name)]))
+    const rebuilt = flatTree({ ...fixed, ...candidate })
+    const baseTree = read('rev-parse', '--verify', base + '^{tree}').trim()
+    const baseline = baseTree === flatTree(fixed) ? {} :
+      Object.fromEntries(sourceNames.map(name => [name, read('cat-file', 'blob', baseTree + ':' + name)]))
+    const changed = sourceNames.filter(name => !Object.hasOwn(baseline, name) || baseline[name] !== candidate[name])
+    if (rebuilt !== tree || !isDeepStrictEqual(changed, files.toSorted())) return null
+    for (const name of sourceNames) {
+      const info = lstatSync(join(project, name))
+      if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o022) ||
+          !isDeepStrictEqual(readFileSync(join(project, name)), Buffer.from(candidate[name]))) return null
+    }
+    return candidate
+  } catch { return null }
 }

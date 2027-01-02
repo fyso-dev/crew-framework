@@ -24,7 +24,7 @@ import {
 import { maxInstruction } from './flow-stop.mjs'
 import { efforts } from './model-routing.mjs'
 import { operatorTask } from './operator-task.mjs'
-import { checkDeliveryFlow, deliveryTools, operatorDelivery } from './operator-delivery.mjs'
+import { checkDeliveryFlow, deliveryPin, deliveryTools, operatorDelivery } from './operator-delivery.mjs'
 import { currentGrant, offersResultTool, recoveryCallerProblem, taskOwners } from './flow-policy.mjs'
 import { submitResult, submitResultDefinition } from './stage-result.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
@@ -53,10 +53,13 @@ const continueChain = 'crew_continue_flow_chain'
 const longCalls = new Set(['crew_wait_session','crew_wait_flow',runChain,continueChain])
 
 // Project a narrower catalog for the owner-controlled delivery turn. The handler enforces it independently.
-function deliveryCatalog(tools,{stages,promptMaxBytes}) {
-  const catalog = tools.filter(tool=>deliveryTools.includes(tool.name))
+function deliveryCatalog(tools,{stages,promptMaxBytes},delivery) {
+  const allowed = deliveryTools(delivery)
+  const catalog = tools.filter(tool=>allowed.includes(tool.name))
   const save = catalog.find(tool=>tool.name==='crew_save_flow')
-  save.description = 'Create a Factory template. Use a status and agent pair from ui_snapshot({view:"flows"}).delivery.stages. Follow delivery.allowedPaths where present. Use exactly one Factory stage first. Local stages may only repeat configured Factory checks. Use separate tasks with one commit each for additional Factory work. No completion roles.'
+  save.description = 'Create a Factory template. Use a status and agent pair from ui_snapshot({view:"flows"}).delivery.stages. Follow delivery.allowedPaths where present. Use exactly one Factory stage first. No completion roles. ' +
+    (delivery.integration ? 'Require these exact local stages in order: ' + delivery.integration.join(', ') :
+      'Local stages may only repeat configured Factory checks. Use separate tasks with one commit each for additional Factory work.')
   const {flow,steps} = save.inputSchema.properties
   const {status,agent,engine,instruction} = steps.items.properties
   if (Object.keys(stages).length) {
@@ -65,15 +68,17 @@ function deliveryCatalog(tools,{stages,promptMaxBytes}) {
   }
   save.inputSchema = object({flow,mode:{const:'create'},after:{type:'array',maxItems:0},
     steps:{...steps,items:object({status,agent,engine,instruction},['status','agent','engine'])}},['flow','mode','steps'])
-  const start = catalog.find(tool=>tool.name==='crew_start_flow')
+  const start = tools.find(tool=>tool.name==='crew_start_flow')
   start.description = 'Start a delivery template with exactly one Factory stage first and optional configured local checks. Use separate tasks with one commit each for additional Factory work. Reuse active work and wait on the returned task and runId.'
   const {task,prompt} = start.inputSchema.properties
   prompt.description = 'Summarize the goal and acceptance criteria in at most '+promptMaxBytes+' UTF-8 bytes. Non-ASCII characters take multiple bytes.'
   start.inputSchema = object({flow,task,prompt},['flow','task','prompt'])
   const timeout_s = {...waitTimeout,description:'Maximum seconds to advance this chain in this call. Continue the same chain if waiting.'}
-  return [...catalog,commitFlow,{
+  return [...catalog,...(allowed.includes(commitFlow.name) ? [commitFlow] : []),{
     name:runChain,
-    description:'Submit all ordered tasks at once. Crew starts each task on the reviewed local commit of its predecessor. A blocked task stops progress. Never pushes.',
+    description:'Submit all ordered tasks at once. A blocked task stops progress. ' + (delivery.integration ?
+      'The flow commits the approved work and runs all owner-configured integration stages before the next task.' :
+      'Crew starts each task on the reviewed local commit of its predecessor. Never pushes.'),
     inputSchema:object({flow,tasks:{type:'array',minItems:2,maxItems:14,
       items:object({task,prompt},['task','prompt'])},timeout_s},['flow','tasks']),
   },{
@@ -393,14 +398,14 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
   const attendedTurn = async () => await turnOrigin().catch(() => 'unproven') === 'attended'
   // The launch pin can only narrow access. Recheck the owner policy and native process even after discovery.
   async function deliveryTurn(discovery = false) {
-    const pinned = env.CREW_MCP_OPERATOR_DELIVERY === 'factory'
+    const pinned = env.CREW_MCP_OPERATOR_DELIVERY
     const eligible = mode === 'operator' && !etendo && !ticket && env.CREW_MCP_OPERATOR_SCOPE === 'global'
     const policy = eligible && await operatorDelivery(state)
     if (!pinned && !policy) return false
-    if (!pinned || !policy || await realpath(state) !== join(workspaceReal,'.crew') ||
+    if (!policy || pinned !== deliveryPin(policy) || await realpath(state) !== join(workspaceReal,'.crew') ||
         !await globalOperator(discovery) || !await attendedTurn())
       throw Error('Factory delivery requires the active global operator and current owner policy.')
-    return true
+    return policy
   }
   // What the person wrote in this turn, or '' when nobody did, as in a turn that Crew wrote for itself.
   const personMessage = async () => {
@@ -483,7 +488,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       if (delivery) {
         const {deliveryChoices} = await import('./flows.mjs')
         const policy = await readWorkflow(state)
-        const tools = deliveryCatalog(projectTools(policy.taskStatusLabels,policy.flowPolicy,false),await deliveryChoices(workspace,policy))
+        const tools = deliveryCatalog(projectTools(policy.taskStatusLabels,policy.flowPolicy,false),await deliveryChoices(workspace,policy),delivery)
         if (statusUrl) tools.push(publishProjectStatusDefinition)
         return reply({tools})
       }
@@ -517,7 +522,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const name = params?.name
       try {
         const delivery = await deliveryTurn()
-        if (delivery && !deliveryTools.includes(name) && !(statusUrl && name === publishProjectStatusDefinition.name))
+        if (delivery && !deliveryTools(delivery).includes(name) && !(statusUrl && name === publishProjectStatusDefinition.name))
           return fail('Unavailable in Factory delivery mode')
         if (name === runChain || name === continueChain) {
           if (!delivery || !uuidPattern.test(chatSession) || !args || typeof args !== 'object' || Array.isArray(args))
@@ -538,7 +543,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               Object.keys(args).some(key=>!['task','runId'].includes(key)))
             return fail('Requires an authorized Factory delivery task and runId')
           const {commitFactoryFlow} = await import('./factory-commit.mjs')
-          return text(await commitFactoryFlow({workspace:workspaceReal,state,task:args.task,runId:args.runId,authorize:deliveryTurn}))
+          return text(await commitFactoryFlow({workspace:workspaceReal,state,task:args.task,runId:args.runId,authorize:async()=>Boolean(await deliveryTurn())}))
         }
         if (name === humanActionDefinition.name) return text(await propose(args))
         if (boardReview) {
@@ -897,7 +902,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             .map(run => ({...run.approval, task:run.task, step:run.step}))
           const overview = {project:basename(workspace),flowEngine,scheduler,pendingApprovals,
             ...(runtime?.runnerVersion ? {runnerVersion:runtime.runnerVersion} : {})}
-          if (delivery) overview.delivery = await deliveryChoices(workspace,await readWorkflow(state))
+          if (delivery) overview.delivery = {...await deliveryChoices(workspace,await readWorkflow(state)),...(delivery.integration ? {integration:delivery.integration} : {})}
           if (flowView) {
             return text({...overview,flowNames:await listFlows(state),flows:flows.map(compactFlow)})
           }

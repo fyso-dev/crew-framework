@@ -236,7 +236,46 @@ function localPRView(report, localPR) {
   return { status, functional, functionalCount, minimum, link, merged }
 }
 
+function flowPulls(report, localPR) {
+  const { seed, repository } = report.config
+  const repo = repositoryLink(repository, seed)
+  const run = report.runs[0]
+  const chain = run.evidence?.taskChain
+  const tasks = Array.isArray(localPR.tasks) ? localPR.tasks.slice(0, 14) : []
+  let base = seed
+  const rows = tasks.map((row, index) => {
+    const task = chain?.tasks?.[index]
+    const link = pullLink(row.url, row.number)
+    const url = repo && link?.startsWith(repo + '/pulls/') ? link : null
+    const head = sha1(row.head) ? row.head : null
+    const matched = url && head && sha1(base) && sha1(row.tree) && row.index === index + 1 && row.base === base &&
+      row.state === 'merged' && row.proof?.commit === head && row.proof.tree === row.tree &&
+      Array.isArray(row.proof.parents) && row.proof.parents.length === 1 && row.proof.parents[0] === base
+    const verified = matched && task?.task === row.task && task.commit === head && task.base === base && task.tree === row.tree &&
+      row.total === chain.tasks.length && (index + 1 !== row.total || head === run.commit)
+    base = verified ? head : null
+    const status = verified ? 'Merge verificado' :
+      row.state === 'rejected' ? 'Validación rechazada' : row.state === 'open' ? 'PR abierto' :
+        row.state === 'validated' ? 'Validado, pendiente de merge' : 'Merge sin confirmar'
+    const title = url ? 'PR #' + row.number : 'Tarea ' + (index + 1)
+    const progress = verified && Number.isSafeInteger(task.passed) && task.passed >= 0 && task.passed <= 16
+      ? ' · ' + task.passed + '/16 criterios acumulados' : ''
+    return { title, url, verified, detail: status + progress + (head ? ' · ' + head : '') }
+  })
+  const approved = report.complete === true && run.accepted === true && localPR.state === 'merged' &&
+    chain?.status === 'confirmed' && rows.length >= 2 && rows.length === localPR.tasks.length &&
+    rows.length === chain.tasks?.length && rows.every(row => row.verified)
+  return { rows, audit: approved ? 'Auditoría final aprobada.' : 'Auditoría final sin confirmar.' }
+}
+
 function prHtml(report, localPR) {
+  if (localPR.mode === 'per-task') {
+    const { rows, audit } = flowPulls(report, localPR)
+    return '<section class="panel" id="gitea-local"><h2>PR por tarea en Gitea</h2><ol>' +
+      rows.map(({ title, url, detail }) => '<li>' +
+        (url ? '<a href="' + escape(url) + '">' + title + '</a>' : title) + ' · ' + escape(detail) + '</li>').join('') +
+      '</ol><p>' + audit + '</p></section>'
+  }
   const item = localPRView(report, localPR)
   return '<section class="panel" id="gitea-local"><h2>Resultado de Gitea local</h2>' +
     '<p><strong>Aceptación funcional</strong> · ' + escape(item.functional) + ' · ' + escape(item.functionalCount) + '</p>' +
@@ -248,6 +287,13 @@ function prHtml(report, localPR) {
 }
 
 function prMarkdown(report, localPR) {
+  if (localPR.mode === 'per-task') {
+    const { rows, audit } = flowPulls(report, localPR)
+    return ['', '## PR por tarea en Gitea', '',
+      ...rows.map(({ title, url, detail }) => '- ' + (url ? '[' + title + '](' + url + ')' : title) + ' · ' + detail),
+      '', audit,
+    ].join('\n')
+  }
   const item = localPRView(report, localPR)
   return [
     '', '## Resultado de Gitea local', '',

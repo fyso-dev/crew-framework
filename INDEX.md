@@ -26,7 +26,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 
 ## Flow
 
-1. `crew ui` starts `crew-ui/server.mjs`. With `--claude`, the [global operator](docs/operator-chat.md#global-operator) answers from evidence and follows a delivery through its durable flow. Owners can [restrict Global to Factory delivery](docs/flows.md#restricted-factory-delivery) for one task or an ordered chain with a verified commit per task. A saved flow, a requirement or the operator creates a run.
+1. `crew ui` starts `crew-ui/server.mjs`. With `--claude`, the [global operator](docs/operator-chat.md#global-operator) answers from evidence and follows a delivery through its durable flow. Owners can [restrict Global to Factory delivery](docs/flows.md#restricted-factory-delivery) and require [integration inside each task's flow](docs/flows.md#integrating-each-task-inside-its-flow). A saved flow, a requirement or the operator creates a run.
 2. `crew-ui/scheduler.mjs` claims authorized work. Dagu holds the graph and releases each stage.
 3. `crew-ui/launch.mjs` starts the stage, including [Crew Factory runs](docs/flows.md#running-a-stage-with-crew-factory). Crew checks evidence and approvals before the next stage.
 4. Results stay in the project's private state, where the dashboard, `crew insights` and `crew audit` read them.

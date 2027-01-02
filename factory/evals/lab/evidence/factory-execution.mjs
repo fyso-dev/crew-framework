@@ -1,12 +1,18 @@
 // Verify the native Factory chain separately from the Lab's acceptance checks.
 // Resolve every record below the captured project using IDs, never stored paths.
+import { execFileSync } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { templateVersion } from '../../../../crew-ui/flows.mjs'
+import { grade } from '../inventory/case.mjs'
 import { originalChecks } from '../../../src/delivery.js'
-import { sha } from '../isolation.mjs'
+import { executable, sha } from '../isolation.mjs'
 import { isRegressionProfile, normalizedRegressionChecks } from './regression-check.mjs'
+import { readPendingChain } from './activity.mjs'
+import { matchesCommit, readDeliverySnapshot } from './task-chain.mjs'
 import { sourceNames } from './source.mjs'
+import { verifyVisible } from './snapshot.mjs'
 
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
@@ -93,7 +99,7 @@ function verification(journal, run, tree) {
   return isDeepStrictEqual(commands, run.task.checks) ? commands.length : null
 }
 
-function proofOf({ project, rootJob, link, regressionCheck, chain = false }) {
+function proofOf({ project, rootJob, link, regressionCheck, chain = false, integrationStage }) {
   const { task, runId, attemptId, requestId } = link ?? {}
   if (!taskName(task) || !uuid(runId) || !uuid(attemptId) || requestId !== requestName(task, attemptId)) return null
   const flowRoot = join(project, '.crew', 'flows')
@@ -105,10 +111,14 @@ function proofOf({ project, rootJob, link, regressionCheck, chain = false }) {
 
   const flow = record(join(flowRoot, task + '.json'))
   const snapshot = record(join(snapshots, task + '.json'))
-  if (flow?.task !== task || flow.engine !== 'dagu' || flow.status !== 'completed' || flow.mergedOutside ||
+  const activeStep = integrationStage ? ({ pr: 2, acceptance: 3, integrate: 4 }[integrationStage]) : null
+  const flowReady = activeStep ? flow?.status === 'running' && flow.step === activeStep &&
+    flow.dagu?.status === 'waiting' && flow.dagu.stepId === 'stage_' + activeStep && !flow.dagu.pending :
+    flow?.status === 'completed' && flow.dagu?.status === 'succeeded' && flow.dagu.stepId === null && !flow.dagu.pending &&
+    Array.isArray(flow.timeline) && flow.timeline.some(row => row?.event === 'completed')
+  if (!flowReady || flow?.task !== task || flow.engine !== 'dagu' || flow.mergedOutside ||
       flow.dagu?.runId !== runId || flow.dagu.name !== 'crew-' + runId.replaceAll('-', '') ||
-      flow.dagu.status !== 'succeeded' || flow.dagu.stepId !== null || flow.dagu.pending ||
-      !Array.isArray(flow.timeline) || !flow.timeline.some(row => row?.event === 'completed')) return null
+      !Array.isArray(flow.timeline)) return null
   if (snapshot?.task !== task || snapshot.id !== requestId || snapshot.attemptId !== attemptId ||
       snapshot.status !== 'review' || snapshot.finished !== true || !Number.isSafeInteger(snapshot.step) ||
       flow.steps?.[snapshot.step - 1]?.engine !== 'factory' ||
@@ -141,6 +151,24 @@ function proofOf({ project, rootJob, link, regressionCheck, chain = false }) {
         journal.at(-1).attempt !== run.workerAttempts || !Array.isArray(journal.at(-1).files) ||
         !isDeepStrictEqual(journal.at(-1).files.toSorted(), changes.toSorted()) ||
         !isDeepStrictEqual(snapshot.applied.toSorted(), changes.toSorted())) return null
+    if (integrationStage) {
+      const expected = { engine: 'factory', commit: 'local', integration: ['pr', 'acceptance', 'integrate'] }
+      const policy = record(join(project, '.crew', 'factory.json'))
+      const current = flow.timeline.at(-1)
+      if (!isDeepStrictEqual(policy?.operatorDelivery, expected) || flow.steps?.length !== 4 ||
+          flow.steps[0]?.engine !== 'factory' || flow.steps.slice(1).some((row, index) =>
+            row?.engine !== 'local' || row.status !== expected.integration[index]) ||
+          activeStep < 2 || current?.event !== 'running' || current.step !== activeStep ||
+          current.jobId !== flow.jobId || current.attemptId !== flow.jobId || current.session !== task ||
+          current.sessionId !== flow.sessionId || current.agent !== flow.steps[activeStep - 1]?.agent ||
+          !uuid(flow.jobId ?? '') || !uuid(flow.sessionId ?? '') ||
+          flow.timeline.filter(row => row?.event === 'succeeded' && row.step === 1 && row.jobId === attemptId).length !== 1 ||
+          Array.from({ length: activeStep - 2 }, (_, offset) => offset + 2)
+            .some(prior => !flow.timeline.some(row => row?.event === 'succeeded' && row.step === prior))) return null
+      try {
+        if (flow.version !== templateVersion(flow.steps, flow.after, flow.plan)) return null
+      } catch { return null }
+    }
     originalChecks(journal, run.workerAttempts, run.outcome.candidate, run.task.checks)
     return { base: request.base, tree, files: changes.toSorted(), checksPassed: checkCount }
   }
@@ -218,6 +246,79 @@ export async function observeTaskChain(project, { jobId, links, commits, seed, h
     const { evaluateChain } = await import('./task-chain.mjs')
     return await evaluateChain(project, { seed, head, deliveredTree, minTasks }, [...deliveries.values()])
   } catch { return failed('unverified-factory') }
+}
+
+export async function pendingIntegration(project, { jobId, seed, regressionCheck, minTasks, index, base, stage } = {}) {
+  try {
+    const stageStep = ({ pr: 2, acceptance: 3, integrate: 4 })[stage]
+    if (!stageStep || !uuid(jobId) || !oid(seed) || !oid(base) || !Number.isSafeInteger(index) || index < 1 ||
+        !Number.isSafeInteger(minTasks) || minTasks < 2 || minTasks > 14 || !isRegressionProfile(regressionCheck)) return null
+    const rootJob = uniqueJob(project, jobId)
+    if (!rootJob || rootJob.status !== 'running') return null
+    const chain = readPendingChain(project, jobId)
+    if (!chain || chain.index !== index || chain.total < minTasks || chain.seed !== seed ||
+        chain.flow !== 'delivery' || chain.tasks[index - 1]?.status !== 'running') return null
+    const current = chain.tasks[index - 1]
+    if (!uuid(current.runId)) return null
+    for (const prior of chain.tasks.slice(0, index - 1)) {
+      const flowFile = join(project, '.crew', 'flows', 'factory', prior.task + '.json')
+      const snapshot = record(flowFile)
+      if (!snapshot || !uuid(snapshot.attemptId) || !snapshot.base) return null
+      const link = { task: prior.task, runId: prior.runId, attemptId: snapshot.attemptId,
+        requestId: requestName(prior.task, snapshot.attemptId) }
+      const proof = proofOf({ project, rootJob, link, regressionCheck, chain: true })
+      if (!proof || !confirmedReceipt(project, rootJob, prior, proof)) return null
+    }
+
+    const flowFile = join(project, '.crew', 'flows', 'factory', current.task + '.json')
+    const snapshot = record(flowFile)
+    if (!snapshot || !uuid(snapshot.attemptId)) return null
+    const flow = record(join(project, '.crew', 'flows', current.task + '.json'))
+    if (flow?.version !== chain.templateVersion || chain.branch !== 'refs/heads/main' ||
+        !isDeepStrictEqual(chain.integration, ['pr', 'acceptance', 'integrate']) || !hash(chain.integrationVersion)) return null
+    const link = { task: current.task, runId: current.runId, attemptId: snapshot.attemptId,
+      requestId: requestName(current.task, snapshot.attemptId) }
+    const proof = proofOf({ project, rootJob, link, regressionCheck, chain: true, integrationStage: stage })
+    const receipt = record(join(project, '.git', 'crew-commit-receipts', sha(current.task + '\0' + current.runId) + '.json'), 16 * 1024)
+    if (!proof || proof.base !== base || !receipt || !oid(receipt.commit) || receipt.tree !== proof.tree ||
+        !confirmedReceipt(project, rootJob, { ...current, commit: receipt.commit, tree: receipt.tree }, proof)) return null
+
+    const git = executable('git')
+    const env = { PATH: '/usr/bin:/bin', LANG: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: '' }
+    const read = (...args) => new TextDecoder('utf-8', { fatal: true }).decode(execFileSync(git,
+      ['--git-dir=.git', ...args], { cwd: project, env, timeout: 5000, maxBuffer: 64 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'] }))
+    const head = read('rev-parse', '--verify', 'HEAD').trim()
+    if (head !== receipt.commit || !matchesCommit(read, head, proof.tree, base) || !indexMatchesTree(read, proof.tree)) return null
+    const files = readDeliverySnapshot(project, proof)
+    if (!files) return null
+
+    let checks = null, visible = null
+    if (stage !== 'pr') {
+      checks = await grade('T05', files)
+      const names = Object.keys(checks)
+      if (names.length !== 16 || names.some(name => typeof checks[name] !== 'boolean')) return null
+      visible = verifyVisible(files).status === 'passed'
+    }
+    return { chainId: chain.chainId, index, total: chain.total, task: current.task, runId: current.runId,
+      base, head, tree: proof.tree, checksPassed: proof.checksPassed, checks, visible }
+  } catch { return null }
+}
+
+function indexMatchesTree(read, tree) {
+  try {
+    const index = read('ls-files', '--stage', '-z').split('\0').filter(Boolean).map(row => {
+      const match = /^(100644|100755|120000|160000) ([a-f0-9]{40}) ([0-3])\t(.+)$/.exec(row)
+      return match ? [match[1], match[2], match[3], match[4]] : null
+    })
+    const expected = read('ls-tree', '-r', '-z', tree).split('\0').filter(Boolean).map(row => {
+      const match = /^(100644|100755|120000|160000) blob ([a-f0-9]{40})\t(.+)$/.exec(row)
+      return match ? [match[1], match[2], '0', match[3]] : null
+    })
+    return index.length === expected.length && index.every((row, position) => row && expected[position] &&
+      isDeepStrictEqual(row, expected[position]))
+  } catch { return false }
 }
 
 export function checkedFactoryExecution(evidence, deliveredTree) {

@@ -25,6 +25,8 @@ sumá `--min-tasks 2 --chain --gitea /ruta/a/gitea`. Cada prueba usa su propio
 repositorio. Con `--gitea-home /ruta/privada` varias pruebas comparten la
 instancia local. El PR queda abierto salvo que
 pidas `--merge-if-valid` y pase la segunda verificación del mismo commit.
+Al agregar `--pr-per-task` a esa combinación, cada flujo de Crew abre,
+valida e integra su PR antes de iniciar la tarea siguiente.
 
 ## Suite de inventario
 

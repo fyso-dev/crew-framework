@@ -248,6 +248,41 @@ test('operator export isolates T01 and counts only recorded tool calls per role'
   assert.doesNotMatch(partial, /Código generado|node verify|Revalidación independiente|Cadena de tareas|T04|Revisión ·|Planificación ·|Operador ·/)
 })
 
+test('flow PRs display each verified fast-forward and hide foreign links or unproven merges', t => {
+  const report = withSources()
+  const seed = 'b'.repeat(40), name = 'inventario-123456abcdef', url = 'http://127.0.0.1:43123/crew-lab/' + name
+  report.config = { provider: 'operator', requirement: 'inventario/completo', seed, minTasks: 2, repository: { seed, name, url } }
+  const run = report.runs[5]
+  report.runs = [run]
+  const tasks = [1, 2].map(index => {
+    const head = String(index).repeat(40), base = index === 1 ? seed : '1'.repeat(40), tree = String(index + 2).repeat(40)
+    return { index, total: 2, number: index, task: 'ticket-' + index, head, base, tree, passed: ['products'], gained: ['products'],
+      state: 'merged', url: url + '/pulls/' + index, proof: { commit: head, tree, parents: [base] } }
+  })
+  run.commit = tasks[1].head
+  run.evidence.taskChain = { status: 'confirmed', minTasks: 2, contributingTasks: 2,
+    tasks: tasks.map(({ task, head, base, tree }) => ({ task, commit: head, base, tree })) }
+  const dir = mkdtempSync(join(tmpdir(), 'inventory-flow-report-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'out')
+  exportSuite(report, target)
+  const result = { mode: 'per-task', state: 'merged', tasks }
+  presentLocalPR(report, target, result)
+  for (const ext of ['html', 'md']) {
+    const text = readFileSync(join(target, 'report.' + ext), 'utf8')
+    assert.match(text, /PR por tarea/)
+    assert.match(text, /Auditoría final aprobada/)
+    assert.equal(text.match(/Merge verificado/g)?.length, 2)
+    for (const row of tasks) assert.ok(text.includes(row.url) && text.includes(row.head))
+  }
+  tasks[0].proof.parents = ['f'.repeat(40)]
+  tasks[1].url = 'http://127.0.0.1:43123/crew-lab/inventario-abcdefabcdef/pulls/2'
+  presentLocalPR(report, target, result)
+  const html = readFileSync(join(target, 'report.html'), 'utf8')
+  assert.doesNotMatch(html, /Merge verificado|inventario-abcdefabcdef|Auditoría final aprobada/)
+  assert.match(html, /Auditoría final sin confirmar/)
+})
+
 test('local PR presentation separates acceptance, task minimum and verified merge evidence', t => {
   const report = withSources()
   report.config = { provider: 'operator', requirement: 'inventario/completo', seed: 'b'.repeat(40), minTasks: 3 }

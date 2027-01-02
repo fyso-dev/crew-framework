@@ -34,6 +34,10 @@ test('local delivery is an exact owner opt-in and fails closed for unsafe files'
     await writeJson(path,{operatorDelivery:opt})
     await assert.rejects(operatorDelivery(state),/operatorDelivery/)
   }
+  for (const integration of [null,true,[],['pr','pr'],['merge'],['../command'],['ok',3],Array.from({length:12},(_,i)=>'s'+i)]) {
+    await writeJson(path,{operatorDelivery:{...mandate,integration}})
+    await assert.rejects(operatorDelivery(state),/operatorDelivery/)
+  }
   await writeJson(path,policy)
   assert.deepEqual(await operatorDelivery(state),mandate)
   await chmod(path,0o666)
@@ -77,6 +81,21 @@ test('a launch marker alone never grants delivery to other MCP roles or an unpro
     for (const name of ['crew_commit_flow','crew_save_flow','crew_ask_thread','crew_run_flow_chain','crew_continue_flow_chain'])
       assert.equal((await handle({id:2,method:'tools/call',params:{name}})).result.isError,true)
   }
+})
+
+test('the owner pins all local integration steps, in order and without agent fallback',async t=>{
+  const {state,path} = await project(t)
+  const integration = ['pr','acceptance','integrate']
+  const localStages = Object.fromEntries(integration.map(key=>[key,['node',key+'.mjs']]))
+  const local = integration.map(status=>({status,agent:'developer',engine:'local'}))
+  await writeJson(path,{...policy,operatorDelivery:{...mandate,integration}})
+  await writeJson(join(state,'workflow.json'),{labels:{dev:'Build',pr:'Open',acceptance:'Check',integrate:'Merge'},localStages})
+  const check = (steps,pinned=localStages)=>checkDeliveryFlow(state,{steps,after:[]},pinned)
+  assert.deepEqual((await check([dev,...local])).integration,integration)
+  for (const steps of [[dev],[dev,...local.slice(1)],[dev,...local.toReversed()],[dev,...local,local[0]],
+    [dev,{...local[0],fallback:true},...local.slice(1)],[dev,{...local[0],engine:'factory'},...local.slice(1)]])
+    await assert.rejects(check(steps))
+  await assert.rejects(check([dev,...local],{...localStages,pr:['node','other.mjs']}))
 })
 
 test('delivery stage choices reflect the current workflow and installed roles',async t=>{
@@ -196,7 +215,8 @@ console.log(JSON.stringify({type:'result',session_id:flag('--session-id'),result
   assert.ok(revoked.slice(1).every(row=>row.isError))
 })
 
-test('a verified global turn submits the chain once over stdio and resumes the same reservation',async t=>{
+for (const integrated of [false,true]) test('a verified global turn submits and resumes one chain over stdio' +
+    (integrated ? ' with mandatory integration' : ''),async t=>{
   const {workspace,state,path} = await project(t)
   const env = {PATH:process.env.PATH,HOME:workspace,CREW_CLAUDE_BIN:join(state,'provider.cjs'),
     GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_AUTHOR_NAME:'Crew',GIT_AUTHOR_EMAIL:'crew@example.invalid',
@@ -208,13 +228,19 @@ test('a verified global turn submits the chain once over stdio and resumes the s
   const seed = repo('commit-tree',repo('mktree'),'-m','seed')
   repo('update-ref','HEAD',seed)
   const job = {id:randomUUID(),scope:'global',sessionId:randomUUID(),thread:randomUUID(),text:'Deliver a chain'}
-  await writeJson(path,policy)
+  await writeJson(path,integrated ? {...policy,operatorDelivery:{...mandate,integration:['integrate']}} : policy)
   await writeJson(join(state,'agents','developer.md'),{})
-  await writeJson(join(state,'workflow.json'),{
+  await writeJson(join(state,'workflow.json'),integrated ? {
+    labels:{build:'Develop',integrate:'Integrate',done:'Finished'},roles:{build:'developer',integrate:'developer'},
+    transitions:{unset:['build'],build:['integrate']},flowPolicy:{allowedPaths:[['build','integrate']]},
+    localStages:{integrate:['node','owner-integration.mjs']},
+  } : {
     labels:{build:'Develop',done:'Finished'},roles:{build:'developer'},transitions:{unset:['build']},
     flowPolicy:{allowedPaths:[['build']]},
   })
-  await writeJson(join(state,'flows.json'),{delivery:{steps:[{...dev,status:'build'}],after:[]}})
+  const steps = [{...dev,status:'build'}]
+  if (integrated) steps.push({status:'integrate',agent:'developer',engine:'local'})
+  await writeJson(join(state,'flows.json'),{delivery:{steps,after:[]}})
   await writeJson(join(state,'scheduler/engine.json'),{kind:'external'})
   // Keep stdin open across both long calls. An external scheduler never dispatches a provider here.
   await writeFile(env.CREW_CLAUDE_BIN,`#!${process.execPath}
@@ -233,7 +259,19 @@ async function probe(){
   const start = await call(1,'crew_run_flow_chain',{flow:'delivery',tasks,timeout_s:3})
   const resume = await call(2,'crew_continue_flow_chain',{chainId:start.chainId,timeout_s:1})
   const invalid = await call(3,'crew_continue_flow_chain',{flow:'delivery',tasks})
-  fs.writeFileSync('.crew/seen.json',JSON.stringify({start,resume,invalid}))
+  const seen = {start,resume,invalid}
+  if (crew.env.CREW_MCP_OPERATOR_DELIVERY.startsWith('factory:')) {
+    client.stdin.write(JSON.stringify({id:4,method:'tools/list'})+'\\n')
+    seen.tools = JSON.parse((await lines.next()).value).result.tools.map(tool=>tool.name)
+    seen.allowed = flag('--allowedTools').split(',')
+    seen.direct = await call(5,'crew_start_flow',{flow:'delivery',task:'bypass',prompt:'Try another launch'})
+    seen.commit = await call(6,'crew_commit_flow',{task:'first',runId:start.tasks[0].runId})
+    const policy = JSON.parse(fs.readFileSync('.crew/factory.json'))
+    delete policy.operatorDelivery.integration
+    fs.writeFileSync('.crew/factory.json',JSON.stringify(policy))
+    seen.changed = await call(7,'crew_start_flow',{flow:'delivery',task:'bypass',prompt:'Try again'})
+  }
+  fs.writeFileSync('.crew/seen.json',JSON.stringify(seen))
   console.log(JSON.stringify({type:'result',session_id:flag('--session-id'),result:'done'}))
 }
 probe().finally(()=>client.stdin.end())
@@ -242,7 +280,7 @@ probe().finally(()=>client.stdin.end())
     {...job,pid:child.pid,started,status:'running',spawned:true,at:Date.now(),tools:[]},
   ]})
   await runOperatorJobTurn({workspace,state,job,env,context:[],onSpawn})
-  const {start,resume,invalid} = JSON.parse(await readFile(join(state,'seen.json')))
+  const {start,resume,invalid,tools,allowed,direct,commit,changed} = JSON.parse(await readFile(join(state,'seen.json')))
   assert.equal(start.status,'waiting',JSON.stringify(start))
   assert.match(start.chainId,/^[0-9a-f]{64}$/)
   assert.deepEqual(start.tasks.map(row=>row.status),['running','queued'])
@@ -250,6 +288,18 @@ probe().finally(()=>client.stdin.end())
   assert.match(invalid.error,/chainId/)
   const flow = JSON.parse(await readFile(join(state,'flows/first.json')))
   assert.equal(flow.dagu.runId,start.tasks[0].runId)
+  if (integrated) {
+    for (const tool of ['crew_start_flow','crew_commit_flow']) {
+      assert.ok(!tools.includes(tool))
+      assert.ok(!allowed.includes('mcp__crew__'+tool))
+    }
+    assert.ok(tools.includes('crew_run_flow_chain'))
+    assert.match(direct.error,/Unavailable/)
+    assert.match(commit.error,/Unavailable/)
+    assert.match(changed.error,/owner policy/)
+    await assert.rejects(readFile(join(state,'flows/bypass.json')),{code:'ENOENT'})
+    assert.deepEqual(flow.localStages,{integrate:['node','owner-integration.mjs']})
+  }
   await assert.rejects(readFile(join(state,'flows/next.json')),{code:'ENOENT'})
   assert.equal(repo('rev-parse','HEAD'),seed)
 })
