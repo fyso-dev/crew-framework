@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { initialize, status, update } from '../tools/project.mjs'
 
 const version = '0.2.0'
@@ -31,6 +32,26 @@ function writeLegacy(root, extras = {}) {
     ...extras,
   }, null, 2) + '\n')
 }
+
+test('init leaves a clean checkout of this repository unchanged', () => inProject(root => {
+  const checkout = fileURLToPath(new URL('..', import.meta.url))
+  const tracked = execFileSync('git', ['ls-files', '-z', '--', '.crew'], { cwd: checkout, encoding: 'utf8' })
+  for (const file of tracked.split('\0').filter(Boolean)) {
+    mkdirSync(path.dirname(file), { recursive: true })
+    copyFileSync(path.join(checkout, file), file)
+  }
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${os.devNull}`, ...args,
+  ], { cwd: root, encoding: 'utf8' })
+  git('init', '--quiet')
+  git('add', '--all')
+  git('commit', '--quiet', '-m', 'tracked Crew files')
+
+  execFileSync(process.execPath, [path.join(checkout, 'crew.mjs'), 'init'], { cwd: root, stdio: 'pipe' })
+
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), '')
+}))
 
 test('initializes portable local structure and is idempotent around custom files', () => inProject(root => {
   writeFileSync('tasks.jsonl', 'unrelated root task\n')

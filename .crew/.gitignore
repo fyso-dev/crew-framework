@@ -13,6 +13,9 @@
 /flows-archive/
 /approvals/
 /human-actions/
+/new-tasks/
+/roles-imported.json
+/.roles-imported-*.tmp
 /board-monitor.json
 /board-evidence.json
 /board-state.md
