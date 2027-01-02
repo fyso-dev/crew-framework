@@ -67,6 +67,49 @@ test('native operator preparation creates the fixed Git seed, moves bootstrap se
   assert.ok(!existsSync(join(root, 'wrong-model')))
 })
 
+test('the native operator prepares DeepSeek for every Factory role without starting providers', async t => {
+  const { root, flags, call } = fixture(t)
+  const envFile = join(root, 'owner.env')
+  writeFileSync(envFile, 'OPENCODE_GO_API_KEY=fixture-key-not-for-providers\n', { mode: 0o600 })
+  const base = ['--operator', '--provider', 'claude', '--requirement', 'inventario-completo',
+    '--delivery', 'commit', '--crew-root', checkout]
+  const factoryModel = 'deepseek-v4.1-flash'
+  for (const options of [
+    [...flags, '--factory-model', factoryModel],
+    [...base, '--factory-model', 'glm-5.3-flash'],
+    [...base, '--factory-model', factoryModel, '--planner-model', 'sonnet'],
+    [...base, '--factory-env-file', envFile],
+    [...base, '--factory-model', factoryModel, '--factory-env-file', 'relative.env'],
+    [...base, '--factory-model', factoryModel, '--prepare-only', '--live'],
+  ]) {
+    const out = join(root, 'invalid')
+    call(lab, [...options, '--out', out], 3)
+    assert.equal(existsSync(out), false)
+  }
+  const out = join(root, 'deepseek')
+  const result = JSON.parse(call(lab, [...base, '--factory-model', factoryModel, '--factory-env-file', envFile,
+    '--prepare-only', '--gitea', process.execPath, '--out', out, '--json'], 0))
+  assert.equal(result.mode, 'prepare-only')
+  assert.equal(result.provider, 'claude')
+  assert.equal(result.factoryModel, factoryModel)
+  assert.equal(result.localForge.engine, 'gitea')
+  assert.match(result.reopen, /CREW_OPENCODE_GO_ENV_FILE=.*ui --global --claude --state-root/)
+  assert.ok(result.reopen.includes(envFile))
+  assert.doesNotMatch(JSON.stringify(result), /fixture-key-not-for-providers/)
+  assert.ok(!existsSync(join(out, 'gitea')) && !existsSync(join(out, 'crew-local.log')))
+  const policyPath = join(result.project, '.crew', 'factory.json')
+  const policy = JSON.parse(readFileSync(policyPath))
+  const role = { provider: 'opencode-go', model: factoryModel }
+  assert.deepEqual(policy.task.workflow, { mode: 'auto', planner: role, worker: role, reviewer: role, maxAttempts: 2 })
+  assert.match(policy.task.context, /targeted edits[\s\S]*preserve the formatting[\s\S]*48 KiB/)
+  const input = { crewRoot: checkout, project: result.project, factoryModel, regressionCheck: result.regressionCheck }
+  await verifyFactoryPolicy(input)
+  policy.task.workflow.worker.provider = 'claude'
+  policy.task.workflow.worker.model = 'sonnet'
+  writeFileSync(policyPath, JSON.stringify(policy))
+  await assert.rejects(verifyFactoryPolicy(input), /no confirmó.*OpenCode Go/)
+})
+
 test('multi-task and local PR options belong to full committed operator deliveries and prepare without inference', t => {
   const { root, flags, call } = fixture(t)
   const base = ['--operator', '--provider', 'claude', '--requirement', 'inventario-completo', '--crew-root', checkout]

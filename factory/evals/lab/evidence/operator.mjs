@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
@@ -32,6 +32,32 @@ const integration = Object.freeze(['pr', 'acceptance', 'integrate'])
 const flowDelivery = Object.freeze({ ...factoryDelivery, integration })
 export const isFactoryDelivery = value => isDeepStrictEqual(value, factoryDelivery) || isDeepStrictEqual(value, flowDelivery)
 export const operatorPlannerModels = Object.freeze(['sonnet', 'haiku', 'opus'])
+export const operatorFactoryModels = Object.freeze(['deepseek-v4.1-flash', 'deepseek-v4-pro'])
+const goEnvFile = 'CREW_OPENCODE_GO_ENV_FILE'
+
+function nativeFactoryWorkflow({ plannerModel = 'sonnet', factoryModel } = {}) {
+  const role = model => factoryModel ? { provider: 'opencode-go', model: factoryModel } : { provider: 'claude', model }
+  return { mode: 'auto', planner: role(plannerModel), worker: role('sonnet'), reviewer: role('opus'), maxAttempts: 2 }
+}
+
+function factoryCredentialFile(options) {
+  const explicit = options['factory-env-file']
+  if (!options['factory-model']) {
+    if (explicit !== undefined) invalid('--factory-env-file requiere --factory-model')
+    return
+  }
+  const path = explicit ?? process.env[goEnvFile]
+  if (path === undefined && !options.live) return
+  try {
+    if (typeof path !== 'string' || !isAbsolute(path)) throw Error()
+    const stat = lstatSync(path)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 * 1024) throw Error()
+    accessSync(path, constants.R_OK)
+    return realpathSync(path)
+  } catch {
+    invalid('Indicá un archivo regular legible con --factory-env-file <ruta absoluta> para OpenCode Go')
+  }
+}
 const terminal = new Set(['completed', 'failed', 'blocked'])
 export const operatorRequestSuffix = '\n\nRespetá el protocolo local. Al terminar, entregá el resultado con ' +
   'crew_publish_project_status y compartí su enlace en Crew. No publiques fuera del proyecto.'
@@ -132,7 +158,7 @@ function saveWorkflow(state, perTask) {
   save(join(state, 'flows.json'), { delivery: { steps, after: [] } })
 }
 
-function prepareOperator(options, requirement, regression, git, env, delivery) {
+function prepareOperator(options, requirement, regression, git, env, delivery, credentialFile) {
   const perTask = options['pr-per-task'] === true
   const operatorDelivery = perTask ? flowDelivery : factoryDelivery
   let crewRoot, crewCommit
@@ -189,12 +215,15 @@ function prepareOperator(options, requirement, regression, git, env, delivery) {
         task: {
           scope: { allow: ['service.mjs', 'regression.json', 'README.md'], deny: [], protected: ['AGENTS.md', 'verify.mjs'] },
           checks: regression.checks,
-          workflow: { mode: 'auto', planner: { provider: 'claude', model: options['planner-model'] ?? 'sonnet' },
-            worker: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'claude', model: 'opus' }, maxAttempts: 2 },
+          workflow: nativeFactoryWorkflow({ plannerModel: options['planner-model'], factoryModel: options['factory-model'] }),
           context: [...(delivery.minTasks ? [
             'Implement only the current task. The project goal and AGENTS.md describe the final contract across several tasks.',
             'Deliver working service.mjs, README.md and executable regression.json for this increment. Preserve all prior behavior.',
-          ] : criteria), 'Each delivered file must be at most 64 KiB.'].join('\n'),
+          ] : criteria), 'Each delivered file must be at most 64 KiB.',
+          ...(options['factory-model'] ? [
+            'Make targeted edits to regression.json and preserve the formatting and assertions of existing scenarios.',
+            'Add new cases without reformatting the suite. Keep the review diff under 48 KiB.',
+          ] : [])].join('\n'),
         },
       })
     }
@@ -215,9 +244,11 @@ function prepareOperator(options, requirement, regression, git, env, delivery) {
     ...(options.delivery === 'commit' ? { delivery: 'commit' } : {}),
     ...(regression ? { operatorDelivery, regressionCheck: regression.profile } : {}),
     ...(options['planner-model'] !== undefined ? { plannerModel: options['planner-model'] } : {}),
+    ...(options['factory-model'] !== undefined ? { factoryModel: options['factory-model'] } : {}),
     requestDigest: sha(request), provider: 'claude', crewCommit, seed: command(git, ['rev-parse', 'HEAD'], project, env),
     project, report: join(report, 'report.html'),
-    reopen: 'CREW_UI_PORT=0 ' + [process.execPath, join(crewRoot, 'crew.mjs')].map(shellArgument).join(' ') +
+    reopen: 'CREW_UI_PORT=0 ' + (credentialFile ? goEnvFile + '=' + shellArgument(credentialFile) + ' ' : '') +
+      [process.execPath, join(crewRoot, 'crew.mjs')].map(shellArgument).join(' ') +
       ' ui --global --claude --state-root ' + shellArgument(project) }
   save(join(root, 'operator.json'), manifest)
   return { crewRoot, root, project, report, manifest }
@@ -365,16 +396,17 @@ function resultMetadata(native) {
   return metadata
 }
 
-export function providerEnvironment(provider, localCommit = false) {
+export function providerEnvironment(provider, localCommit = false, credentialFile) {
   return {
     HOME: homedir(), USER: userInfo().username, LANG: 'C.UTF-8', TMPDIR: tmpdir(),
     PATH: process.env.PATH, CREW_CLAUDE_BIN: provider.path, DISABLE_AUTOUPDATER: '1',
     CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: '1', CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
     ...(localCommit ? gitOptions : {}),
+    ...(credentialFile ? { [goEnvFile]: credentialFile } : {}),
   }
 }
 
-export async function verifyFactoryPolicy({ crewRoot, project, plannerModel = 'sonnet', regressionCheck, manifest }) {
+export async function verifyFactoryPolicy({ crewRoot, project, plannerModel, factoryModel, regressionCheck, manifest }) {
   const load = path => import(pathToFileURL(join(crewRoot, path)).href)
   try {
     const [factory, request, workflow, delivery] = await Promise.all([
@@ -392,19 +424,28 @@ export async function verifyFactoryPolicy({ crewRoot, project, plannerModel = 's
     const policy = request.readRequestPolicy(join(state, 'factory.json'), { allowAuto: true })
     const currentCheck = publicRegressionCheck()
     const resolved = workflow.resolveWorkflow({ ...policy.workflow, criteria: ['Inventory contract'] })
+    const expectedWorkflow = nativeFactoryWorkflow({ plannerModel, factoryModel })
+    if (factoryModel && (await load('factory/src/opencode-go.js')).openCodeGoEnvFile !== goEnvFile) throw Error()
     if ((regressionCheck !== undefined && !isDeepStrictEqual(regressionCheck, currentCheck.profile)) ||
         !isDeepStrictEqual(ui.task.checks, currentCheck.checks) || !isDeepStrictEqual(policy.checks, currentCheck.checks) ||
-        ui.task.workflow.mode !== 'auto' || ui.task.workflow.planner?.model !== plannerModel ||
-        ui.task.workflow.planner?.provider !== 'claude' || resolved.mode !== 'auto' ||
-        [['planner', plannerModel], ['worker', 'sonnet'], ['reviewer', 'opus']].some(([role, model]) =>
-          resolved[role].provider !== 'claude' || resolved[role].model !== model)) throw Error()
+        !isDeepStrictEqual(ui.task.workflow, expectedWorkflow) || resolved.mode !== 'auto' ||
+        resolved.maxAttempts !== expectedWorkflow.maxAttempts ||
+        ['planner', 'worker', 'reviewer'].some(role => !isDeepStrictEqual(resolved[role], expectedWorkflow[role]))) throw Error()
   } catch {
-    invalid('El checkout de Crew no confirmó entrega local por Factory, aprobación automática y todos los roles con Claude')
+    invalid('El checkout de Crew no confirmó entrega local por Factory, aprobación automática y todos los roles con ' +
+      (factoryModel ? 'OpenCode Go / ' + factoryModel : 'Claude'))
   }
 }
 
 export async function operatorExperiment(options) {
   const plannerModel = options['planner-model']
+  const factoryModel = options['factory-model']
+  if (options.live && options['prepare-only']) invalid('Elegí --live o --prepare-only')
+  if (factoryModel !== undefined && (!operatorFactoryModels.includes(factoryModel) || plannerModel !== undefined ||
+      options.requirement !== 'inventario-completo' || options.delivery !== 'commit')) {
+    invalid('Usá --factory-model deepseek-v4.1-flash|deepseek-v4-pro con inventario-completo y commit, sin --planner-model')
+  }
+  const credentialFile = factoryCredentialFile(options)
   if (plannerModel !== undefined && (!operatorPlannerModels.includes(plannerModel) ||
       options.requirement !== 'inventario-completo' || options.delivery !== 'commit')) {
     invalid('Modelo de alcance y plan inválido para este modo de operador')
@@ -418,9 +459,11 @@ export async function operatorExperiment(options) {
   const git = executable('git')
   const env = { PATH: process.env.PATH, TMPDIR: tmpdir(), LANG: 'C', ...gitOptions }
   const regression = requiresFactory ? publicRegressionCheck() : undefined
-  const prepared = prepareOperator(options, requirement, regression, git, env, delivery)
+  const prepared = prepareOperator(options, requirement, regression, git, env, delivery, credentialFile)
+  if (requiresFactory && (options.live || factoryModel)) {
+    await verifyFactoryPolicy({ ...prepared, plannerModel, factoryModel, regressionCheck: prepared.manifest.regressionCheck })
+  }
   if (!options.live) return { ...prepared.manifest, complete: false }
-  if (requiresFactory) await verifyFactoryPolicy({ ...prepared, plannerModel, regressionCheck: prepared.manifest.regressionCheck })
   const temporary = mkdtempSync(join(tmpdir(), 'crew-operator-auth-'))
   let live
   try { live = claudeProvider(temporary) } finally { rmSync(temporary, { recursive: true, force: true }) }
@@ -432,8 +475,9 @@ export async function operatorExperiment(options) {
     nativeStatus: 'incomplete', published: false, providerVersion: live.version,
     requirement: requirement.id, ...(options.delivery === 'commit' ? { delivery: 'commit' } : {}),
     ...(regression ? { operatorDelivery: prepared.manifest.operatorDelivery, regressionCheck: regression.profile } : {}),
-    ...(plannerModel !== undefined ? { plannerModel } : {}) }
-  const runtime = providerEnvironment(live, options.delivery === 'commit')
+    ...(plannerModel !== undefined ? { plannerModel } : {}),
+    ...(factoryModel !== undefined ? { factoryModel } : {}) }
+  const runtime = providerEnvironment(live, options.delivery === 'commit', credentialFile)
   if (delivery.minTasks) runtime.CREW_OPERATOR_MAX_MS = String(options.timeout * 1000)
   let publication
   if (options.gitea) {

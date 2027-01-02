@@ -159,6 +159,29 @@ En esta combinación, `--planner-model haiku`, `--planner-model sonnet` o
 Sonnet es el valor predeterminado. La implementación usa Sonnet y la revisión
 usa Opus. El operador conserva la decisión sobre cómo organizar el trabajo.
 
+Para usar OpenCode Go en alcance, planificación, implementación y revisión,
+elegí `--factory-model deepseek-v4.1-flash` o `--factory-model deepseek-v4-pro`.
+Esta opción requiere inventario completo con commit y se usa sin
+`--planner-model`. Claude Code sigue atendiendo al operador Global en **Sesiones**.
+La configuración de Factory pide hacer cambios puntuales en las regresiones
+para mantener el diff dentro del límite de revisión.
+
+```sh
+node factory/evals/lab.mjs --operator --provider claude --prepare-only \
+  --requirement inventario-completo --delivery commit \
+  --factory-model deepseek-v4.1-flash --factory-env-file "$go_env_file" \
+  --gitea "$gitea" --out "$lab/deepseek"
+```
+
+`--prepare-only` es el modo predeterminado. Valida la configuración del
+checkout, prepara el proyecto y muestra el comando para abrirlo en Crew
+sin enviar un pedido. Para enviar el pedido desde el compositor nativo y
+publicar el PR en Gitea, repetí el comando con una salida nueva y `--live`.
+Ese modo usa la sesión local de Claude del operador y requiere un archivo de
+credencial de Go indicado con una ruta absoluta en `--factory-env-file` o
+`CREW_OPENCODE_GO_ENV_FILE`. El servidor recibe la ruta al archivo.
+El adaptador de OpenCode Go carga la clave solo para su propio proceso.
+
 ### Varias tareas y PR local
 
 El operador recibe un único pedido en **Sesiones**. Con `--min-tasks 2`

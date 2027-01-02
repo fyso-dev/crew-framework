@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { requestUsage } from '../src/request.js'
@@ -13,11 +13,12 @@ const planner = { provider, model: 'deepseek-v4.1-flash' }
 const worker = { provider, model: 'glm-5.3-flash' }
 const reviewer = { provider, model: 'deepseek-v4-pro' }
 
-function project(t) {
-  const p = fixture(t, { task: { scope, checks: [[process.execPath, '-e', '']],
+function project(t, check = '') {
+  const p = fixture(t, { task: { scope, checks: [[process.execPath, '-e', check]],
     workflow: { mode: 'auto', planner, worker, reviewer } } })
   const trace = join(p.temp, 'opencode-trace')
   const scenario = join(p.temp, 'scenario')
+  delete p.env.CREW_OPENCODE_GO_ENV_FILE
   Object.assign(p.env, { OPENCODE_CONFIG_CONTENT: 'untrusted', OPENCODE_API_KEY: 'private',
     OPENCODE_GO_API_KEY: 'fixture-go-key', ANTHROPIC_API_KEY: 'private', CREW_SECRET: 'private' })
   writeFakeCli(join(p.temp, 'bin', 'opencode'), 'const trace = ' + JSON.stringify(trace) +
@@ -31,6 +32,7 @@ const role = prompt.startsWith('Propose the scope') ? 'scope'
 const config = JSON.parse(fs.readFileSync(process.env.XDG_CONFIG_HOME + '/opencode/opencode.json', 'utf8'))
 const mode = fs.existsSync(scenario) && fs.readFileSync(scenario,'utf8')
 if (process.env.OPENCODE_GO_API_KEY !== (mode ? undefined : 'fixture-go-key')) process.exit(1)
+if (process.env.CREW_OPENCODE_GO_ENV_FILE || process.env.UNRELATED_SECRET) process.exit(1)
 if (mode && config.providers) process.exit(1)
 if (process.env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.CREW_SECRET) process.exit(1)
 if (JSON.stringify({ args, config, prompt }).includes('fixture-go-key')) process.exit(1)
@@ -95,6 +97,41 @@ test('OpenCode Go uses a restricted per-role CLI and records tool and token tota
     ['Read', 'Edit', 'Read'])
   assert.doesNotMatch(request + journal, /secret-token|non-final explanation|fixture-go-key/)
   assert.deepEqual(p.agents(), [])
+})
+
+test('an explicit Go credential file supplies only the Go process and never changes the environment of checks', t => {
+  const p = project(t, 'if (process.env.OPENCODE_GO_API_KEY || process.env.UNRELATED_SECRET) process.exit(1)')
+  const path = join(p.temp, 'private-credentials.env')
+  writeFileSync(path, 'UNRELATED_SECRET=private-value\nexport OPENCODE_GO_API_KEY="fixture-go-key" # key\n', { mode: 0o600 })
+  delete p.env.OPENCODE_GO_API_KEY
+  p.env.CREW_OPENCODE_GO_ENV_FILE = path
+  const result = p.run('go-file')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(p.rows('go-file')[0].status, 'review')
+  const trace = readFileSync(p.trace, 'utf8')
+  assert.equal(trace.trim().split('\n').length, 4)
+  assert.doesNotMatch(trace + readFileSync(join(p.root, '.git/crew-runs/go-file.jsonl'), 'utf8'),
+    /fixture-go-key|private-value|private-credentials\.env/)
+})
+
+test('an unsafe or invalid Go credential file fails closed without publishing its path or contents', t => {
+  const p = project(t)
+  delete p.env.OPENCODE_GO_API_KEY
+  const file = join(p.temp, 'private-credentials.env')
+  writeFileSync(file, 'UNRELATED_SECRET=private-value\n')
+  writeFileSync(file + '.valid', 'OPENCODE_GO_API_KEY=fixture-go-key\n')
+  symlinkSync(file + '.valid', file + '.link')
+  writeFileSync(file + '.big', 'OPENCODE_GO_API_KEY=fixture-go-key\n#' + 'x'.repeat(1024 * 1024))
+  for (const [i, path] of [file, file + '.link', file + '.missing', file + '.big', p.temp].entries()) {
+    p.env.CREW_OPENCODE_GO_ENV_FILE = path
+    const id = 'go-bad-' + i
+    const result = p.run(id)
+    assert.equal(result.status, 1)
+    const record = readFileSync(join(p.root, '.git/crew-requests', id, 'state.json'), 'utf8')
+    assert.match(record, /archivo de credenciales/)
+    assert.doesNotMatch(record + result.stdout + result.stderr, /private-credentials\.env|private-value|fixture-go-key/)
+  }
+  assert.ok(!existsSync(p.trace))
 })
 
 test('OpenCode Go rejects other models, unauthorized tools, incomplete turns and project configuration without fallback', t => {

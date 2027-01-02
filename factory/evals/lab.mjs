@@ -18,7 +18,10 @@ const help = 'Laboratorio de Crew Factory\n' + [
   'node factory/evals/lab.mjs --claude-learning <1|2|3|4> --out <directorio nuevo> [--fixture reference|holdout-miss|false-positive]',
   '  --claude-learning      Ensayo sin inferencia del plan con y sin lección. Incompatible con --live y --ui',
   'node factory/evals/lab.mjs --suite inventario --revision <SHA> --out <directorio nuevo>',
-  'node factory/evals/lab.mjs --operator --provider claude --requirement inventario|inventario-completo|<archivo.json> [--live]',
+  'node factory/evals/lab.mjs --operator --provider claude --requirement inventario|inventario-completo|<archivo.json> [--live|--prepare-only]',
+  '  --prepare-only         Preparar el proyecto y la apertura en Crew sin iniciar inferencia (predeterminado)',
+  '  --factory-model deepseek-v4.1-flash|deepseek-v4-pro   OpenCode Go para todos los roles de Factory',
+  '  --factory-env-file <ruta absoluta>   Referencia al archivo de credencial de OpenCode Go',
   '  --planner-model sonnet|haiku|opus   Alcance y plan para inventario completo con commit',
   '  --delivery commit     Exige una entrega versionada en Git local',
   '  --min-tasks <2–14>     Mínimo de tareas con aportes funcionales verificados en inventario completo con commit',
@@ -77,7 +80,8 @@ function options(args) {
       help: { ...flag, short: 'h' }, baseline: text, candidate: text, suite: text, revision: text, out: text, case: text, repo: text,
       repeat: text, attempts: text, live: flag, provider: text, ui: flag, operator: flag, requirement: text, delivery: text,
       'min-tasks': text, chain: flag, gitea: text, 'gitea-home': text, 'merge-if-valid': flag, 'pr-per-task': flag,
-      'crew-root': text, 'playwright-path': text, 'planner-model': text, channel: text, fixture: text, timeout: text, json: flag, report: text, observations: text,
+      'crew-root': text, 'playwright-path': text, 'planner-model': text, 'factory-model': text, 'factory-env-file': text,
+      'prepare-only': flag, channel: text, fixture: text, timeout: text, json: flag, report: text, observations: text,
       export: text, 'claude-learning': text,
       'approved-memory': text, 'memory-sha256': text,
     } }).values
@@ -101,8 +105,9 @@ function options(args) {
           values.requirement !== 'inventario-completo' || values.delivery !== 'commit')) {
       throw new UsageError('Usá --planner-model sonnet|haiku|opus solo con --requirement inventario-completo --delivery commit')
     }
-    const allowed = ['operator', 'provider', 'requirement', 'out', 'live', 'crew-root',
-      'playwright-path', 'channel', 'timeout', 'json', 'delivery', 'planner-model', 'min-tasks', 'chain', 'gitea', 'gitea-home', 'merge-if-valid', 'pr-per-task']
+    if (values.live && values['prepare-only']) throw new UsageError('Elegí --live o --prepare-only')
+    const allowed = ['operator', 'provider', 'requirement', 'out', 'live', 'prepare-only', 'crew-root',
+      'playwright-path', 'channel', 'timeout', 'json', 'delivery', 'planner-model', 'factory-model', 'factory-env-file', 'min-tasks', 'chain', 'gitea', 'gitea-home', 'merge-if-valid', 'pr-per-task']
     if (!Object.keys(values).every(key => allowed.includes(key)) || values.provider !== 'claude' ||
         !values.requirement || (values.delivery !== undefined && values.delivery !== 'commit') || (values.channel !== undefined && values.channel !== 'chrome') ||
         (values.live && (process.env.CI || process.env.GITHUB_ACTIONS))) {
@@ -110,7 +115,7 @@ function options(args) {
     }
     return { ...values, timeout: positive(values.timeout, '--timeout', 1800, 3600) }
   }
-  if (['requirement', 'crew-root', 'playwright-path', 'channel', 'delivery', 'planner-model', 'min-tasks', 'chain', 'gitea', 'gitea-home', 'merge-if-valid', 'pr-per-task']
+  if (['requirement', 'crew-root', 'playwright-path', 'channel', 'delivery', 'planner-model', 'factory-model', 'factory-env-file', 'prepare-only', 'min-tasks', 'chain', 'gitea', 'gitea-home', 'merge-if-valid', 'pr-per-task']
     .some(key => values[key] !== undefined)) throw new UsageError(help)
   if (values.suite !== undefined || values.revision !== undefined) {
     const allowed = ['suite', 'revision', 'out', 'repo', 'ui', 'json', 'fixture', 'live', 'provider']
@@ -263,6 +268,7 @@ async function main(args) {
     else {
       console.log(config.live ? 'Operador nativo · ' + (result.complete ? result.accepted ? 'Aceptado' : 'Rechazado' : 'Incompleto')
         : 'Proyecto de inventario preparado sin inferencia')
+      if (result.factoryModel) console.log('Factory · OpenCode Go / ' + result.factoryModel)
       if (config.live && result.operatorDelivery) {
         console.log('Autonomía de Factory · ' + (result.autonomous === true ? 'Confirmada' : 'Sin confirmar'))
       }
