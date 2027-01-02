@@ -515,7 +515,7 @@ test('a Factory stage runs the flow of .crew/factory.json unchanged, with the ap
 
 // The project of the flow, with a remote that holds an open pull request changing the list. GitHub and SSH are fixtures,
 // and the person's checkout never has the branch of the pull request.
-async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps,planApproval,ci} = {}) {
+async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps,planApproval,ci,flow = validation()} = {}) {
   const p = await project(t,{...(steps && {steps})})
   const remote = join(p.root,'remote'), author = join(p.root,'author'), bin = join(p.root,'bin')
   await appendFile(p.env.GIT_CONFIG_GLOBAL,'\tname = Test\n\temail = test@example.invalid\n')
@@ -537,7 +537,7 @@ async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push 
   writeFakeCli(join(bin,'ssh'),ssh)
   await writeFile(join(p.root,'pr.json'),'{}')
   await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{planApproval,task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
-    checks,pullRequest:{...pullRequestPolicy(),push,...(ci && {ci})},workflow:{maxAttempts:3,flow:validation()}}}}))
+    checks,pullRequest:{...pullRequestPolicy(),push,...(ci && {ci})},workflow:{maxAttempts:3,flow}}}}))
   // The person's directory has work in progress that the validation must leave alone.
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
   const directory = async () => [p.git('status','--porcelain','--untracked-files=all'),p.git('rev-parse','HEAD'),
@@ -669,8 +669,8 @@ const ciGh = String.raw`
 
 // A pull request that needs one correction and waits for the CI of what Crew publishes. The flow is read and polled by
 // this process, which therefore needs the fake GitHub too.
-async function ciProject(t,ci) {
-  const p = await pullRequestProject(t,{checks:[editedCheck],planApproval:'automatic',ci:{minutes:5}})
+async function ciProject(t,ci,flow) {
+  const p = await pullRequestProject(t,{checks:[editedCheck],planApproval:'automatic',ci:{minutes:5},flow})
   writeFakeCli(join(p.root,'bin','gh'),ciGh + gh)
   await writeFile(join(p.root,'ci.json'),JSON.stringify(ci))
   const {PATH,FLOW_TEST} = process.env
@@ -696,8 +696,57 @@ async function ciProject(t,ci) {
       return p.view()
     },
     workers:async () => (await p.agents()).filter(agent => agent.role === 'worker'),
+    // What a server does when it starts: a new instance of the flows module, with nothing kept in memory. Dagu, which
+    // is another service, goes on.
+    async restart(step = 0) {
+      ahead += step
+      const server = await import('./flows.mjs?restart=' + ++restarts)
+      await server.advanceFlows(p.state)
+      await server.advanceCiWaits(p.state,{now:() => Date.now() + ahead})
+      return p.view()
+    },
   }
 }
+
+let restarts = 0
+
+test('a server restart, during the CI wait or after its result, keeps one wait and one push', async t => {
+  const p = await ciProject(t,{pushed:['success'],base:'success'})
+  const saved = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  await p.start()
+  await p.pass()
+  const {ciWait} = await saved()
+
+  assert.equal((await p.restart()).status,'waiting-ci',await p.log())
+  await p.dispatch()
+  assert.deepEqual([(await saved()).ciWait.sha,(await saved()).ciWait.deadlineMs],[ciWait.sha,ciWait.deadlineMs])
+  // The server before this one kept the first green answer, and the next one confirms it.
+  assert.ok((await saved()).ciWait.seen)
+  assert.equal((await p.restart(31_000)).status,'queued',await p.log())
+  const {result} = (await saved()).ciWait
+  assert.equal(result.status,'passed')
+
+  assert.equal((await p.restart(31_000)).status,'queued')
+  assert.deepEqual((await saved()).ciWait.result,result)
+  const done = await p.pass()
+  assert.equal(done.status,'completed',await p.log())
+  assert.equal(done.timeline.filter(event => event.event === 'waiting-ci').length,1,JSON.stringify(done.timeline))
+  assert.equal(await p.pushes(),1)
+  assert.equal((await p.workers()).length,1)
+})
+
+test('a stage without maxReturns gets one return, and a red CI after it starts no correction', async t => {
+  const flow = validation()
+  for (const stage of flow.stages) delete stage.maxReturns
+  const p = await ciProject(t,{pushed:['failure'],base:'success'},flow)
+  await p.start()
+  await p.pass()
+  await p.poll()
+  assert.equal((await p.pass()).status,'blocked',await p.log())
+  assert.match(await p.log(),/alcanzó maxReturns \(1\) con la CI en rojo/)
+  assert.equal((await p.workers()).length,1)
+  assert.equal(await p.pushes(),1)
+})
 
 test('a published correction waits for its CI and completes when it is green', async t => {
   const p = await ciProject(t,{pushed:['success'],base:'success'})

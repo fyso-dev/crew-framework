@@ -144,19 +144,36 @@ async function readChecks(repo, sha, timeout, run) {
 
 const latestRun = rows => [...rows].sort((a,b) => String(a.started_at).localeCompare(String(b.started_at)) || a.id - b.id).at(-1)
 
-/** 'pending', 'failed', 'passed' or 'skipped' for one name. The latest run that was not skipped decides. */
+// A rerun stays in the app and suite of the run it repeats. The same name anywhere else is another check.
+const checkIdentity = row => (row.app?.id ?? row.app?.slug) + '/' + row.check_suite?.id
+
+/** The latest run that was not skipped of each independent check of one name. */
+function latestRuns(runs) {
+  const checks = new Map()
+  for (const row of runs) {
+    if (skippedConclusions.has(row.conclusion)) continue
+    const key = checkIdentity(row)
+    checks.set(key,[...checks.get(key) ?? [],row])
+  }
+  return [...checks.values()].map(latestRun)
+}
+
+const runState = row => checkConclusion({name:'',status:'COMPLETED',conclusion:String(row.conclusion).toUpperCase()})
+  ?.status ?? 'pending'
+const statusState = ({state}) => state === 'success' ? 'passed' : ['failure','error'].includes(state) ? 'failed' : 'pending'
+
+/** 'pending', 'failed', 'passed' or 'skipped' for one name: any of its independent checks can hold it back. */
 function nameState({runs,statuses}) {
   if (runs.some(row => row.status !== 'completed')) return 'pending'
-  const ran = runs.filter(row => !skippedConclusions.has(row.conclusion))
-  const results = []
-  if (ran.length) {
-    const conclusion = String(latestRun(ran).conclusion).toUpperCase()
-    results.push(checkConclusion({name:'',status:'COMPLETED',conclusion})?.status ?? 'pending')
-  }
-  for (const {state} of statuses)
-    results.push(state === 'success' ? 'passed' : ['failure','error'].includes(state) ? 'failed' : 'pending')
+  const results = [...latestRuns(runs).map(runState),...statuses.map(statusState)]
   return ['pending','failed','passed'].find(state => results.includes(state)) ?? 'skipped'
 }
+
+/** The failed checks of one name, each with what publishes it. */
+const failedChecks = ({runs,statuses}) => [
+  ...latestRuns(runs).filter(row => runState(row) === 'failed').map(found => ({from:'app ' + (found.app?.id ?? found.app?.slug),found})),
+  ...statuses.filter(row => statusState(row) === 'failed').map(status => ({from:'status',status})),
+]
 
 /** The verdict on every check of the commit. Green also takes the same set of names in two polls in a row. */
 function allVerdict(wait, checks, pending) {
@@ -171,7 +188,8 @@ function allVerdict(wait, checks, pending) {
   const passed = of('passed')
   const missing = wait.all.filter(name => !passed.includes(name))
   if (missing.length || !passed.length) return waiting(missing.length ? missing : ['ningún control con éxito'])
-  const seen = createHash('sha256').update(JSON.stringify(states.map(([name]) => name).sort())).digest('hex')
+  const found = [...checks].map(([name,{runs}]) => [name,[...new Set(runs.map(checkIdentity))].sort()])
+  const seen = createHash('sha256').update(JSON.stringify(found.sort(([a],[b]) => a < b ? -1 : 1))).digest('hex')
   return wait.seen === seen ? {status:'passed',conclusion:'SUCCESS'} : {...waiting(['confirmar la lista de controles']),seen}
 }
 
@@ -185,10 +203,7 @@ async function readLog(repo, id, run) {
   } catch { return '' }
 }
 
-async function describeCheck(repo, name, {runs,statuses}, run) {
-  const ran = runs.filter(row => !skippedConclusions.has(row.conclusion))
-  const latest = ran.length ? latestRun(ran) : undefined
-  const status = statuses.find(row => ['failure','error'].includes(row.state))
+async function describeCheck(repo, name, {found:latest,status}, run) {
   const url = latest?.html_url ?? latest?.details_url ?? status?.target_url
   const output = checkOutputCollector()
   output.add('summary',[latest?.output?.title,latest?.output?.summary,latest?.output?.text,status?.description]
@@ -208,17 +223,29 @@ export async function ciFailures(wait, run = execute) {
   const sha = branch?.commit?.sha
   const base = fullSha(sha) ? await readChecks(wait.repo,sha,15_000,run) : undefined
   if (!base) return {unreadable:'los controles de la rama base'}
-  // The latest finished result: a run still going on the base says nothing yet.
-  const failsOnBase = name => {
+  // The latest finished results: a run still going on the base says nothing yet.
+  const failedOnBase = name => {
     const check = base.get(name)
-    return Boolean(check) && nameState({runs:check.runs.filter(row => row.status === 'completed'),
-      statuses:check.statuses.filter(row => row.state !== 'pending')}) === 'failed'
+    return check ? failedChecks({runs:check.runs.filter(row => row.status === 'completed'),
+      statuses:check.statuses.filter(row => row.state !== 'pending')}) : []
   }
-  const failed = [...checks].filter(([,check]) => nameState(check) === 'failed')
-  const own = []
-  for (const [name,check] of failed.filter(([name]) => !failsOnBase(name)).slice(0,5))
-    own.push(await describeCheck(wait.repo,name,check,run))
-  return {failed:own,inherited:failed.map(([name]) => name).filter(failsOnBase)}
+  const own = [], inherited = []
+  for (const [name,check] of checks) {
+    if (nameState(check) !== 'failed') continue
+    const failed = failedChecks(check), before = failedOnBase(name)
+    // Suites differ between commits, so a base failure covers as many failures of the same publisher as it has.
+    const added = failed.filter(({from}) => {
+      const index = before.findIndex(other => other.from === from)
+      if (index < 0) return true
+      before.splice(index,1)
+      return false
+    })
+    if (added.length) own.push(...added.map(failure => [name,failure]))
+    else inherited.push(name)
+  }
+  const described = []
+  for (const [name,failure] of own.slice(0,5)) described.push(await describeCheck(wait.repo,name,failure,run))
+  return {failed:described,inherited}
 }
 
 function compareHead(pull, sha) {

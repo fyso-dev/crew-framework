@@ -181,7 +181,8 @@ function ciCorrection(directory, task, source, { sha, previous, checks }) {
     throw new Error('Pedido: Crew no publicó ese commit en el PR con el pedido ' + previous)
   }
   if (source.head !== sha) throw new Error('Pedido: el commit con la CI en rojo ya no es el head del PR')
-  const stage = ciReturnStage(task.workflow.flow)
+  // The resolved flow has the default maxReturns of a stage that does not set it.
+  const stage = ciReturnStage(resolveWorkflow(task.workflow, { pullRequest: true }).flow)
   if (!stage) throw new Error('Pedido: el flujo no tiene una etapa checks con onRejected para corregir la CI')
   const count = (run.flow?.rejections[stage.id] ?? 0) + 1
   if (count > stage.maxReturns) {

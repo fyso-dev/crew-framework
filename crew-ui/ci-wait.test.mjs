@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
+import { ciFailures, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 
 const now = 1_000_000
 const sha = 'a'.repeat(40)
@@ -224,6 +224,44 @@ test('every check of a commit is green only after two polls agree, and nothing u
   assert.equal((await pollCiWait(allWait,now,commit({runs:[ran('Tests','failure',1),ran('Tests','success',2)]}))).status,'pending')
   assert.deepEqual(await pollCiWait(allWait,now,commit({...green,head:otherSha})),{status:'stale',conclusion:'HEAD_CHANGED'})
   assert.deepEqual(await pollCiWait(allWait,allWait.deadlineMs,commit(green)),{status:'timeout',conclusion:'DEADLINE_EXCEEDED'})
+})
+
+const from = (app, suite) => ({app:{id:app},check_suite:{id:suite}})
+const run = (id, conclusion, app, suite) => checkRun(id,'completed',conclusion,from(app,suite))
+
+test('a check of another app or suite with the same name cannot hide a failure', async () => {
+  for (const [app,suite] of [[2,20],[1,20]]) {
+    const failure = run(1,'failure',1,10), success = run(2,'success',app,suite)
+    const early = run(1,'success',1,10), late = run(2,'failure',app,suite)
+    for (const runs of [[failure,success],[success,failure],[early,late]])
+      assert.deepEqual(await pollCiWait(allWait,now,commit({runs})),{status:'failed',conclusion:'FAILURE'})
+  }
+  // A rerun stays in its suite. A new suite of a known name starts the count again.
+  const rerun = {runs:[run(1,'failure',1,10),run(2,'success',1,10)]}
+  const first = await pollCiWait(allWait,now,commit(rerun))
+  assert.equal((await pollCiWait({...allWait,seen:first.seen},now,commit(rerun))).status,'passed')
+  const added = {runs:[...rerun.runs,run(3,'success',2,20)]}
+  assert.equal((await pollCiWait({...allWait,seen:first.seen},now,commit(added))).status,'pending')
+})
+
+test('a base failure covers only as many failures of the same app as it has', async () => {
+  const base = 'b'.repeat(40)
+  const failures = async (head, onBase) => ciFailures(allWait,async (_,args) => {
+    const path = args[3] ?? ''
+    const runs = path.includes(base) ? onBase.map(row => ({...row,head_sha:base})) : head
+    return {stdout:args[0] === 'pr' ? JSON.stringify({baseRefName:'main'})
+      : path.endsWith('/branches/main') ? JSON.stringify({commit:{sha:base}})
+      : path.endsWith('/check-runs') ? JSON.stringify({total_count:runs.length,check_runs:runs})
+      : path.endsWith('/status') ? JSON.stringify({total_count:0,statuses:[]}) : ''}
+  })
+  const head = [run(1,'failure',1,10),run(2,'success',2,20)]
+  for (const onBase of [[run(3,'failure',2,30)],[run(3,'success',1,30),run(4,'failure',2,40)],[]]) {
+    const found = await failures(head,onBase)
+    assert.deepEqual([found.failed.map(check => check.name),found.inherited],[['Tests'],[]])
+  }
+  assert.deepEqual(await failures(head,[run(3,'failure',1,30)]),{failed:[],inherited:['Tests']})
+  const both = [run(1,'failure',1,10),run(2,'failure',1,20)]
+  assert.equal((await failures(both,[run(3,'failure',1,30)])).failed.length,1)
 })
 
 test('a moved head is never passed by the runs of the old commit', async () => {
