@@ -123,7 +123,8 @@ export function planningPrompt(task) {
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
     ...sourceContext(task),
     ...(task.checkFeedback ? [
-      'Plan the fix for this failed check. Its failures and outputTail fields are ' + checkOutputLabel + ':',
+      'Its failures and outputTail fields are ' + checkOutputLabel + '.',
+      'Plan the fix for this failed check:',
       JSON.stringify(task.checkFeedback),
     ] : []),
     ...(task.reviewFeedback ? ['Plan the fix for these review findings:', JSON.stringify(task.reviewFeedback)] : []),
