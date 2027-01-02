@@ -1130,6 +1130,10 @@ test('the feed starts beside a Factory stage that asks a person or is paused, th
     await writeFile(path,JSON.stringify({...run,status:'running',jobId,timeline:[...run.timeline,{jobId}]}))
     await writeSnapshot(state,{task:'repo-1',attemptId:jobId,action,plan:'Add the change'})
     assert.equal((await flowViews(state)).find(item => item.task === 'repo-1').status,shown)
+    // What the page shows frees nothing: only the receipt that the stage records does.
+    const record = JSON.parse(await readFile(path,'utf8'))
+    await writeFile(path,JSON.stringify({...record,park:{version:1,task:'repo-1',jobId,step:record.step,
+      runId:record.dagu?.runId ?? null,requestId:'flow-1',settled:{checkpoint:'abc'},generation:1,state:'parked'}}))
     const done = await pass()
     assert.deepEqual([done.result,done.ticket],['started',ticket],kind + ' ' + action)
   }

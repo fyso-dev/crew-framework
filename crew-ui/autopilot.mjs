@@ -9,11 +9,12 @@ import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {caseView,causes,chooseCases,parseCase,personCauses,readCases,settleTrials} from './autopilot-cases.mjs'
-import {checkOutputView,factoryView,factoryWait,ownSnapshot,readSnapshot} from './factory-state.mjs'
+import {checkOutputView,factoryView,ownSnapshot,readSnapshot} from './factory-state.mjs'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
-import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,personWait,requireStartSpace,retryFlow,startFlow} from './flows.mjs'
+import {answered,holdsSlot} from './factory-park.mjs'
+import {closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,personWait,requireStartSpace,retryFlow,startFlow} from './flows.mjs'
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {authorizationMissing} from './authorizations.mjs'
@@ -447,7 +448,9 @@ export async function readFlows(state) {
 const shownFlows = (state,flows) => Promise.all(flows.map(async run => {
   if (!['queued','running'].includes(run.status) || run.steps[run.step - 1]?.engine !== 'factory') return run
   // A request that cannot be read leaves the run at work.
-  const wait = personWait(await factoryView(state,run).catch(fallback('autopilot factory view',null)))
+  const view = await factoryView(state,run).catch(fallback('autopilot factory view',null))
+  // An answered run that waits for the slot asks nobody for anything.
+  const wait = !view?.queued && personWait(view)
   return wait ? {...run,...wait,stored:run.status} : run
 }))
 
@@ -1506,7 +1509,7 @@ export async function oneAgentOnly(state,run) {
 export async function agentBusy(state,task) {
   try {
     const others = (await readFlows(state)).filter(run => run.task !== task)
-    if ((await shownFlows(state,others)).some(agentAtWork)) return true
+    if (others.some(holdsSlot)) return true
     return (await listJobs({workspace:dirname(state),state})).some(job => job.autopilot && unfinished(job))
   } catch { return true }
 }
@@ -1514,6 +1517,8 @@ export async function agentBusy(state,task) {
 // Since when a flow waits for the agent slot, or nothing. A CI result waits from when it was recorded; a flow whose
 // agent ended a stage waits from then (`turn`), and only for that attempt.
 function inLineSince(run) {
+  const queued = ['queued','running'].includes(run.status) && answered(run)
+  if (queued) return queued.answeredAt
   if (run.status === 'advancing') return run.turn && run.turn.attemptId === run.jobId ? run.turn.at : undefined
   if (run.status === 'waiting-ci' && run.ciWait?.result)
     return run.timeline?.findLast(event => event.event === 'ci-result' && event.jobId === run.jobId)?.at ?? run.updatedAt
@@ -1536,9 +1541,8 @@ export async function hasTurn(state,run) {
   try {
     const others = (await readFlows(state)).filter(other => other.task !== run.task)
     for (const other of others) {
-      if (!agentAtWork(other) || inLineSince(other)) continue
-      // A stage paused for a person holds no agent.
-      if (!factoryWait(await factoryView(state,other))) return busy()
+      // A parked stage holds no agent.
+      if (holdsSlot(other) && !inLineSince(other)) return busy()
     }
     if ((await listJobs({workspace:dirname(state),state})).some(job => job.autopilot && unfinished(job))) return busy()
     const since = inLineSince(run) ?? ''
@@ -1806,7 +1810,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     // A flow that waited for CI may have gone on since the decision.
     const later = () => { cache.at = 0; log('otro flujo volvió a trabajar, se espera'); memory.view.now = null }
-    if ((await shownFlows(state,await readFlows(state))).some(agentAtWork)) return later()
+    if ((await readFlows(state)).some(holdsSlot)) return later()
     // Said once while it lasts: every pass comes back to the same action until there is room.
     const short = error => {
       if (!memory.lowDisk) log(error.message)
@@ -1854,7 +1858,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         // Under the claim of the task too: a person's stop is seen here, or comes once the job exists and ends it.
         const job = await withTaskClaim(state,':reserve',() => withTaskClaim(state,action.task,async () => {
           const flows = await readFlows(state)
-          if ((await shownFlows(state,flows)).some(agentAtWork) || !stillBlocked(flows,key,action.attemptId))
+          if (flows.some(holdsSlot) || !stillBlocked(flows,key,action.attemptId))
             throw Object.assign(Error('Another flow is working'),{code:'busy',turn:true})
           return api.submitJob({...options,text:'Piloto automático: destraba la tarea ' + key + '.',scope:'thread',autopilot:key,queueOnly:true})
         })).catch(error => { if (error.code === 'busy') error.turn = true; throw error })

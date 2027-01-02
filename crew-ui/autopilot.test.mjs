@@ -1499,6 +1499,11 @@ test('a paused Factory stage asks for a person once, frees the slot and is clear
   assert.deepEqual(p.asked,[])
   assert.equal(await agentBusy(p.state,'app-2'),true)
   await offer('resume')
+  // The pause that the page shows frees nothing until the stage records that nothing of it runs.
+  assert.equal(await agentBusy(p.state,'app-2'),true)
+  const parked = {...run,park:{version:1,task:'app-1',jobId,step:1,runId:run.dagu?.runId ?? null,requestId:'flow-1',
+    settled:{checkpoint:'abc'},generation:1,state:'parked'}}
+  await p.save('app-1',parked)
   assert.equal(await agentBusy(p.state,'app-2'),false)
   p.later(); await p.tick()
   assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','app-2']])

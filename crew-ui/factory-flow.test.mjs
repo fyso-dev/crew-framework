@@ -14,6 +14,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {writeFakeCli} from '../factory/test-support/fake-cli.js'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
+import {agentBusy} from './autopilot.mjs'
 import {baseChecksFailed} from './base-checks.mjs'
 import {advanceCiWaits, advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
@@ -103,7 +104,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   })
   const view = async () => (await flowViews(state))[0]
   return {
-    root, workspace, state, env, git, view, until, stuck,
+    root, workspace, state, env, git, view, until, stuck, pids,
     core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
@@ -367,6 +368,71 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
+for (const pause of ['check-environment','provider-error']) test('a ' + pause + ' pause gives up the slot, and its resume waits while another agent works',async t => {
+  const p = await project(t)
+  const broken = join(p.root,pause === 'provider-error' ? 'review-refused' : 'offline')
+  if (pause === 'check-environment') await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e','if (require("node:fs").existsSync(' + JSON.stringify(broken) + ')) { console.error("npm error code ENOTCACHED"); process.exit(1) }']]}}))
+  const record = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  await startFlow({workspace:p.workspace,state:p.state,flow:'delivery',task,prompt:'Add the item to the list',alone:true})
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  // The plan that waits for a person holds no agent.
+  assert.equal(await agentBusy(p.state,'other'),false)
+  await writeFile(broken,'')
+  await p.decide(approval,'approve')
+  const paused = await p.offers('resume')
+  const {park} = await record()
+  assert.deepEqual([park.state,park.generation],['parked',2])
+  assert.equal(await agentBusy(p.state,'other'),false)
+
+  const other = join(p.state,'flows','other-1.json')
+  await writeFile(other,JSON.stringify({task:'other-1',status:'running',jobId:'other',step:1,alone:true,timeline:[],
+    steps:[{status:'dev',agent:'developer'}]}))
+  await rm(broken)
+  const before = (await p.agents()).length
+  await p.decide(paused,'resume')
+  const waiting = await p.until(async () => {
+    const [run] = await flowViews(p.state,{task})
+    return run.factory.queued && run
+  },'the resume to wait for the slot')
+  assert.deepEqual([waiting.status,waiting.reason],['paused','Respuesta guardada; espera el turno del agente'])
+  await delay(3000)
+  assert.equal((await p.agents()).length,before)
+  assert.equal((await record()).park.state,'parked')
+  // It is in line, so nothing new starts ahead of it.
+  assert.equal(await agentBusy(p.state,'third'),true)
+
+  await rm(other)
+  const done = await p.settle()
+  assert.equal(done.factory.id,paused.factory.id)
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n')
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+  assert.equal((await record()).park.state,'dispatched')
+})
+
+test('a dead stage keeps the slot until nothing of its process group is left',async t => {
+  const p = await project(t)
+  await p.start()
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  await writeFile(join(p.root,'hold'),'')
+  await p.decide(approval,'approve')
+  await p.offers('pause')
+  const [pid] = p.pids
+  // Only the runner dies: the stage it started is still there.
+  process.kill(pid,'SIGKILL')
+  await delay(1000)
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'running')
+  assert.equal(await agentBusy(p.state,'other'),true)
+  process.kill(-pid,'SIGKILL')
+  await p.until(async () => {
+    await advanceFlows(p.state)
+    return (await p.view()).status === 'blocked'
+  },'the run to block once its group is gone')
 })
 
 test('a worker that changes nothing after a failed check explains it on the page, and Reanudar launches no worker', async t => {

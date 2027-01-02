@@ -15,7 +15,7 @@ import {fetchBoardItems, fetchDeliveryPullRequest, fetchOpenPullRequests} from '
 import {designMessage} from './design-messages.mjs'
 import {etendoCheckout, etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
-import {agentAtWork, flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
+import {flowSpec, flowTemplates, flowViews, otherAtWork, taskBusy} from './flows.mjs'
 import {ticketPattern, writeJson} from './operator.mjs'
 import {git} from './placement.mjs'
 import {repositoryDefinitions} from './repository-plan.mjs'
@@ -221,7 +221,7 @@ function autopilotGuard(state) {
 
 const identity = run => run.dagu?.runId ?? run.sessionId
 const unfinished = run => run.status !== 'completed'
-const waitsForPerson = run => ['approval','paused','blocked','waiting-human','stopped'].includes(run.status)
+const waitsForPerson = run => !run.factory?.queued && ['approval','paused','blocked','waiting-human','stopped'].includes(run.status)
 const pullUrl = (repository, number) => `https://github.com/${repository}/pull/${number}`
 
 /** What Factory recorded for this run on this pull request, or {} when the record is of another run or another one. */
@@ -565,7 +565,9 @@ async function withdraw(state, data, result) {
  * anything is checked or created; the reservation of the run asks again.
  */
 async function anotherAtWork({state,now}, ticket) {
-  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item))
+  const other = await otherAtWork(state,ticket)
+  // Only what the wait says comes from what the run shows.
+  const [run] = other ? await flowViews(state,{task:other.task}) : []
   return run ? holding(state,run,now,{ticket:run.task}) : null
 }
 

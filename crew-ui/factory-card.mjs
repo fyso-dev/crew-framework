@@ -198,7 +198,7 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
     box.append(element('p','Archivos cambiados · ' + factory.changedFiles.join(', ')))
   if (showPlan && factory.plan) box.append(factoryPlan(factory,element))
   const key = factory.id + ':' + factory.digest
-  const feedback = element('span',factory.deciding ? 'Decisión enviada. La etapa la está aplicando.' : factoryFeedback.get(key) ?? '')
+  const feedback = element('span',factory.queued ? 'Respuesta guardada; espera el turno del agente.' : factory.deciding ? 'Decisión enviada. La etapa la está aplicando.' : factoryFeedback.get(key) ?? '')
   feedback.setAttribute('role','status')
   if (!factory.decisions.length) {
     if (feedback.textContent) box.append(feedback)

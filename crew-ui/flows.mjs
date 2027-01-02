@@ -42,7 +42,9 @@ import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, pl
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity, sameProcess } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
-import { factoryView, factoryWait, readSnapshot, saveDecision } from './factory-state.mjs'
+import { factoryDirectory, factoryView, factoryWait, readSnapshot, saveDecision } from './factory-state.mjs'
+import { agentAtWork, holdsSlot, launching, validPark } from './factory-park.mjs'
+import { requestGroupsAlive } from '../factory/src/request.js'
 import {fallback} from './log-once.mjs'
 import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
 import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
@@ -516,11 +518,13 @@ const factoryPlanReady = 'Crew Factory plan waits for approval'
 const factoryNoChange = 'Crew Factory found nothing to change and waits for a decision'
 const factoryPaused = 'Crew Factory está en pausa y espera que la reanudes.'
 
+const factoryQueued = 'Respuesta guardada; espera el turno del agente'
+
 /** The status and reason a run shows while its Factory stage waits for a person. Never written to its record. */
 export function personWait(factory) {
   const status = factoryWait(factory)
   if (!status) return undefined
-  return {status,reason:status === 'paused' ? factory.reason || factoryPaused :
+  return {status,reason:factory.queued ? factoryQueued : status === 'paused' ? factory.reason || factoryPaused :
     factory.decisions.includes('accept') ? factoryNoChange : factoryPlanReady}
 }
 
@@ -657,12 +661,99 @@ const interactiveEnding = 'End your turn with exactly one final line: CREW_RESUL
 // A new conversation of the interactive stage continues from what was already asked and answered.
 const hasConversation = run => Boolean(run.timeline?.some(event => event.event === 'waiting-human'))
 
-// An agent is at work, or about to be. A flow that waits for CI or for a person has none.
-export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
-// A Factory stage that asks a person or is paused is not at work.
-async function otherAtWork(state,task) {
-  for (const run of await runs(state))
-    if (run.task !== task && agentAtWork(run) && !factoryWait(await factoryView(state,run))) return run
+export { agentAtWork }
+/** The flow of another task that holds the agent slot, as its record says. */
+export async function otherAtWork(state,task) {
+  return (await runs(state)).find(run => run.task !== task && holdsSlot(run))
+}
+
+// The park record of a Factory stage (factory-park.mjs). Only its wrapper calls these; each takes the task claim, so a
+// `busy` error always means: try again.
+const parkable = (run,attemptId) => run?.jobId === attemptId && ['queued','running'].includes(run.status)
+const changePark = (state,task,attemptId,change) => withTaskClaim(state,task,async () => {
+  const run = await read(file(state,task))
+  if (!parkable(run,attemptId)) return null
+  const result = await change(run,validPark(run))
+  if (result) await writeRun(state,run)
+  return result
+})
+
+/** Records a settled pause, which gives up the slot. The same pause keeps its generation and any answer. */
+export async function parkFactory(state,{task,attemptId,requestId,settled}) {
+  let kept
+  return await changePark(state,task,attemptId,(run,park) => {
+    if (park?.state === 'parked' && park.requestId === requestId && same(park.settled,settled)) {
+      kept = park
+      return null
+    }
+    const parkedAt = new Date().toISOString()
+    run.park = {version:1,stateRoot:state,task,runId:run.dagu?.runId ?? null,step:run.step,jobId:run.jobId,requestId,
+      settled,generation:(park?.generation ?? 0) + 1,state:'parked',parkedAt}
+    return run.park
+  }) ?? kept ?? null
+}
+
+/** The pause ended some other way than by a dispatch of this stage: the run counts for the slot again. */
+export const unparkFactory = (state,{task,attemptId}) => changePark(state,task,attemptId,(run,park) =>
+  park?.state === 'parked' ? Object.assign(park,{state:'dispatched'}) : null)
+
+/** Forgets an answer the stage did not take. */
+export const dropFactoryAnswer = (state,{task,attemptId}) => changePark(state,task,attemptId,(run,park) => {
+  if (park?.state !== 'parked' || !park.answeredAt) return null
+  delete park.answeredAt
+  delete park.waiting
+  return park
+})
+
+/**
+ * Takes the slot back for an answered pause, before anything is launched. `receipt` reads the core's settled receipt
+ * again. The dispatch id, or null when it is not this pause's turn: the answer stays for a later try.
+ */
+export async function reserveFactory(state,{task,attemptId,generation,receipt}) {
+  const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
+  return withTaskClaim(state,task,async () => {
+    const settled = await receipt()
+    return withTaskClaim(state,':reserve',async () => {
+      const run = await read(file(state,task))
+      const park = parkable(run,attemptId) && validPark(run)
+      if (park?.state !== 'parked' || park.generation !== generation || !same(park.settled,settled)) return null
+      // Projects that run in parallel reserve at once, unless a run that wants to be alone holds the slot.
+      const single = run.alone || await oneAgentOnly(state,run) ||
+        (await runs(state)).some(other => other.task !== task && other.alone && holdsSlot(other))
+      if (single && !await hasTurn(state,run)) {
+        if (!park.waiting) {
+          park.waiting = true
+          await writeRun(state,run)
+        }
+        return null
+      }
+      delete park.waiting
+      Object.assign(park,{state:'reserved',dispatchId:randomUUID(),reservedAt:new Date().toISOString()})
+      await writeRun(state,run)
+      return park.dispatchId
+    })
+  })
+}
+
+export async function dispatchedFactory(state,{task,attemptId,dispatchId,pid}) {
+  const started = (await processIdentity(pid))?.started ?? null
+  return changePark(state,task,attemptId,(run,park) => park?.state === 'reserved' && park.dispatchId === dispatchId ?
+    Object.assign(park,{state:'dispatched',child:{pid,started},dispatchedAt:new Date().toISOString()}) : null)
+}
+
+// A dead Factory stage frees the slot only once nothing of it can still run: its process group and the core's.
+async function factoryGone(state,run,launch,identity) {
+  if (run.steps[run.step-1].engine !== 'factory') return true
+  try {
+    if (!await processGone(launch,{identity})) return false
+    const snapshot = await readSnapshot(state,run.task)
+    // The stage publishes before it starts the core.
+    if (snapshot?.attemptId !== run.jobId) return true
+    return !await requestGroupsAlive(await factoryDirectory(state,run),snapshot.id)
+  } catch (error) {
+    logError('could not prove that the Factory stage of ' + run.task + ' ended',error)
+    return false
+  }
 }
 // The autopilot and the feed ask for this, and read `turn`: nothing was tried. `task` is the flow at work.
 const anotherWorking = other =>
@@ -844,6 +935,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         delete run.limit
         // A decision belongs to the attempt it answered.
         delete run.noChange
+        delete run.park
         delete run.ciResume
         if (ciResume) run.ciResume = ciResume
         else delete run.ciWait
@@ -1112,6 +1204,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       const {run, current} = await draftRun(state, {spec, steps, after, localStages, policy, board},
         {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
+      if (alone) run.alone = true
       requireOwnSession(state,run)
       await requireIdle(state,run)
       checkPrompts(state, run, spec)
@@ -1326,7 +1419,7 @@ async function relaunchedRun(state,run,{change,from,handoff,current,of,instructi
   for (const key of ['returnRule','localStages','planPattern','plan'])
     if (next[key] === undefined) delete next[key]
   // mergedOutside (#168) would end the flow after one stage.
-  for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','noChange','smallFix',
+  for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','noChange','smallFix','park',
     'approval','grant','ciWait','ciResume','humanWait','humanResume','roundResume','retryAuthorization','publishError'])
     delete next[field]
   if (from < run.step) delete next.evidence
@@ -1416,6 +1509,13 @@ export async function decideFactory({state,task,attemptId,id,digest,decision,com
     if (person) run.timeline.at(-1).person = person
     // Only this person's decision on this attempt lets the flow end without changes.
     if (decision === 'accept') run.noChange = {jobId:run.jobId,evidence:shown.noChange?.evidence ?? '',...(person ? {by:person} : {})}
+    // A parked stage waits in line from its answer, if that launches an agent again.
+    const park = validPark(run)
+    if (park?.state === 'parked') {
+      delete park.waiting
+      if (launching.includes(decision)) park.answeredAt = new Date().toISOString()
+      else delete park.answeredAt
+    }
     await writeRun(state,run)
     await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
     return {task,decision}
@@ -1664,7 +1764,11 @@ async function check(state, run, identity = processIdentity) {
     receipt = await stageReceipt(state,run,job)
     if (receipt.error) return stop(state,run,receipt.error)
   }
-  if (receipt.exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
+  if (receipt.exit?.status !== 'success') {
+    // Until then the run keeps the slot, and the next pass looks again.
+    if (!await factoryGone(state,run,launch,identity)) return
+    return stop(state,run,'No verified successful stage exit')
+  }
   return acceptOutput(state,run,receipt)
 }
 

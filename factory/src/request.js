@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -13,7 +13,7 @@ import { IssueScopeError, resolveFiles } from './issue-scope.js'
 import { isClaudeReportedModel } from './usage.js'
 import { readOnlyRole, resolveWorkflow } from './workflow.js'
 import { describeFlow } from './flow.js'
-import { stopOrphan } from './process-group.js'
+import { groupAlive, stopOrphan } from './process-group.js'
 import { ProviderError } from './provider-error.js'
 import { publicationStatus } from './publication.js'
 import { ciReturnStage, pullRequestContract, readPullRequest } from './pull-request.js'
@@ -337,6 +337,43 @@ function validation(run) {
   return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed, ...(pushed && prePush && { prePush }) }
 }
 
+// Every process group a request or its run recorded: the scope agent's and the worker's.
+const recordedGroups = (directory, id) => [
+  runState(requestDirectory(directory), id).read()?.group, runState(directory, id).read()?.group,
+].filter(Boolean)
+
+/** Whether a process of the request may still be running. It throws when that cannot be read. */
+export async function requestGroupsAlive(directory, id) {
+  for (const group of recordedGroups(directory, id)) if (await groupAlive(group)) return true
+  return false
+}
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// The receipt of a pause that holds no process: nothing executes it until a person answers. Any doubt gives null.
+async function settledReceipt(directory, id, request, run, status) {
+  if (status !== 'paused' && status !== 'awaiting-approval') return null
+  try {
+    const requests = requestDirectory(directory)
+    if (await ownerIsLive(requests, id) || (run && await ownerIsLive(directory, id))) return null
+    if (await requestGroupsAlive(directory, id)) return null
+    const { checkpoint, attempt = 0, outcome } = run ?? {}
+    if (checkpoint?.reservation &&
+        runState(directory, id).workerStatus(checkpoint.attempt, attempt, checkpoint.reservation).status === 'launching') return null
+    return {
+      phase: status,
+      reason: run ? outcome?.reason ?? outcome?.type ?? null : 'provider-error',
+      attempt,
+      stage: checkpoint?.stage ?? null,
+      candidate: outcome?.candidate?.digest ?? run?.environmentCheck?.digest ?? checkpoint?.evidence?.candidate?.digest ??
+        run?.flow?.checked?.candidate?.digest ?? null,
+      checkpoint: hash(run ? [checkpoint, run.flow, outcome, run.plan, run.workerAttempts] : [request.goal, request.reason, request.time]),
+    }
+  } catch {
+    return null
+  }
+}
+
 export async function readRequests(directory, id) {
   const requests = requestDirectory(directory)
   const known = runIds(requests)
@@ -363,6 +400,7 @@ export async function readRequests(directory, id) {
       }),
       ...(id !== undefined && {
         goal: request.goal, files: request.files ?? null, criteria: request.criteria ?? null, plan: shownPlan(run),
+        settled: await settledReceipt(directory, name, request, run, status),
       }),
       ...(status === 'awaiting-approval' && { next: 'Una persona debe revisar los archivos y el plan, y ejecutar: crew approve ' + name }),
     })
