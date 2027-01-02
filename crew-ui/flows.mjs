@@ -651,12 +651,13 @@ const hasConversation = run => Boolean(run.timeline?.some(event => event.event =
 
 // An agent is at work, or about to be. A flow that waits for CI or for a person has none.
 export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
-// With `besideQuestions`, a Factory stage that asks a person is not at work: its process is alive and its record says
-// running, but flowViews shows it as pending approval.
+// With `besideQuestions`, a Factory stage that asks a person or is paused is not at work: its process is alive and its
+// record says running, but only a person can move it.
 async function otherAtWork(state,task,besideQuestions) {
   for (const run of await runs(state)) {
     if (run.task === task || !agentAtWork(run)) continue
-    if (besideQuestions && waitsForPerson(await factoryView(state,run))) continue
+    const factory = besideQuestions ? await factoryView(state,run) : null
+    if (waitsForPerson(factory) || factory?.decisions.includes('resume')) continue
     return run
   }
 }

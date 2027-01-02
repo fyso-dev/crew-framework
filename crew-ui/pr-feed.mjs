@@ -562,7 +562,9 @@ async function withdraw(state, data, result) {
  * anything is checked or created; the reservation of the run asks again.
  */
 async function anotherAtWork({state,now}, ticket) {
-  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item))
+  // A paused Factory stage keeps saying it runs, and waits for a person.
+  const run = (await flowViews(state)).find(item => item.task !== ticket && agentAtWork(item) &&
+    !item.factory?.decisions?.includes('resume'))
   return run ? holding(state,run,now,{ticket:run.task}) : null
 }
 
