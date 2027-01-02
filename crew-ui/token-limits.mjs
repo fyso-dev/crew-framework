@@ -10,7 +10,9 @@ export const sessionCapReason = 'Session input cap exceeded'
 export const ticketBudgetReason = 'Ticket token budget exceeded'
 export const limitReasons = [sessionCapReason, ticketBudgetReason]
 
-const keys = ['sessionInputTokens', 'ticketTokens', 'ticketMedianRatio', 'commandOutputChars']
+// minFreeGb is the free disk space a start needs: it limits no tokens and changes nothing in a launch.
+const keys = ['sessionInputTokens', 'ticketTokens', 'ticketMedianRatio', 'commandOutputChars', 'minFreeGb']
+const decimals = ['ticketMedianRatio', 'minFreeGb']
 // What Claude Code accepts for bashOutputMaxChars.
 const outputChars = [4000, 128000]
 // Claude Code raises a smaller window to the minimum. The maximum is its own default on 1M models.
@@ -22,7 +24,7 @@ const proposalDays = 14
 export function parseLimits(limits) {
   if (limits === undefined) return null
   if (!limits || typeof limits !== 'object' || Array.isArray(limits) || Object.entries(limits).some(([key, value]) =>
-    !keys.includes(key) || !(key === 'ticketMedianRatio' ? Number.isFinite(value) : Number.isSafeInteger(value)) || value <= 0))
+    !keys.includes(key) || !(decimals.includes(key) ?Number.isFinite(value) : Number.isSafeInteger(value)) || value <= 0))
     throw Error('Invalid workflow limits')
   const {commandOutputChars: chars} = limits
   if (chars !== undefined && (chars < outputChars[0] || chars > outputChars[1])) throw Error('Invalid workflow limits')

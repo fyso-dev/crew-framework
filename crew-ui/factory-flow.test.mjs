@@ -215,6 +215,26 @@ test('a base that fails its checks blocks the stage before any agent runs', asyn
   assert.doesNotMatch(p.git('worktree','list'),/crew-(base-checks|factory-stage)/)
 })
 
+test('a Factory stage without enough disk blocks before any checkout, and the project limit reaches the core', async t => {
+  const p = await project(t)
+  const limit = minFreeGb => writeFile(join(p.state,'workflow.json'),JSON.stringify({limits:{minFreeGb}}))
+  await p.start()
+  await limit(1e9)
+  await p.dispatch()
+  const blocked = await p.settle()
+  assert.deepEqual([blocked.status,blocked.canRetry],['blocked',true])
+  assert.match(await readFile(join(p.state,'flows',task + '.json'),'utf8'),/No hay espacio libre suficiente/)
+  await assert.rejects(p.agents(),{code:'ENOENT'})
+  assert.doesNotMatch(p.git('worktree','list'),/crew-(base-checks|factory-stage)/)
+
+  // The project's limit replaces the inherited one, which the core would otherwise refuse with.
+  await limit(0.000001)
+  p.env.CREW_MIN_FREE_GB = '1000000000'
+  await retryFlow({state:p.state,task,attemptId:blocked.attemptId,source:'ui'})
+  await p.dispatch()
+  await p.offers('approve')
+})
+
 test('a rejected plan stops the stage, and its retry starts from the comment and the uncommitted work', async t => {
   const p = await project(t)
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')

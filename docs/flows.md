@@ -528,6 +528,18 @@ Every `blocked` event of the timeline has a `blockCode` and a `blockedOn`, which
 
 An error while Crew checks or advances a flow can be passing: too many open files, a busy resource, a `ps` or `git` command that did not answer in time. Crew leaves the flow as it is and tries again after 5, 15, 30, 60 and 120 seconds. If the error is still there, or is of any other kind, the flow blocks with `Could not verify stage or transition`, and the timeline entry carries the error message as `cause`, redacted and without a stack. **Historial** shows it. The server log gets the message and stack of each failure. The retry count is kept in memory, so a server restart starts it again. A retry reads the state on disk and never repeats a reserved attempt: a stage that fails while it is being published blocks at once.
 
+## Free disk space
+
+With `limits.minFreeGb` in `.crew/workflow.json`, nothing starts while there is less free space than that, in GB of 1024³ bytes. Decimals are allowed. It is off until you add it. Upgrade Crew first, as with the [token limits](#token-limits) below.
+
+```json
+{"limits": {"minFreeGb": 6}}
+```
+
+Crew checks the volume that holds `.crew` and the one of the temporary directory, and takes the lower. A space it cannot measure counts as not enough. The refusal gives the free space, the minimum, what is missing and the command that frees space, [`crew-factory clean`](../factory/README.md).
+
+It applies when a flow starts, with `crew start` or in the dashboard, when a person or an agent retries or relaunches it, and when the [autopilot](autopilot.md) starts or restarts one. A refused start writes nothing, and for the autopilot it is not an attempt. A [Factory stage](#running-a-stage-with-crew-factory) checks again before its base checks and ends `BLOCKED`, ready to retry; the project's minimum replaces `CREW_MIN_FREE_GB` there. A flow that is already running goes on to its next stage, and reading a verified result after a lost exit needs no space.
+
 ## Token limits
 
 A project can cap the context of a session and the tokens of a ticket with the optional `limits` key of `.crew/workflow.json`. Every setting is off until you add it. Upgrade Crew first: an older version rejects the unknown key and disables status editing.

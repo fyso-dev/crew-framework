@@ -61,6 +61,12 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   await assert.rejects(startEtendoTicket(options),/control quick de schema-forge.*--prefer-offline/)
   await assert.rejects(readFile(join(workspace,'invocations')),{code:'ENOENT'},'no worktree for a policy that cannot run')
   await writeFile(join(state,'factory.json'),JSON.stringify(factory))
+  const settings = await readFile(join(state,'workflow.json'),'utf8').catch(() => '{}')
+  await writeFile(join(state,'workflow.json'),JSON.stringify({...JSON.parse(settings),limits:{minFreeGb:1e9}}))
+  await assert.rejects(crew(workspace,'start',ticket,'--repo','schema-forge','--prompt',options.prompt),
+    error => /No hay espacio libre suficiente.*faltan/.test(error.stderr))
+  await assert.rejects(readFile(join(workspace,'invocations')),{code:'ENOENT'},'no worktree without disk space')
+  await writeFile(join(state,'workflow.json'),settings)
   const started = await startEtendoTicket(options)
   assert.equal(started.task,ticket)
   assert.equal(started.factoryRepository,'schema-forge')

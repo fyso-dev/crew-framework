@@ -486,6 +486,43 @@ test('a card moved between the read and the write is left alone', async t => {
   assert.equal(p.board.writes.length,0)
 })
 
+test('too little disk uses no attempt and is said once, and a restart keeps its flow', async t => {
+  const p = await setup(t,{maxAttempts:10})
+  const limit = minFreeGb => writeFile(join(p.state,'workflow.json'),JSON.stringify(minFreeGb ? {limits:{minFreeGb}} : {}))
+  const said = async () => (await memory(p.state)).log.filter(entry => /No hay espacio libre/.test(JSON.stringify(entry))).length
+  p.board.card('issue',1,'Dev')
+  await limit(1e9)
+  await p.tick(); p.later(); await p.tick()
+  assert.deepEqual(p.asked,[])
+  assert.deepEqual(Object.values((await memory(p.state)).totals),[])
+  assert.match((await memory(p.state)).failed.message,/app-1: No hay espacio libre suficiente.*faltan/)
+  assert.equal(await said(),1)
+
+  // The retry itself refuses: the flow decides, and the autopilot takes no attempt for it.
+  await limit()
+  await p.save('app-1',runFile(p.state,'app-1'))
+  p.later(); await p.tick()
+  Object.assign(p.jobs[0],{status:'done',answer:'Listo.\nCREW_ACTION: DONE'})
+  const retry = p.api.retryFlow
+  p.api.retryFlow = async () => { throw Object.assign(Error('No hay espacio libre suficiente'),{code:'low_disk'}) }
+  const spent = (await memory(p.state)).totals['app-1']
+  p.later(); await p.tick()
+  assert.equal((await memory(p.state)).totals['app-1'],spent)
+  p.api.retryFlow = retry
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.at(-1),['retry','app-1','autopilot'])
+
+  await p.save('app-1',{...await p.load('app-1'),status:'blocked',reason:'CREW_RESULT: BLOCKED',jobId:randomUUID()})
+  await limit(1e9)
+  const before = p.asked.length
+  p.later(); await p.tick()
+  assert.equal(p.asked.length,before)
+  assert.equal((await p.load('app-1')).status,'blocked')
+  await limit()
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.slice(-2).map(a => a[0]),['discard','start'])
+})
+
 test('a blocked stage gets one unblock job, then a retry, then a restart, then a person', async t => {
   const p = await setup(t,{maxAttempts:10})
   const card = p.board.card('issue',1,'Dev')

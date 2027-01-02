@@ -3,7 +3,8 @@
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {constants} from 'node:fs'
-import {access, lstat, mkdir, open, readdir, realpath, statfs} from 'node:fs/promises'
+import {access, lstat, mkdir, open, readdir, realpath} from 'node:fs/promises'
+import {freeBytes as volumeFreeBytes} from '../factory/src/disk-space.js'
 import {delimiter, dirname, isAbsolute, join, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
@@ -915,11 +916,7 @@ export async function noteFailure(state, message, notify) {
     await save(state,noticesPath(state),{...notices,told:[...notices.told,id].slice(-50)})
 }
 
-async function worktreeSpace(workspace) {
-  const info = await statfs(join(workspace,'worktrees'))
-    .catch(error => { if (error.code !== 'ENOENT') throw error; return statfs(workspace) })
-  return info.bavail * info.bsize
-}
+const worktreeSpace = workspace => volumeFreeBytes(join(workspace,'worktrees'))
 
 /**
  * result: busy, autopilot-on, in-progress, needs-person, started, failed, refused or nothing. `settled` says how the

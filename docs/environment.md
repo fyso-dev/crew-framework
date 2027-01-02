@@ -59,6 +59,12 @@ All three are needed to use an [external Dagu](dagu.md#external-dagu). Without t
 | `CREW_WEBHOOK_SECRET` | none | Secret for the optional [GitHub webhook receiver](webhooks.md); 32–512 bytes. Never a GitHub API token. |
 | `CREW_WEBHOOK_*` | none | Alternative secret name explicitly selected by the trusted local receiver configuration. The receiver removes these names from its environment before dispatching work. |
 
+### Crew Factory disk space
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CREW_MIN_FREE_GB` | none | Number above zero. `crew-factory` starts, approves and resumes nothing with less free space than this, in GB of 1024³ bytes, on the volume of the repository or of the temporary directory. A [Factory stage](flows.md#free-disk-space) of a project with `limits.minFreeGb` uses that value. |
+
 ### Crew Factory provider retries
 
 | Variable | Default | Effect |

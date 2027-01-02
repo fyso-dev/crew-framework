@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { proposeReadOnly } from './codex.js'
+import { requireFactorySpace } from './disk-space.js'
 import { hasEvents, ownerIsLive, runIds } from './events.js'
 import { controlCommands } from './engine.js'
 import { taskPolicy } from './inbox.js'
@@ -147,6 +148,7 @@ export async function startPullRequest({ directory, root, policy, id, number, ag
   validateId(id)
   if (!policy.pullRequest) throw new Error('Pedido: la política no define task.pullRequest')
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('Pedido: --pull-request requiere el número del PR')
+  requireFactorySpace(root)
   const store = runState(requestDirectory(directory), id)
   return store.withOwner(async () => {
     await claimRequest(directory, root, id, store)
@@ -186,6 +188,7 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
   validateId(id)
   if (policy.pullRequest) throw new Error('Pedido: esta política valida PR existentes; usá --pull-request <número>')
   goal = validateGoal(goal)
+  requireFactorySpace(root)
   const store = runState(requestDirectory(directory), id)
   return store.withOwner(async () => {
     await claimRequest(directory, root, id, store)

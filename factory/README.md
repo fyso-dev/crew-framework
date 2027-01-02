@@ -317,6 +317,18 @@ Al retomar una implementación o verificación interrumpida, normalmente hace fa
 
 Si se interrumpió la verificación o el worker de reparación quedó pausado o interrumpido en `executing`, `crew resume` vuelve a comparar el candidato con el asociado al fallo de control pendiente, siempre que el fallo aún no sea repetido y corresponda a la misma base. Esto incluye una pausa `scope` que conservó el diagnóstico en `executing`. Crew comprueba el alcance y el presupuesto antes de comparar. Si el candidato coincide y queda presupuesto, puede relanzar el worker. Si se agotó `maxAttempts`, rechaza la reanudación sin registrar `candidate-changed`. Si supera esas comprobaciones y detecta un cambio en el candidato, descarta el diagnóstico pendiente y pausa con `candidate-changed`. Reemplazar un archivo por otro de idéntico contenido también puede disparar esa pausa por un cambio de metadatos. Ejecutá otro `crew resume <id>` explícito con presupuesto disponible para lanzar el worker y volver a verificar.
 
+## Espacio en disco
+
+Con `CREW_MIN_FREE_GB` definido, Factory no crea ni retoma nada si hay menos espacio libre que ese número de GB (de 1024³ bytes) en el volumen del repositorio o en el del directorio temporal. Vale para `run`, `request`, `pr`, `approve`, `resume` y `queue run`: una tarea de la cola queda lista, no fallida. El mensaje dice cuánto hay, cuánto falta y cómo liberar espacio. Sin la variable no se mide nada.
+
+```sh
+crew-factory clean              # muestra qué se puede borrar y cuánto ocupa
+crew-factory clean watch-help   # lo mismo para una ejecución
+crew-factory clean --yes        # borra
+```
+
+`clean` borra solamente directorios `node_modules` que Git ignora, sin archivos versionados, dentro de los worktrees de ejecuciones pausadas, interrumpidas, fallidas, completadas o en revisión, incluidos los de sus bloques. No toca cambios, ramas, worktrees ni registros, y no sigue ni borra enlaces simbólicos. Omite, con el motivo, las ejecuciones en curso, las que esperan aprobación, las que tienen un supervisor o procesos activos, las que tienen una publicación pendiente o bloqueada y las que no tienen un worktree verificable. Al retomar una ejecución limpiada, `task.setup` vuelve a correr; sin `task.setup`, sus controles tienen que instalar las dependencias.
+
 ## Revisar un resultado local
 
 Para aprobar o despachar, Crew coteja el contrato y el worktree con el recibo inicial. Si el archivo del recibo falta o tiene JSON inválido, exige los eventos originales `plan` y `workspace`, con evidencia independiente de la ruta, la rama y la base. Un historial legado sin evidencia de la base original impide el despacho.
