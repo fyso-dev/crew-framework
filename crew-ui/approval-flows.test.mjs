@@ -133,6 +133,15 @@ for (const problem of ['unknown action','failed exit','mixed success','extra fie
   await assert.rejects(p.history(),{code:'ENOENT'})
 })
 
+for (const result of ['OK','BLOCKED']) test('a request followed by a repeated '+result+' is not lost',async t=>{
+  const p = await fixture(t,[dev,review],false)
+  const first = p.request().replace('BLOCKED',result)
+  const state = await p.tick(first+'\nThe background command finished.\nCREW_RESULT: '+result)
+  assert.deepEqual([state.status,state.step],result === 'OK' ? ['blocked',1] : ['approval',1])
+  if (result === 'OK') assert.equal(state.reason,'Invalid approval request')
+  assert.deepEqual(p.dagu.mutations,[])
+})
+
 test('an approved attempt cannot advance after a HEAD change or reuse its old grant',async t=>{
   const p = await fixture(t)
   const wait = await p.tick()

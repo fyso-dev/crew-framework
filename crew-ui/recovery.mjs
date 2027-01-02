@@ -21,7 +21,7 @@ import {
 } from './operator.mjs'
 import { launch } from './launch.mjs'
 import { git, launchTarget, nativeClaudeCwd, nativeTranscript, readRunCwds, sessionPlacement, within, claudeProjectsRoot } from './placement.mjs'
-import { processesForSession, processIdentity, sameProcess, stopRecordedProcess } from './processes.mjs'
+import { processesForSession, processIdentity, recordedProcessState, stopRecordedProcess } from './processes.mjs'
 import { ticketRepoDirs } from './ticket-settings.mjs'
 import { bounded, redact } from './redact.mjs'
 import {fallback, logOnce} from './log-once.mjs'
@@ -133,7 +133,8 @@ async function targetConflicts(target, tracked, untracked, source) {
 }
 
 /** Everything that decides what a relocation would do. Pure inspection: no signal, no write, no checkout change. */
-export async function gatherPlan({workspace, state, ticket, sessionId, claudeRoot = claudeProjectsRoot(), env = process.env, feedIds = []}) {
+export async function gatherPlan({workspace, state, ticket, sessionId, claudeRoot = claudeProjectsRoot(), env = process.env, feedIds = [],
+  identity = processIdentity, sessionProcesses = processesForSession}) {
   if (!ticketPattern.test(ticket ?? '')) throw fail('An explicit ticket (ETP-n) is required', 'invalid_ticket', 400)
   if (!uuidPattern.test(sessionId ?? '')) throw fail('Invalid session id', 'invalid_session', 400)
   const target = await launchTarget(workspace, ticket)
@@ -160,12 +161,15 @@ export async function gatherPlan({workspace, state, ticket, sessionId, claudeRoo
     if (attributed.tracked.length + attributed.untracked.length > limits.attributed) blockers.push({code:'too_many_changes', message:'Too many attributed changes to carry safely; they stay in the original checkout and the artifact.'})
   }
   // The live process: only the exact process Crew launched may be stopped.
-  const identity = launchRecord?.pid ? await processIdentity(launchRecord.pid) : null
+  const recorded = launchRecord?.pid ? await recordedProcessState(launchRecord, {identity}) : 'gone'
   let process_ = {state:'not_running'}
-  if (launchRecord && sameProcess(launchRecord, identity)) process_ = {state:'owned_live', pid:launchRecord.pid, started:launchRecord.started}
+  if (recorded === 'live') process_ = {state:'owned_live', pid:launchRecord.pid, started:launchRecord.started}
   else {
-    const others = await processesForSession(sessionId)
-    if (others.length) {
+    const others = recorded === 'unverified' ? null : await sessionProcesses(sessionId)
+    if (!others) {
+      process_ = {state:'unverified'}
+      blockers.push({code:'process_unverified', message:'Crew could not check whether a process of this session is still running. Nothing was stopped or moved. Try again.'})
+    } else if (others.length) {
       process_ = {state:'unowned_live', processes:others}
       blockers.push({code:'unowned_live_process', message:`A live process mentions this session (pid ${others.map(item => item.pid).join(', ')}) but Crew did not launch it, so it will not be stopped. Stop it yourself and run this again.`})
     }
@@ -367,10 +371,10 @@ function summary(journal, extra = {}) {
  * session transcript (the only evidence an adapter with an older CLI that never logs run directories can give). The
  * directory Crew asked for at launch is never evidence. The first observation wins; a later contradiction is reported by the caller.
  */
-async function waitForNoOwner(sessionId, timeoutMs, pollMs = 150) {
+async function waitForNoOwner(sessionId, timeoutMs, sessionProcesses, pollMs = 150) {
   const deadline = Date.now() + timeoutMs
-  let others = await processesForSession(sessionId)
-  while (others.length && Date.now() < deadline) { await new Promise(done => setTimeout(done, pollMs)); others = await processesForSession(sessionId) }
+  let others = await sessionProcesses(sessionId)
+  while ((!others || others.length) && Date.now() < deadline) { await new Promise(done => setTimeout(done, pollMs)); others = await sessionProcesses(sessionId) }
   return others
 }
 
@@ -391,10 +395,11 @@ async function waitForObservedCwd(state, ticket, label, sessionId, claudeRoot, s
  * Statuses: plan | done | blocked | interrupted | started_unverified. `blocked` always says where the changes are.
  */
 export async function relocateSession({workspace, state, project, ticket, sessionId, agent, model, apply = false, startWithoutChanges = false,
-  env = process.env, claudeRoot = claudeProjectsRoot(env), chatIds = [], feedIds = [], graceMs = 10000, verifyMs = 10000}) {
+  env = process.env, claudeRoot = claudeProjectsRoot(env), chatIds = [], feedIds = [], graceMs = 10000, verifyMs = 10000,
+  identity = processIdentity, sessionProcesses = processesForSession}) {
   const prior = await readJournal(state, ticket, sessionId)
   if (prior?.status === 'done') return summary(prior, {idempotent:true})
-  const plan = await gatherPlan({workspace, state, ticket, sessionId, claudeRoot, env, feedIds})
+  const plan = await gatherPlan({workspace, state, ticket, sessionId, claudeRoot, env, feedIds, identity, sessionProcesses})
   if (!apply) return {status:'plan', ...view(plan), ...(prior ? {previousAttempt:summary(prior)} : {}), next:'Run again with apply=true (and agent and model) to stop the session, preserve its changes and continue in the worktree.'}
   if (!plan.source) throw fail(plan.blockers.map(item => item.message).join(' ') || 'This session cannot be relocated', plan.blockers[0]?.code ?? 'not_relocatable')
   if (plan.blockers.length) throw fail(plan.blockers.map(item => item.message).join(' '), plan.blockers[0].code)
@@ -417,13 +422,21 @@ export async function relocateSession({workspace, state, project, ticket, sessio
       let stop = {state:'not_running', signals:[]}
       if (plan.process.state === 'owned_live') {
         await save({stopping:{pid:plan.launchRecord.pid, started:plan.launchRecord.started}})
-        stop = await stopRecordedProcess(plan.launchRecord, {graceMs})
+        stop = await stopRecordedProcess(plan.launchRecord, {graceMs, identity})
+        if (stop.state === 'unverified') {
+          await save({status:'blocked', reason:'Crew could not check whether the session process exited; it may already have been signalled. Nothing was copied or moved. Run this again.', where:{original:plan.source.cwd}})
+          return summary(journal)
+        }
         if (stop.state === 'still_running') {
           await save({status:'blocked', reason:'The session process did not exit after SIGTERM and SIGKILL; nothing was moved.', where:{original:plan.source.cwd}})
           return summary(journal)
         }
         // The tracked process is only the wrapper: a child it started (the Claude binary) can outlive it and keep writing.
-        const remaining = await waitForNoOwner(sessionId, Math.min(graceMs, 5000))
+        const remaining = await waitForNoOwner(sessionId, Math.min(graceMs, 5000), sessionProcesses)
+        if (!remaining) {
+          await save({status:'blocked', reason:'The wrapper stopped but Crew could not check whether another process still uses this session. Nothing was copied or moved. Run this again.', where:{original:plan.source.cwd}})
+          return summary(journal)
+        }
         if (remaining.length) {
           await save({status:'blocked', reason:`The wrapper stopped but ${remaining.length === 1 ? 'a process' : 'processes'} still mention this session (pid ${remaining.map(item => item.pid).join(', ')}). Crew did not launch ${remaining.length === 1 ? 'it' : 'them'} directly, so ${remaining.length === 1 ? 'it was' : 'they were'} not signalled and nothing was copied or moved. Stop ${remaining.length === 1 ? 'it' : 'them'} yourself and run this again.`, where:{original:plan.source.cwd}})
           return summary(journal)

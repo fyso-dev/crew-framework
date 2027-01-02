@@ -20,7 +20,7 @@ const fetchTimeout = 120_000
 const networkTimeout = 30_000
 const maxCriteria = 12
 const maxTitle = 256
-const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches', 'commitHooks', 'prePush']
+const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches', 'commitHooks', 'prePush', 'ci']
 const longLived = ['main', 'master']
 
 function fail(message) {
@@ -30,11 +30,31 @@ function fail(message) {
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isLine = value => typeof value === 'string' && !!value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
 
+// The stage whose onRejected and maxReturns a red CI of the published commit uses.
+export const ciReturnStage = flow => flow?.stages.find(stage => stage.type === 'checks' && stage.onRejected)
+
+// Whether to wait for the checks of the published commit, and for how long.
+function validateCi(value, push) {
+  if (!isRecord(value) || Object.keys(value).some(key => !['minutes', 'requiredChecks'].includes(key))) {
+    fail('ci solo admite minutes y requiredChecks')
+  }
+  const { minutes, requiredChecks } = value
+  if (!push) fail('ci requiere push: true')
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 180) fail('ci.minutes debe ser un entero entre 1 y 180')
+  if (requiredChecks !== undefined && (!Array.isArray(requiredChecks) || requiredChecks.length > 20 ||
+      new Set(requiredChecks).size !== requiredChecks.length ||
+      !Array.from(requiredChecks).every(name => isLine(name) && name.trim() === name && name.length <= 150) ||
+      Buffer.byteLength(JSON.stringify(requiredChecks)) > 2000)) {
+    fail('ci.requiredChecks debe listar hasta 20 nombres de control sin repetir')
+  }
+  return { minutes, ...(requiredChecks !== undefined && { requiredChecks: [...requiredChecks] }) }
+}
+
 export function validatePullRequestPolicy(value) {
   if (!isRecord(value)) fail('debe ser un objeto')
   const unknown = Object.keys(value).filter(key => !policyFields.includes(key))
   if (unknown.length) fail('campos desconocidos: ' + unknown.join(', '))
-  const { repository, push = false, commitTitle, criteria, protectedBranches, commitHooks, prePush } = value
+  const { repository, push = false, commitTitle, criteria, protectedBranches, commitHooks, prePush, ci } = value
   if (typeof repository !== 'string' || /\s/.test(repository) ||
       !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(repository) ||
       ['/..', '/.'].some(suffix => repository.endsWith(suffix))) {
@@ -64,6 +84,7 @@ export function validatePullRequestPolicy(value) {
     ...(protectedBranches !== undefined && { protectedBranches: [...protectedBranches] }),
     ...(commitHooks !== undefined && { commitHooks }),
     ...(prePush !== undefined && { prePush }),
+    ...(ci !== undefined && { ci: validateCi(ci, push) }),
   }
 }
 

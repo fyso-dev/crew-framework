@@ -17,6 +17,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {declareDaguService} from './dagu-external.mjs'
 import {daguConnection} from './dagu-local.mjs'
+import {setSwitch} from './autopilot.mjs'
 import {advanceCiWaits, advanceFlows, answerDesign, approveDesign, checkStart, designView, discardDesign, flowViews,
   publishDesign, restoreDesign, retryFlow, startFlow} from './flows.mjs'
 import {issueOrigin} from './issue-origin.mjs'
@@ -470,6 +471,16 @@ test('an approved plan that the designer confirms is refused until it is in the 
   await p.save({planApproval})
   await p.tick()
   assert.equal((await p.view()).reason,'The plan has no valid approval')
+})
+
+test('a person\'s approval is not held in the line for the agent slot', async t => {
+  const p = await offered(t,{withIssue:false})
+  const shown = await p.show()
+  await setSwitch(p.state,true,{user:'owner'})
+  await writeFile(join(p.state,'flows','other.json'),JSON.stringify({task:'other',status:'running',steps:[],timeline:[]}))
+  await approveDesign({state:p.state,task,attemptId:shown.attemptId,sha256:shown.plan.sha256})
+  const run = await p.run()
+  assert.deepEqual([run.status,run.step,run.turn],['queued',2,undefined])
 })
 
 test('a run without an issue origin advances without publishing', async t => {

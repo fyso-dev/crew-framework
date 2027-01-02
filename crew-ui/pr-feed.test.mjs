@@ -13,7 +13,7 @@ import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {setSwitch} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
-import {factoryPolicy, factoryRepositories} from './factory-target.mjs'
+import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
 import {describeFeed, noteFailure, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
@@ -343,6 +343,7 @@ test('one run at a time, until a new head: validated, published, rejected and in
   // A pause is a person's: it keeps its own reason.
   await stage({action:'resume',reason:'En pausa'})
   assert.equal((await pass(after(600))).reason,'En pausa')
+  assert.deepEqual((await pass(after(601))).news,[],'a pause is told once')
   await rm(join(state,'flows','factory','ETP-7.json'))
   await change({status:'approval'})
   const waiting = await pass()
@@ -727,6 +728,42 @@ test('a queued ticket with work or an open pull request of its own is not starte
   await assert.rejects(pass(),/la rama base de schema-forge/)
 })
 
+test('the source repositories are found from partial, sparse ticket folders', async t => {
+  const {root,state} = await workspace(t)
+  await worktreeCommand(root)
+  await writeFile(join(state,'pr-feed.json'),
+    JSON.stringify({...settings,tickets:{flow:'validate',queue:[queued('ETP-30'),queued('ETP-31')]}}))
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  for (const ticket of ['ETP-30','ETP-31']) await writeFile(join(root,queued(ticket).brief),'Build it')
+  const folders = {'ETP-1':['schema-forge'],'ETP-2':['schema_forge_core','modules/com.etendoerp.go']}
+  for (const [ticket,kept] of Object.entries(folders)) {
+    await exec(join(root,'bin','worktree'),[ticket],{cwd:root})
+    const folder = join(root,'worktrees',ticket)
+    for (const path of Object.values(factoryRepositories))
+      if (path !== '.' && !kept.includes(path)) await rm(join(folder,path),{recursive:true})
+    await exec('git',['-C',folder,'sparse-checkout','set','--cone'])
+    await assert.rejects(etendoFactoryTarget(root,ticket,'core'),/is a sparse checkout/)
+  }
+  const core = join(root,'sources','core')
+  const own = (await gitIn(core,'commit-tree','HEAD^{tree}','-p','HEAD','-m','Earlier')).stdout.trim()
+  await gitIn(core,'branch','feature/ETP-30',own)
+
+  const board = github(['ETP-30','ETP-31'].map(ticket => ({ticket})))
+  const started = []
+  const pass = () => runFeed({workspace:root,state,...board,notify:() => true,readOpenPulls:async () => [],
+    start:async input => { started.push(input.ticket); return {dagu:{runId:'run'},createdAt:new Date().toISOString()} },
+    dryRun:true})
+  const found = await pass()
+  assert.deepEqual([found.result,found.ticket],['started','ETP-31'])
+  assert.match(found.skipped.find(item => item.ticket === 'ETP-30').reason,/en core su rama tiene commits/)
+
+  await rm(join(root,'worktrees','ETP-2','modules','com.etendoerp.go'),{recursive:true})
+  const missing = await pass()
+  assert.deepEqual([missing.result,missing.needsPerson],['needs-person',true])
+  assert.match(missing.reason,/en modules\/com\.etendoerp\.go .*no hay un worktree de otra tarea/)
+  assert.deepEqual(started,[])
+})
+
 test('a queue whose runs end badly stops until a person acts on one of them or on the list', async t => {
   const {root,state} = await workspace(t)
   await mockDagu(t,state)
@@ -1085,7 +1122,7 @@ test('the feed starts beside a flow that is blocked or waits for CI or a person'
 
 test('the feed starts beside a Factory stage that asks a person or is paused, though its record says it runs', async t => {
   for (const [kind,action,shown] of [['pull','approve','approval'],['ticket','approve','approval'],
-    ['pull','resume','running'],['ticket','resume','running']]) {
+    ['pull','resume','paused'],['ticket','resume','paused']]) {
     const {state,ticket,pass,reserve} = await besideAnotherFlow(t,kind)
     await reserve()
     const path = join(state,'flows','repo-1.json')

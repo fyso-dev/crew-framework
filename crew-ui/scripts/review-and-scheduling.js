@@ -404,7 +404,7 @@ function renderScheduledWork() {
   const panel = document.querySelector('#scheduled-work');
   const jobs = Array.isArray(schedulePreview) ? schedulePreview : [];
   const now = Date.now();
-  const activeAttempts = new Set((flows ?? []).filter(flow => ['queued','running'].includes(flow.status)).map(flow => flow.attemptId));
+  const activeAttempts = new Set((flows ?? []).filter(flow => ['queued','running','paused'].includes(flow.status)).map(flow => flow.attemptId));
   const overdue = jobs.filter(job => job.status === 'pending' && Date.parse(job.dueAt) <= now);
   const stale = overdue.filter(job => job.kind === 'flow-stage' && !activeAttempts.has(job.id));
   const warning = document.querySelector('#scheduler-warning');

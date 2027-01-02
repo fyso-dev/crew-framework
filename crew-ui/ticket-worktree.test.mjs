@@ -624,6 +624,49 @@ test('#33 PID reuse protection: a process that is not the recorded one is never 
   } finally { await u.cleanup() }
 })
 
+test('#209 a process that cannot be checked refuses the relocation: nothing is stopped, moved or started', async () => {
+  const r = await relocationFixture()
+  try {
+    for (const failing of [{identity:async () => null}, {identity:async () => null, sessionProcesses:async () => null}]) {
+      await assert.rejects(r.run({apply:true, agent:'qa', model:'sonnet', ...failing}), {code:'process_unverified'})
+      assert.equal(alive(r.live.pid), true)
+      assert.equal(existsSync(join(r.state, 'recovery')), false)
+      assert.equal(existsSync(join(r.code, 'new.txt')), false)
+      assert.equal(existsSync(join(r.state, 'operator-chat', 'relocations')), false)
+      assert.equal((await readdir(join(r.state, 'operator-chat', 'launches'))).length, 1)
+    }
+  } finally { await r.cleanup() }
+})
+
+test('#209 a check that fails only after planning blocks before the copy, and a retry finishes', async () => {
+  // The process exits while its wrapper is being stopped, but the list of the remaining ones cannot be read.
+  const listed = await relocationFixture()
+  try {
+    const blocked = await listed.run({apply:true, agent:'qa', model:'sonnet', graceMs:600, sessionProcesses:async () => null})
+    assert.equal(blocked.status, 'blocked')
+    assert.equal(blocked.step, 'planned')
+    assert.match(blocked.reason, /could not check/)
+    assert.equal(existsSync(join(listed.state, 'recovery')), false)
+    assert.equal(existsSync(join(listed.code, 'new.txt')), false)
+    const done = await listed.run({apply:true, agent:'qa', model:'sonnet'})
+    assert.equal(done.status, 'done', JSON.stringify(done))
+  } finally { await listed.cleanup() }
+  // The identity stops answering between the plan and the signal: nothing is signalled.
+  const r = await relocationFixture()
+  try {
+    let reads = 0
+    const blocked = await r.run({apply:true, agent:'qa', model:'sonnet',
+      identity:async pid => reads++ ? null : processIdentity(pid)})
+    assert.equal(blocked.status, 'blocked')
+    assert.equal(blocked.step, 'planned')
+    assert.match(blocked.reason, /could not check/)
+    assert.equal(alive(r.live.pid), true)
+    assert.equal(existsSync(join(r.state, 'recovery')), false)
+    const done = await r.run({apply:true, agent:'qa', model:'sonnet'})
+    assert.equal(done.status, 'done', JSON.stringify(done))
+  } finally { await r.cleanup() }
+})
+
 test('#33 not provably mislocated sessions are refused untouched: unknown and inside', async () => {
   const r = await relocationFixture()
   try {

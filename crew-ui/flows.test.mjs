@@ -12,6 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {setSwitch} from './autopilot.mjs'
 
 import {acquireLock} from './task-locks.mjs'
 import {linkTask} from '../tools/task-links.mjs'
@@ -546,6 +547,19 @@ for (const ended of [true,false]) {
     assert.equal(view.status,ended ? 'queued' : 'blocked')
   })
 }
+
+test('a person\'s retry that recovers a finished stage is not held in the line for the agent slot',async t => {
+  const p = await invocation(t)
+  const original = p.line('START')+p.line('END exit=0')
+  await writeFile(p.log,'')
+  await advanceFlows(p.state)
+  await writeFile(p.log,original)
+  await p.bind(p.id)
+  await setSwitch(p.state,true,{user:'owner'})
+  await writeFile(join(p.state,'flows','other.json'),JSON.stringify({task:'other',status:'running',steps:[],timeline:[]}))
+  const run = await retryFlow({state:p.state,task,attemptId:p.attemptId,source:'ui'})
+  assert.deepEqual([run.status,run.step],['queued',2])
+})
 
 for (const result of ['OK','UNKNOWN']) {
   test('historical exit recovery rechecks receipt and processes original '+result+' without redispatch',async t => {

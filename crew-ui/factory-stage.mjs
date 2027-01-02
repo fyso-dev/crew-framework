@@ -10,6 +10,7 @@ import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
+import {ciFailures} from './ci-wait.mjs'
 import {baseChecksFailed, baseChecksOf, describeFailure, ensureBaseChecks} from './base-checks.mjs'
 import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
 import {evidenceFields} from './flows.mjs'
@@ -145,8 +146,8 @@ async function ticketContext(worktree, configured) {
 }
 
 // The core reads the request of the stage from the flow, and a pull request from GitHub.
-function requestOf(run,id,policy,plan,automatic) {
-  const flags = automatic ? ['--allow-auto'] : []
+function requestOf(run,id,policy,plan,automatic,ciFailure) {
+  const flags = [...automatic ? ['--allow-auto'] : [],...ciFailure ? ['--ci-failure',ciFailure] : []]
   if (run.pullRequest) return {args:['request',policy,id,'--pull-request',String(run.pullRequest),...flags],input:''}
   return {args:['request',policy,id,'-',...flags],input:goalOf(run,plan)}
 }
@@ -160,7 +161,7 @@ function flowContext(run, configured) {
 }
 
 // `unsettled` says that the directory holds uncommitted or applied changes, which accepting would close over.
-async function follow(run,id,applied,policy,plan,automatic,unsettled) {
+async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied,approvalMode:automatic ? 'automatic' : 'manual'}
   let shown = '', failure = '', unread = 0, approved = false, accepted = false
   const publish = async fields => {
@@ -169,7 +170,7 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled) {
     shown = JSON.stringify(snapshot)
     await writeSnapshot(state,snapshot)
   }
-  const {args,input} = requestOf(run,id,policy,plan,automatic)
+  const {args,input} = requestOf(run,id,policy,plan,automatic,ciFailure)
   await publish({status:run.pullRequest ? 'starting' : 'scoping'})
   running = crew(args,{input})
   for (;;) {
@@ -252,6 +253,41 @@ function requireEvidence(run) {
   if (other.length) blocked('Crew Factory no puede entregar la evidencia que pide esta etapa: ' + other.join(', ') + '.')
 }
 
+function claimEvidence(run,summary) {
+  if (run.policy?.strict) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
+    .map(field => [field,field === 'tests' ? 'passed' : summary]))))
+}
+
+const names = list => redact(list.join(', ')).slice(0,600)
+
+// The stage runs again with the result of the CI it waited for. It returns what a correction needs, or null once the
+// stage has ended with that CI green.
+async function afterCi(run,previous) {
+  const {ciWait:wait} = run
+  const {status} = wait.result
+  const link = 'https://github.com/' + wait.repo + '/pull/' + wait.pr
+  if (status === 'passed') {
+    const summary = 'PR #' + wait.pr + ' corregido, publicado y con CI en verde. ' + link
+    say(summary)
+    claimEvidence(run,summary)
+    finish('OK')
+    return null
+  }
+  if (status === 'timeout') blocked(named(run,'la CI no terminó a tiempo en ' + wait.sha + '. Faltaba: ' +
+    names(wait.waiting ?? ['leer los controles']) + '. ' + link))
+  const failures = await ciFailures(wait)
+  if (failures.unreadable) blocked(named(run,'la CI está en rojo y no se pudieron leer ' + failures.unreadable +
+    ', así que no se corrige nada. ' + link))
+  const inherited = failures.inherited.length ?
+    'Fallan también en la rama base (heredados): ' + names(failures.inherited) + '. ' : ''
+  if (!failures.failed.length) blocked(named(run,'la CI está en rojo y no hay un fallo propio del PR que corregir. ' +
+    inherited + link))
+  if (inherited) say(inherited)
+  if (!ownSnapshot(run,previous) || previous.pullRequest?.validated !== wait.sha)
+    blocked(named(run,'no se encontró el pedido que publicó ' + wait.sha + '.'))
+  return {sha:wait.sha,previous:previous.id,checks:failures.failed}
+}
+
 function removeCheckout() {
   if (checkout) {
     const path = checkout
@@ -282,9 +318,13 @@ async function interrupt() {
 process.on('SIGTERM',interrupt)
 process.on('SIGINT',interrupt)
 
-try {
+async function stage() {
   const run = await readRun()
   requireEvidence(run)
+  // Nothing of the core is needed to report a CI that ended well or never ended.
+  const resumed = run.ciResume && run.ciWait?.all
+  const ci = resumed ? await afterCi(run,await readSnapshot(state,task).catch(() => null)) : undefined
+  if (ci === null) return
   // The core reads the project's limit from the environment. Without one, what this process inherited stays.
   const minFreeGb = (await readWorkflow(state)).taskLimits?.minFreeGb
   if (minFreeGb !== undefined) process.env.CREW_MIN_FREE_GB = String(minFreeGb)
@@ -344,7 +384,9 @@ try {
   }
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
   const unsettled = () => !run.pullRequest && (applied.length > 0 || Boolean(git(['status','--porcelain','--untracked-files=no']).trim()))
-  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto',unsettled)
+  const ciFailure = ci ? join(folder,'ci-failure.json') : undefined
+  if (ci) await writeFile(ciFailure,JSON.stringify(ci),{mode:0o600})
+  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto',unsettled,ciFailure)
   if (!run.pullRequest && !row.noChange) await apply(id)
   const {task:_,time:__,...fields} = row
   await publish({...fields,finished:true,applied:run.pullRequest ? applied : [...new Set([...applied,...row.changedFiles ?? []])]})
@@ -365,11 +407,25 @@ try {
         (row.pullRequest.prePush === 'ci' ? ' El hook pre-push no se ejecutó: se delegó al CI del PR.' : '')
       : ' validado sin cambios.') + ' ' + row.pullRequest.url
   }
+  // Checks that pass here again say nothing about a CI that is still red.
+  if (ci && !row.pullRequest?.pushed) blocked(named(run,'la corrección no publicó un commit nuevo y la CI sigue en rojo en ' +
+    ci.sha + '. ' + row.pullRequest.url))
   say(summary)
+  const waitFor = row.pullRequest?.pushed && policy.task.pullRequest?.ci
+  if (waitFor) {
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(row.pullRequest.url)?.[1]
+    // The flow waits with no process of this stage alive, and runs it again with the result.
+    console.log('CREW_WAIT_CI: ' + JSON.stringify({repo,pr:run.pullRequest,sha:row.pullRequest.validated,
+      all:waitFor.requiredChecks ?? [],minutes:waitFor.minutes}))
+    return finish('WAIT_CI')
+  }
   // Nothing was checked or reviewed, so no evidence is claimed. Crew closes the flow on the person's decision.
-  if (run.policy?.strict && !row.noChange) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
-    .map(field => [field,field === 'tests' ? 'passed' : summary]))))
+  if (!row.noChange) claimEvidence(run,summary)
   finish('OK')
+}
+
+try {
+  await stage()
 } catch (error) {
   if (!stopping) {
     await stopCore()

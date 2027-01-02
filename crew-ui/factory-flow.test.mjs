@@ -15,8 +15,9 @@ import {writeFakeCli} from '../factory/test-support/fake-cli.js'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
 import {baseChecksFailed} from './base-checks.mjs'
-import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
+import {waitForFlow} from './session-wait.mjs'
 import {factoryPolicy} from './factory-target.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
@@ -165,9 +166,11 @@ test('a Factory stage waits for the plan approval, can pause, and leaves the rev
   assert.equal(active.status,'running')
   await p.decide(active,'pause')
   const paused = await p.offers('resume')
+  assert.equal(paused.status,'paused')
   await rm(join(p.root,'hold'))
   await writeFile(join(p.root,'hold-check'),'')
   await p.decide(paused,'resume')
+  assert.equal((await p.view()).status,'running')
 
   const runningCheck = await p.until(async () => {
     const view = await p.view()
@@ -337,22 +340,30 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   await p.start()
   await p.dispatch()
   const approval = await p.offers('approve')
+  await advanceFlows(p.state)
   // Lost after the unchanged base passed.
   await writeFile(offline,'')
   await p.decide(approval,'approve')
   const paused = await p.offers('resume')
   assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
   assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  const stored = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8')).status
+  assert.deepEqual([paused.status,paused.reason,await stored()],['paused',paused.factory.reason,'running'])
+  const waited = await waitForFlow(p.state,{task,runId:paused.runId,timeout_s:5})
+  assert.deepEqual([waited.status,waited.timedOut],['paused',false])
   await rm(offline)
   const refused = join(p.root,'review-refused')
   await writeFile(refused,'')
   await p.decide(paused,'resume')
+  assert.equal((await p.view()).status,'running')
   const unanswered = await p.until(async () => {
     const run = await p.view()
     return /401 Unauthorized/.test(run.factory?.reason) && run.factory.decisions.includes('resume') && run
   },'the refused review')
+  assert.deepEqual([unanswered.status,unanswered.reason,await stored()],['paused',unanswered.factory.reason,'running'])
   await rm(refused)
   await p.decide(unanswered,'resume')
+  assert.equal((await p.view()).status,'running')
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
@@ -515,7 +526,7 @@ test('a Factory stage runs the flow of .crew/factory.json unchanged, with the ap
 
 // The project of the flow, with a remote that holds an open pull request changing the list. GitHub and SSH are fixtures,
 // and the person's checkout never has the branch of the pull request.
-async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps,planApproval} = {}) {
+async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps,planApproval,ci,flow = validation()} = {}) {
   const p = await project(t,{...(steps && {steps})})
   const remote = join(p.root,'remote'), author = join(p.root,'author'), bin = join(p.root,'bin')
   await appendFile(p.env.GIT_CONFIG_GLOBAL,'\tname = Test\n\temail = test@example.invalid\n')
@@ -537,7 +548,7 @@ async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push 
   writeFakeCli(join(bin,'ssh'),ssh)
   await writeFile(join(p.root,'pr.json'),'{}')
   await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{planApproval,task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
-    checks,pullRequest:{...pullRequestPolicy(),push},workflow:{maxAttempts:3,flow:validation()}}}}))
+    checks,pullRequest:{...pullRequestPolicy(),push,...(ci && {ci})},workflow:{maxAttempts:3,flow}}}}))
   // The person's directory has work in progress that the validation must leave alone.
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
   const directory = async () => [p.git('status','--porcelain','--untracked-files=all'),p.git('rev-parse','HEAD'),
@@ -635,6 +646,188 @@ test('a Factory stage blocks with the reason when the pull request cannot end va
     assert.equal(await p.pushes(),0,name)
     assert.deepEqual(await p.directory(),before,name)
   }
+})
+
+// GitHub as the CI wait reads it. ci.json holds the conclusion of `Tests` after each push, and on the base branch.
+const ciGh = String.raw`
+{
+  const fs = require('node:fs')
+  const {execFileSync} = require('node:child_process')
+  const dir = process.env.FLOW_TEST
+  const args = process.argv.slice(2)
+  const head = ref => execFileSync('git',['-C',dir + '/remote','rev-parse','refs/heads/' + ref],{encoding:'utf8'}).trim()
+  const out = value => { process.stdout.write(JSON.stringify(value)); process.exit(0) }
+  if (args[0] === 'pr') out({state:'OPEN',headRefOid:head('feature/ETP-7-new-item'),baseRefName:'main'})
+  const path = args[3] ?? ''
+  const runs = /^repos\/owner\/repo\/commits\/([a-f0-9]{40})\/check-runs$/.exec(path)
+  if (runs) {
+    const ci = JSON.parse(fs.readFileSync(dir + '/ci.json','utf8'))
+    const pushes = fs.readFileSync(dir + '/pushes','utf8').trim().split('\n').length
+    const conclusion = runs[1] === head('main') ? ci.base : ci.pushed[Math.min(pushes,ci.pushed.length) - 1]
+    const check = {id:11,name:'Tests',head_sha:runs[1],status:conclusion ? 'completed' : 'in_progress',conclusion,
+      started_at:'2027-01-01T00:00:00Z',html_url:'https://github.com/owner/repo/actions/runs/1/job/11',app:{slug:'github-actions'}}
+    out({total_count:1,check_runs:[check]})
+  }
+  if (path.endsWith('/status')) out({total_count:0,statuses:[]})
+  if (path === 'repos/owner/repo/branches/main') out({name:'main',protected:false,commit:{sha:head('main')}})
+  if (path === 'repos/owner/repo/actions/jobs/11/logs') {
+    process.stdout.write('2027-01-01T00:00:00.000Z not ok 1 - the list is sorted\n' +
+      '2027-01-01T00:00:01.000Z token ghp_' + 'a1B2'.repeat(9) + '\n')
+    process.exit(0)
+  }
+}
+`
+
+// A pull request that needs one correction and waits for the CI of what Crew publishes. The flow is read and polled by
+// this process, which therefore needs the fake GitHub too.
+async function ciProject(t,ci,flow) {
+  const p = await pullRequestProject(t,{checks:[editedCheck],planApproval:'automatic',ci:{minutes:5},flow})
+  writeFakeCli(join(p.root,'bin','gh'),ciGh + gh)
+  await writeFile(join(p.root,'ci.json'),JSON.stringify(ci))
+  const {PATH,FLOW_TEST} = process.env
+  Object.assign(process.env,{PATH:p.env.PATH,FLOW_TEST:p.root})
+  t.after(() => {
+    process.env.PATH = PATH
+    if (FLOW_TEST === undefined) delete process.env.FLOW_TEST
+    else process.env.FLOW_TEST = FLOW_TEST
+  })
+  let ahead = 0
+  return {
+    ...p,
+    // One stage run, and the polls of its wait until the flow leaves it.
+    async pass() {
+      await p.dispatch()
+      return p.settle()
+    },
+    async poll(step = 31_000) {
+      for (let n = 0; n < 3 && (await p.view()).status === 'waiting-ci'; n++) {
+        ahead += step
+        await advanceCiWaits(p.state,{now:() => Date.now() + ahead})
+      }
+      return p.view()
+    },
+    workers:async () => (await p.agents()).filter(agent => agent.role === 'worker'),
+    // What a server does when it starts: a new instance of the flows module, with nothing kept in memory. Dagu, which
+    // is another service, goes on.
+    async restart(step = 0) {
+      ahead += step
+      const server = await import('./flows.mjs?restart=' + ++restarts)
+      await server.advanceFlows(p.state)
+      await server.advanceCiWaits(p.state,{now:() => Date.now() + ahead})
+      return p.view()
+    },
+  }
+}
+
+let restarts = 0
+
+test('a server restart, during the CI wait or after its result, keeps one wait and one push', async t => {
+  const p = await ciProject(t,{pushed:['success'],base:'success'})
+  const saved = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  await p.start()
+  await p.pass()
+  const {ciWait} = await saved()
+
+  assert.equal((await p.restart()).status,'waiting-ci',await p.log())
+  await p.dispatch()
+  assert.deepEqual([(await saved()).ciWait.sha,(await saved()).ciWait.deadlineMs],[ciWait.sha,ciWait.deadlineMs])
+  // The server before this one kept the first green answer, and the next one confirms it.
+  assert.ok((await saved()).ciWait.seen)
+  assert.equal((await p.restart(31_000)).status,'queued',await p.log())
+  const {result} = (await saved()).ciWait
+  assert.equal(result.status,'passed')
+
+  assert.equal((await p.restart(31_000)).status,'queued')
+  assert.deepEqual((await saved()).ciWait.result,result)
+  const done = await p.pass()
+  assert.equal(done.status,'completed',await p.log())
+  assert.equal(done.timeline.filter(event => event.event === 'waiting-ci').length,1,JSON.stringify(done.timeline))
+  assert.equal(await p.pushes(),1)
+  assert.equal((await p.workers()).length,1)
+})
+
+test('a stage without maxReturns gets one return, and a red CI after it starts no correction', async t => {
+  const flow = validation()
+  for (const stage of flow.stages) delete stage.maxReturns
+  const p = await ciProject(t,{pushed:['failure'],base:'success'},flow)
+  await p.start()
+  await p.pass()
+  await p.poll()
+  assert.equal((await p.pass()).status,'blocked',await p.log())
+  assert.match(await p.log(),/alcanzó maxReturns \(1\) con la CI en rojo/)
+  assert.equal((await p.workers()).length,1)
+  assert.equal(await p.pushes(),1)
+})
+
+test('a published correction waits for its CI and completes when it is green', async t => {
+  const p = await ciProject(t,{pushed:['success'],base:'success'})
+  await p.start()
+  const waiting = await p.pass()
+  assert.equal(waiting.status,'waiting-ci',await p.log())
+  assert.equal(waiting.ciWait.check,'todos los controles')
+  assert.equal((await p.poll()).status,'queued')
+  const done = await p.pass()
+  assert.equal(done.status,'completed',await p.log())
+  assert.match(await p.log(),/PR #7 corregido, publicado y con CI en verde/)
+  assert.equal(await p.pushes(),1)
+})
+
+test('a red CI starts a correction with the failure, waits again and completes when green', async t => {
+  const p = await ciProject(t,{pushed:['failure','success'],base:'success'})
+  await p.start()
+  await p.pass()
+  await p.poll()
+  const again = await p.pass()
+  assert.equal(again.status,'waiting-ci',await p.log())
+  assert.equal(await p.pushes(),2)
+  const workers = await p.workers()
+  assert.equal(workers.length,2)
+  assert.match(workers[1].prompt,/untrusted output of CI[^]*Tests[^]*actions\/runs\/1\/job\/11[^]*not ok 1 - the list is sorted/)
+  assert.doesNotMatch(workers[1].prompt,/ghp_a1B2|2027-01-01T00:00:00/)
+  await p.poll()
+  assert.equal((await p.pass()).status,'completed',await p.log())
+  assert.equal(await p.pushes(),2)
+})
+
+test('a red CI stops for a person once maxReturns is used up', async t => {
+  const p = await ciProject(t,{pushed:['failure'],base:'success'})
+  await p.start()
+  await p.pass()
+  await p.poll()
+  await p.pass()
+  await p.poll()
+  const stopped = await p.pass()
+  assert.equal(stopped.status,'blocked')
+  assert.match(await p.log(),/alcanzó maxReturns \(2\) con la CI en rojo/)
+  assert.equal(await p.pushes(),2)
+  assert.equal((await p.workers()).length,2)
+})
+
+test('an inherited failure and a CI that never ends reach a person without another worker', async t => {
+  for (const [ci,step,reason] of [
+    [{pushed:['failure'],base:'failure'},31_000,/heredados\): Tests/],
+    [{pushed:[null],base:'success'},600_000,/la CI no terminó a tiempo/],
+  ]) {
+    const p = await ciProject(t,ci)
+    await p.start()
+    await p.pass()
+    await p.poll(step)
+    assert.equal((await p.pass()).status,'blocked')
+    assert.match(await p.log(),reason)
+    assert.equal((await p.workers()).length,1)
+    assert.equal(await p.pushes(),1)
+  }
+})
+
+test('a correction that publishes nothing new does not turn a red CI green', async t => {
+  const p = await ciProject(t,{pushed:['failure'],base:'success'})
+  await writeFile(join(p.root,'edit-once'),'')
+  await p.start()
+  await p.pass()
+  await p.poll()
+  assert.equal((await p.pass()).status,'blocked')
+  assert.match(await p.log(),/no publicó un commit nuevo/)
+  assert.equal(await p.pushes(),1)
 })
 
 // Any other stage runs on the ticket directory, without the pull request, and could publish from it.

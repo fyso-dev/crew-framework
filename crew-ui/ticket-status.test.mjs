@@ -119,6 +119,14 @@ test('quiet and combined notices', () => {
   assert.equal(both.title, 'Bloqueado en Publicación')
   assert.deepEqual(both.details.map(item => item.title), ['Estado incierto', 'Requiere intervención'])
 })
+test('a paused flow asks to be resumed', () => {
+  const flow = {status:'paused', reason:'El control 1 falló.', canRetry:false}
+  assert.deepEqual(ticketStatus({flow}), {code:'paused', label:'En pausa: espera que la reanudes', tone:'warn', attention:true})
+  const shown = notice(flow)
+  assert.deepEqual([shown.tone, shown.title, shown.body, shown.retry],
+    ['warn', 'En pausa en Publicación', 'El control 1 falló. Pulsa «Reanudar» para continuar.', null])
+  assert.deepEqual(shown.details, [])
+})
 test('notices without a blocked flow', () => {
   const uncertain = ticketNotice({locks:[{state:'unknown', cause:'command_mismatch'}]})
   assert.equal(uncertain.body, 'No podemos comprobar si una tarea sigue en ejecución. Crew no la libera sola. (command_mismatch)')

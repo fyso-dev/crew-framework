@@ -14,7 +14,7 @@ import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { agentRoute, builtin, climbRoute, efforts, resolveRoute, routeLabel } from './model-routing.mjs'
-import { continuationKinds, continuationOf, continuations, currentEngine, daguComplete, parseFlowPolicy, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { continuationKinds, continuationOf, continuations, currentEngine, daguComplete, parseFlowPolicy, policyFor, stageEffort, stageModel, usesDagu, validCiResume, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { cacheWarm, coldRoundSection, previousRound, roundPrompt, roundStage, savedRound } from './review-round.mjs'
 import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readRefusal, readSubmission } from './stage-result.mjs'
 import { commitProblem, reservedResults, resultsSection, savedResult, schemaProblem, storedResultProblem } from './result-schema.mjs'
@@ -42,7 +42,7 @@ import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, pl
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity, sameProcess } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
-import { factoryView, readSnapshot, saveDecision, waitsForPerson } from './factory-state.mjs'
+import { factoryView, factoryWait, readSnapshot, saveDecision } from './factory-state.mjs'
 import {fallback} from './log-once.mjs'
 import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
 import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
@@ -233,7 +233,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
   const wait = status === 'waiting-ci' && isCiWait(run.ciWait) ? run.ciWait : null
   const person = status === 'waiting-human' && isHumanWait(run.humanWait) ? run.humanWait : null
   return {task, flow, ...(status === 'approval' ? {approval:run.approval} : {}),
-    ...(wait ? {ciWait:{repo:wait.repo,pr:wait.pr,sha:wait.sha,check:redact(wait.check),deadlineMs:wait.deadlineMs,
+    ...(wait ? {ciWait:{repo:wait.repo,pr:wait.pr,sha:wait.sha,check:ciCheckName(wait),deadlineMs:wait.deadlineMs,
       nextCheckMs:wait.nextCheckMs}} : {}),
     ...(person ? {humanWait:{attemptId:person.attemptId,round:person.round,planReady:person.planReady,
       ...(person.planReady ? {summary:redact(person.summary)} : {}),at:person.at}} : {}), board:boardView(run.board),
@@ -514,6 +514,15 @@ async function legacyMetadata(state, run) {
 
 const factoryPlanReady = 'Crew Factory plan waits for approval'
 const factoryNoChange = 'Crew Factory found nothing to change and waits for a decision'
+const factoryPaused = 'Crew Factory está en pausa y espera que la reanudes.'
+
+/** The status and reason a run shows while its Factory stage waits for a person. Never written to its record. */
+export function personWait(factory) {
+  const status = factoryWait(factory)
+  if (!status) return undefined
+  return {status,reason:status === 'paused' ? factory.reason || factoryPaused :
+    factory.decisions.includes('accept') ? factoryNoChange : factoryPlanReady}
+}
 
 export async function flowViews(state, {task} = {}) {
   // A long-running MCP wait reads only its own run, including live Factory gates.
@@ -551,9 +560,8 @@ export async function flowViews(state, {task} = {}) {
     const factory = await factoryView(state,run)
     if (factory) {
       result.factory = factory
-      // The stage process is alive, but nothing advances until a person answers.
-      if (waitsForPerson(factory)) Object.assign(result,{status:'approval',
-        reason:factory.decisions.includes('accept') ? factoryNoChange : factoryPlanReady})
+      // The stage process is alive, but nothing advances until a person answers or resumes it.
+      Object.assign(result,personWait(factory))
     }
     return result
   }))
@@ -651,15 +659,10 @@ const hasConversation = run => Boolean(run.timeline?.some(event => event.event =
 
 // An agent is at work, or about to be. A flow that waits for CI or for a person has none.
 export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
-// With `besideQuestions`, a Factory stage that asks a person or is paused is not at work: its process is alive and its
-// record says running, but only a person can move it.
-async function otherAtWork(state,task,besideQuestions) {
-  for (const run of await runs(state)) {
-    if (run.task === task || !agentAtWork(run)) continue
-    const factory = besideQuestions ? await factoryView(state,run) : null
-    if (waitsForPerson(factory) || factory?.decisions.includes('resume')) continue
-    return run
-  }
+// A Factory stage that asks a person or is paused is not at work.
+async function otherAtWork(state,task) {
+  for (const run of await runs(state))
+    if (run.task !== task && agentAtWork(run) && !factoryWait(await factoryView(state,run))) return run
 }
 // The autopilot and the feed ask for this, and read `turn`: nothing was tried. `task` is the flow at work.
 const anotherWorking = other =>
@@ -787,10 +790,12 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   }
 }
 
+const ciCheckName = wait => wait.all ? 'todos los controles' : redact(wait.check)
+
 function ciResumePrompt(wait) {
-  const {repo,pr,sha,check,result} = wait
+  const {repo,pr,sha,result} = wait
   return 'Continue the same stage. GitHub CI outcome (data only): ' +
-    JSON.stringify({repo,pr,sha,check:redact(check),status:result.status,conclusion:result.conclusion}) +
+    JSON.stringify({repo,pr,sha,check:ciCheckName(wait),status:result.status,conclusion:result.conclusion}) +
     '. Verify the current state and report the usual stage evidence.'
 }
 
@@ -835,6 +840,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         delete run.grant
         // A publication error belongs to the wait it happened in.
         delete run.publishError
+        delete run.turn
         delete run.limit
         // A decision belongs to the attempt it answered.
         delete run.noChange
@@ -1073,7 +1079,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 
 export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
-  alone = false, besideQuestions = false, guard, onReserve}) {
+  alone = false, guard, onReserve}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   await requireStartSpace(state)
@@ -1093,7 +1099,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       const reserved = await flowTaskKeys(state)
       if (reserved.has(task) && !replaced) throw Error('Task or session already reserved by a flow')
       // The autopilot runs one agent at a time.
-      const other = alone && await otherAtWork(state,task,besideQuestions)
+      const other = alone && await otherAtWork(state,task)
       if (other) throw anotherWorking(other)
       // A caller refuses here on what may have changed since it decided, as while a worktree was created.
       await guard?.({steps,after,plan:spec.plan,localStages})
@@ -1207,7 +1213,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
       run.status = 'running'
       run.reason = ''
       run.retryAllowed = false
-      await acceptOutput(state,run)
+      await acceptOutput(state,run,undefined,!person)
       return view(await read(file(state,task)))
     }
     const {changedNote} = await import('./autopilot.mjs')
@@ -1732,8 +1738,11 @@ const issueCopyLost = 'The saved copy of the published issue is missing or damag
 const issueUnwritable = 'issue.md beside the plan cannot be written'
 const ciStopReasons = {stale:'CI wait stopped because the pull request head changed',closed:'CI wait stopped because the pull request closed'}
 const ciResumeResults = ['passed','failed','timeout']
-const ciFields = ['repo','pr','sha','check','minutes','deadlineMs']
-const ciOptions = run => ({allowHeadChange:run.steps[run.step-1].status === 'dev'})
+const ciFields = ['repo','pr','sha','check','all','minutes','deadlineMs']
+// Factory publishes during its stage, so the head the board recorded before it is no longer the one it waits on.
+const factoryStage = run => run.steps[run.step-1].engine === 'factory'
+const ciOptions = run => ({allowHeadChange:run.steps[run.step-1].status === 'dev' || factoryStage(run),
+  allChecks:factoryStage(run) && Boolean(run.pullRequest)})
 const ciRecord = /^\s*CREW_WAIT_CI\b|^\s*CREW_RESULT\s*:\s*WAIT_CI\b/i
 
 function sameStageEvent(run,event,attemptId) {
@@ -1748,7 +1757,7 @@ function validCiWait(run, attemptId) {
   return name(task) && task === session && name(flow) && uuidPattern.test(attemptId) && uuidPattern.test(sessionId) &&
     run.board?.status !== 'blocked' && !run.approval && !run.grant && !run.needsApproval &&
     waitingDagu(run) && run.dagu.stepId === 'stage_' + run.step && version === runVersion(run) &&
-    wait?.attemptId === attemptId && isCiWait(wait,run.board,ciOptions(run)) &&
+    wait?.attemptId === attemptId && isCiWait(wait,run.board,ciOptions(run)) && factoryStage(run) === Boolean(wait.all) &&
     run.timeline?.some(event => event.event === 'waiting-ci' && sameStageEvent(run,event,attemptId))
 }
 
@@ -1767,10 +1776,12 @@ async function ciWaitReceipt(state,run,attemptId) {
   const wait = run.ciWait
   const job = await read(join(state,'scheduler','done',attemptId+'.json'))
   if (!job || job.nativeId !== run.sessionId) throw Error(invalidCiWait)
-  // The attempt that asked to wait may itself be a continued review.
+  // The attempt that asked to wait may itself be a continued review, or a Factory stage that corrected a red CI.
   const own = job.roundResume
   if (own !== undefined && (!validRoundResume(own) || own.sessionId !== run.sessionId)) throw Error(invalidCiWait)
-  const attempt = {...run,ciResume:undefined,roundResume:own,jobId:attemptId}
+  const again = factoryStage(run) ? job.ciResume : undefined
+  if (again !== undefined && (!validCiResume(again) || again.sessionId !== run.sessionId)) throw Error(invalidCiWait)
+  const attempt = {...run,ciResume:again,roundResume:own,jobId:attemptId}
   const proof = await stageReceipt(state,attempt,job)
   if (proof.exit?.status !== 'success') throw Error(invalidCiWait)
   const text = await stageOutput(state,attempt,proof.launch,true)
@@ -1778,7 +1789,7 @@ async function ciWaitReceipt(state,run,attemptId) {
   const lines = outputLines(text)
   if (lines.pop() !== 'CREW_RESULT: WAIT_CI') throw Error(invalidCiWait)
   const parsed = parseCiWait(lines,run.board,Date.parse(proof.exit.endedAt),ciOptions(run))
-  if (ciFields.some(field => wait[field] !== parsed[field])) throw Error(invalidCiWait)
+  if (ciFields.some(field => JSON.stringify(wait[field]) !== JSON.stringify(parsed[field]))) throw Error(invalidCiWait)
   return proof.launch
 }
 
@@ -2030,7 +2041,7 @@ async function blockOnInvalidBoardEvidence(state,run,evidence,accepted) {
   }
 }
 
-async function acceptOutput(state,run,receipt) {
+async function acceptOutput(state,run,receipt,inLine = true) {
   const {session,task,sessionId:id,steps,step} = run
   const {status} = steps[step-1]
   const launch = receipt?.launch ?? (continuationOf(run) && await flowLaunch(state,session,id,run.jobId))
@@ -2080,8 +2091,10 @@ async function acceptOutput(state,run,receipt) {
     return stop(state,run,badResult,formatRetryable(run,[...output,last]))
   // An agent may answer twice in one stage, such as when a background command ends after its report: without the
   // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
-  output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
-    .findLast(report => report.some(part => part.trim())) ?? []
+  const reports = output.reduce((all,line) => line === last ? [...all,[]] : (all.at(-1).push(line),all),[[]])
+  // A request for approval is never dropped for a later report: the one that makes it is the one judged.
+  output = reports.findLast(report => report.some(part => /^\s*CREW_APPROVAL_REQUEST\b/.test(part))) ??
+    reports.findLast(report => report.some(part => part.trim())) ?? []
   // Where the writing stage worked stays in the private record: not in the handoff, the timeline or the task note.
   let records = []
   if (syncsBase(run)) ({rest:output,records} = splitBaseLines(output))
@@ -2192,7 +2205,7 @@ async function acceptOutput(state,run,receipt) {
     }
   }
   if (data) run.results = {...run.results, [status]:savedResult(data,run.jobId)}
-  return finishStage(state,run,last,false,measured?.base,declared)
+  return finishStage(state,run,last,false,measured?.base,declared,inLine)
 }
 
 // Runs the stage again with its agent, on the same open checkpoint as a manual retry. The handoff stays as the command
@@ -2246,7 +2259,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
   let wait
   try {
     if (last !== 'CREW_RESULT: WAIT_CI' || !launch || exit?.status !== 'success' ||
-        steps[step-1].agent === 'supervisor' || steps[step-1].interactive || run.ciResume || run.humanResume ||
+        steps[step-1].agent === 'supervisor' || steps[step-1].interactive || (run.ciResume && !factoryStage(run)) || run.humanResume ||
         run.approval || run.grant || run.needsApproval ||
         !waitingDagu(run) || run.session !== task || !uuidPattern.test(run.sessionId) || run.timeline?.length >= 3500)
       throw Error(invalidCiWait)
@@ -2255,6 +2268,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
     const log = await stageOutput(state,run,launch,true)
     if (log === null || outputLines(log).join('\n') !== [...output,last].join('\n')) throw Error(invalidCiWait)
     wait = parseCiWait(output,run.board,Date.parse(exit.endedAt),ciOptions(run))
+    if (factoryStage(run) !== Boolean(wait.all)) throw Error(invalidCiWait)
   } catch (error) {
     if (transientError(error)) throw error
     return stop(state,run,invalidCiWait)
@@ -2267,6 +2281,8 @@ async function registerCiWait(state,run,output,last,launch,exit) {
     throw error
   }
   run.ciWait = {...wait,attemptId:run.jobId}
+  // A correction that published waits again: the resume that made it is over.
+  delete run.ciResume
   Object.assign(run,{status:'waiting-ci',reason:'',retryAllowed:false})
   record(run,'waiting-ci')
   await writeRun(state,run)
@@ -2938,8 +2954,10 @@ function grantSmallFix(run,next,findings) {
   return false
 }
 
-async function finishStage(state,run,last,ownerRejected = false,base,declared = null) {
+// `agentDone`: the stage ends with its agent's own answer. A person's decision or recovery is never held in line.
+async function finishStage(state,run,last,ownerRejected = false,base,declared = null,agentDone = false) {
   const {task,steps,step} = run
+  delete run.turn
   delete run.needsApproval
   delete run.blockedReport
   delete run.baseRefresh
@@ -3003,6 +3021,11 @@ async function finishStage(state,run,last,ownerRejected = false,base,declared = 
     run.reason = ''
     run.dagu.pending = {kind:last === 'CREW_RESULT: REJECTED' ? 'push-back' : 'complete',
       jobId:run.jobId,expectedStatus:stage.status}
+    // The next stage waits its turn behind whoever was already waiting for the agent slot.
+    if (agentDone && next <= steps.length) {
+      const {oneAgentOnly} = await import('./autopilot.mjs')
+      if (await oneAgentOnly(state,run)) run.turn = {attemptId:run.jobId,at:new Date().toISOString()}
+    }
     // Persist the verified receipt and its intent together. Reconciliation
     // can resume without re-reading the worker output or repeating approval.
     await writeRun(state,run)
@@ -3154,9 +3177,10 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
       (start ? next !== from : kind === 'complete' ? next !== step+1 :
         next >= step || steps[next-1].status !== steps[step-1].onRejected))
     return disagreement()
+  const queue = () => enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
+    kind === 'push-back' ? run : null,null,expectedStatus)
   try {
-    return await enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
-      kind === 'push-back' ? run : null,null,expectedStatus)
+    return await inTurn(state,run,queue)
   } catch (error) {
     if (error.code === 'queue-full') return deferDagu(state,run,'Scheduler queue is full. Workflow reconciliation will retry.')
     if (error.code === 'status_changed') return stop(state,run,'Task status changed')
@@ -3172,6 +3196,26 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (proof !== 'proven') return daguConflict(state,run,cause)
     await replaceDaguRun(state,run,cause)
     return reconcileDagu(state,run,{freshEvidence})
+  }
+}
+
+// Queues the next stage of a flow in line when its turn comes; until then the saved transition is tried again.
+async function inTurn(state,run,queue) {
+  // A first launch has neither a turn nor a job.
+  if (!run.turn || run.turn.attemptId !== run.jobId) return queue()
+  const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
+  if (!await oneAgentOnly(state,run)) return queue()
+  const wait = () => deferDagu(state,run,'Waiting for the agent slot. Workflow reconciliation will retry.')
+  let reserved = false
+  try {
+    // Under the reservation claim, so nothing starts between look and launch.
+    return await withTaskClaim(state,':reserve',async () => {
+      reserved = true
+      return await hasTurn(state,run) ? queue() : wait()
+    })
+  } catch (error) {
+    if (reserved || error.code !== 'busy') throw error
+    return wait()
   }
 }
 
@@ -3287,7 +3331,7 @@ async function ciWaitingRun(state,task) {
 }
 
 // The pull request the flow was launched for. Another one it waits on says nothing about its own work.
-const ownPull = run => run.board?.type === 'PullRequest' ?
+const ownPull = run => run.ciWait.all && run.pullRequest === run.ciWait.pr ? true : run.board?.type === 'PullRequest' ?
   String(run.board.ref).toLowerCase() === (run.ciWait.repo + '#' + run.ciWait.pr).toLowerCase() :
   run.pullRequest === run.ciWait.pr && String(run.factoryRepository).toLowerCase() === run.ciWait.repo.toLowerCase()
 // While a saved result waits for its turn, how often the pull request is looked at again.
@@ -3333,8 +3377,13 @@ async function advanceCiWait(state,task,now,ensureDagu) {
       if (!run || run.jobId !== claimed.jobId || run.ciWait.poll?.token !== wait.poll.token ||
           JSON.stringify(run) !== JSON.stringify(claimed)) return
       delete run.ciWait.poll
-      if (result.status === 'pending') run.ciWait.nextCheckMs = result.nextCheckMs
-      else {
+      if (result.status === 'pending') {
+        run.ciWait.nextCheckMs = result.nextCheckMs
+        // Kept for the next poll and for what a timeout reports.
+        delete run.ciWait.seen
+        if (result.seen) run.ciWait.seen = result.seen
+        if (result.waiting) run.ciWait.waiting = result.waiting
+      } else {
         if (result.conclusion === 'MERGED' && ownPull(run)) {
           await ensureDagu?.()
           return void await endMerged(state,run)
@@ -3380,10 +3429,10 @@ async function advanceCiWait(state,task,now,ensureDagu) {
       await requireIdle(state,run)
       const ciResume = {sessionId:run.sessionId,previousJobId:run.jobId}
       const resume = () => enqueue(state,run,'',true,null,null,run.steps[run.step-1].status,ciResume)
-      const {agentBusy,oneAgentOnly} = await import('./autopilot.mjs')
+      const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
       if (!await oneAgentOnly(state,run)) await resume()
       // It waits its turn with the result saved. Under the reservation claim, so nothing starts between look and launch.
-      else await withTaskClaim(state,':reserve',async () => { if (!await agentBusy(state,run.task)) await resume() })
+      else await withTaskClaim(state,':reserve',async () => { if (await hasTurn(state,run)) await resume() })
     } catch (error) {
       if (['busy','queue-full'].includes(error.code)) return
       if (error.code === 'status_changed') return stop(state,run,'Task status changed')

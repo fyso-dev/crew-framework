@@ -333,6 +333,32 @@ test('a rejected push hook leaves the branch alone and publish retries the same 
   assert.equal(f.head(), sha)
 })
 
+test('a CI wait needs publication, a time limit and a checks stage to return from', t => {
+  const ci = { minutes: 30, requiredChecks: ['Tests'] }
+  assert.deepEqual(validatePullRequestPolicy({ ...pullRequestPolicy(), ci }).ci, ci)
+  for (const [change, message] of [
+    [{ ci: { minutes: 0 } }, /entre 1 y 180/], [{ ci: { minutes: 30, other: true } }, /minutes y requiredChecks/],
+    [{ ci: { minutes: 30, requiredChecks: ['Tests', 'Tests'] } }, /sin repetir/], [{ ci, push: false }, /push: true/],
+  ]) assert.throws(() => validatePullRequestPolicy({ ...pullRequestPolicy(), ...change }), message)
+  const f = pullRequestFixture(t, { policy: policy => {
+    policy.pullRequest.ci = ci
+    delete policy.workflow.flow.stages[0].onRejected
+    delete policy.workflow.flow.stages[0].maxReturns
+  } })
+  assert.match(f.request().stderr, /ci requiere en workflow\.flow una etapa checks con onRejected/)
+})
+
+test('a red CI is corrected only for a commit that Crew published', t => {
+  const f = pullRequestFixture(t)
+  const failure = join(f.temp, 'ci-failure.json')
+  writeFileSync(failure, JSON.stringify({ sha: f.head(), previous: 'other', checks: [{ name: 'Tests' }] }))
+  const refused = f.request('--ci-failure', failure)
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /Crew no publicó ese commit/)
+  assert.deepEqual(f.agents(), [])
+  assert.equal(f.pushes(), 0)
+})
+
 test('prePush "ci" leaves the gate of the pre-push to CI, and says so', t => {
   for (const [change, message] of [[{ prePush: 'skip' }, /solo admite "ci"/], [{ prePush: 'ci', push: false }, /push: true/]]) {
     assert.throws(() => validatePullRequestPolicy({ ...pullRequestPolicy(), ...change }), message)

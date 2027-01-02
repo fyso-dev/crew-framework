@@ -32,7 +32,7 @@ export async function waitForFlow(state,{task,runId,timeout_s:seconds=defaultWai
   for (;;) {
     const [run] = await flowViews(state,{task})
     if (run?.runId !== runId) throw Error('Flow missing or replaced. Check ui_snapshot for the current runId.')
-    const ready = ['completed','blocked','stopped','approval','waiting-human'].includes(run.status)
+    const ready = ['completed','blocked','stopped','approval','paused','waiting-human'].includes(run.status)
     const waitedMs = Math.floor(performance.now() - started)
     const left = seconds * 1000 - waitedMs
     if (ready || left <= 0) return {...compactFlow(run),timedOut:!ready,waitedMs}

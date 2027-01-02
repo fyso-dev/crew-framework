@@ -203,7 +203,7 @@ test('the waiting ticket is listed under Requieren atención with "Espera tu res
   assert.deepEqual(groupTickets(['A', task], ['A', task], key => key === task ? status : {}, 'A').attention, [task])
   // The panel says what is asked; the notice does not repeat it.
   assert.equal(ticketNotice({flow:run()}), null)
-  assert.match(html, /\['approval','waiting-ci','blocked','waiting-human'\]/)
+  assert.match(html, /\['approval','paused','waiting-ci','blocked','waiting-human'\]/)
   assert.match(html, /Requieren atención/)
 })
 

@@ -81,7 +81,7 @@ An issue and the pull requests that close it are one task. A pull request in ano
 
 A task may have one open pull request per repository, in several repositories at once, whether each closes the issue or says `Part of`. Two open ones in the same repository ask a person, who is told which.
 
-- A round is given all of them, with each one's checkout, branch, head and failing checks, within the prompt limit: when space runs out the details are cut, never the names, what is wrong with each, or the rules. With more than one checkout, the prompt allows a new pull request in another repository of the issue.
+- A round is given all of them, with each one's checkout, branch, head and failing checks, within the prompt limit: when space runs out the details are cut, never the names or the rules. What is wrong with each is kept too while it fits; with too many pull requests one sentence tells the agent to check each for conflicts, checks, threads and draft. If even that does not fit, no flow starts and a person is asked. With more than one checkout, the prompt allows a new pull request in another repository of the issue.
 - The task is ready only when every one is ready. A conflict, a failing check or a draft in any of them starts a round; it waits for checks only when nothing else needs work. A push to any of them counts as a new head for the attempt limits.
 - They are [merged](#merge) in the order of `checkouts`, one per pass. Nothing in an issue or a description changes that order: put a repository that others depend on first.
 - A pull request in an excluded repository is never worked on or merged, its card is not touched, and it does not hold the others back. With no open or merged one elsewhere, the whole task is left alone. While one of them is open and the issue stays open after the others are merged, the task is not done: it waits, says which one is left, and starts no round for it.
@@ -99,11 +99,13 @@ One open pull request like that per repository is the task's, with everything th
 
 Merging the last open one when it is a part leaves the issue open: unless a pull request that closes the issue was merged too, its card does not go to `statuses.merged`, the task does not show **Mergeada**, and one more round does what is left, told which parts are merged and which repositories are excluded. This also applies to a part a person merged, and to an issue that was reopened after an older merge. A task with several issues is done only when each one is closed or was closed by what was just merged. A round that adds no pull request is not repeated: a person is asked, with what is merged and what is missing. The rounds count towards `maxAttempts`. The prompt asks agents to write the `Part of` line.
 
-One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent stops, before a new task is taken. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
+One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent's stage ends, before that flow's next stage and before a new task is taken. The flow that stood aside goes right after it: they take the slot in the order they began to wait, so later checks cannot postpone it. If the one whose turn it is does not start while the slot stays free for a minute, the next one goes. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
 
 While the autopilot is on, each task it will take is a row of the ticket list with the status **En cola** and its position, also in the ticket's own view. When it starts, its card moves to `statuses.dev` at once and the row shows its real stage. A task the autopilot merged says **Mergeada**. Beside the tickets, under **Piloto automático**, you see the running task, what waits for GitHub and since when, and what needs you. **Acciones** also lists the queue in order. With the autopilot off both lists stay, dimmed, as last read. The page never asks GitHub.
 
 A flow is the autopilot's own when the autopilot started it, launched work on it or moved its card to `statuses.dev`. Such a flow goes on while its card is in the queue or in `statuses.dev`, also when `statuses.dev` is not a queue column. A card a person moves elsewhere stops it.
+
+A task with an open card in the queue and another card in a `frozen` column is not taken, such as after an enqueue that stopped half way. **En espera** names the card and its column; move it to the queue to go on.
 
 When the flow of a task it can take is blocked:
 
@@ -141,7 +143,7 @@ A retry and the unblock job get `note` as it is now. If you change or remove it,
 
 ## Merge
 
-Off by default. `merge` names, per repository, the base branches the autopilot may merge into. Only the server's pass merges, only while the autopilot is on, one pull request per pass, with a merge commit when the repository allows it and a squash otherwise. Everything below is read again right before merging, and what cannot be read counts against it:
+Off by default. `merge` names, per repository, the base branches the autopilot may merge into. Only the server's pass merges, only while the autopilot is on, one pull request per pass, with a merge commit when the repository allows it and a squash otherwise. Everything below is read again right before merging, and what cannot be read counts against it. A failed read holds back its own task only, which waits saying so, while the others and new work go on; a GitHub rate limit stops the whole pass. When what a sent merge left cannot be read, nothing else is merged until it can.
 
 - The pull request is open, not a draft, not from a fork, into a listed base and without conflicts.
 - Every other open pull request of the task passes all of these conditions too, each on its own head, or none is merged. With several, one into a base that is not listed asks a person. So does a task with two open ones in a repository, one of its own in a repository without a checkout, or more linked pull requests than can be read.
@@ -188,4 +190,4 @@ A refused CI run (billing) is treated as a failing check: the autopilot tries to
 
 Agents run as your system user. A shell command in a flow stage or unblock job can write files under `.crew`, including the autopilot's. The same limit applies to the rest of Crew.
 
-A [Crew Factory stage](flows.md#running-a-stage-with-crew-factory) that waits for you to approve its plan still counts as working: the autopilot does not ask for you and takes nothing else until you decide in **Flujos**. In an Etendo project it cannot start a flow with a Factory stage, because it does not choose the repository.
+A [Crew Factory stage](flows.md#running-a-stage-with-crew-factory) that waits for you, to approve its plan, to answer a result without changes or to **Reanudar** a pause, does not count as working: the autopilot asks for you once and takes the next task meanwhile. If you answer while that other task works, both run. In an Etendo project it cannot start a flow with a Factory stage, because it does not choose the repository.

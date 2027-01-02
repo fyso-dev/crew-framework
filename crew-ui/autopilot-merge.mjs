@@ -116,6 +116,11 @@ async function baseState(gh,owner,repo,base) {
 }
 
 const wait = why => ({wait:why})
+/** A read that failed holds back its own task only. A limit stops the whole pass. */
+const readFailed = error => {
+  if (error.limited) throw error
+  return {wait:'no se pudo leer de GitHub (' + plain(error.message,120) + ')',unread:true}
+}
 const person = (why,step) => ({person:why,step})
 const again = why => ({again:why})
 
@@ -365,7 +370,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
   const asked = []
   // A merge that was sent and never confirmed, such as when the server stopped, is settled before anything else.
   if (memory.merging) {
-    const found = await outcome(gh,owner,memory.merging)
+    const found = await outcome(gh,owner,memory.merging).catch(error => { readFailed(error) })
     if (!found) return asked
     if (found.merged) await conclude({config,gh,memory,board,intent:memory.merging,commit:found.commit,save,move,now})
     else delete memory.merging
@@ -379,7 +384,9 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
     const run = flowFor(flows,unit.key), pr = pulls.get(repo + '#' + number)
     const known = verifiedFor(memory,unit.key,repo + '#' + number)
     if ((known?.task === run.task && known.job === run.jobId) || checkedSince(run) === null || pr.draft) continue
-    const pull = (await gh(mergeQuery,{owner,name:repo,number}))?.repository?.pullRequest
+    // One that cannot be read is said by the conditions below, or asked again on a later pass.
+    const pull = await gh(mergeQuery,{owner,name:repo,number}).then(found => found?.repository?.pullRequest)
+      .catch(error => { readFailed(error) })
     if (pull) await verifiedHead({memory,key:unit.key,home:unit.repo,run,pull,number,owner,repo,activity})
   }
   const waits = {}, brakes = {}
@@ -395,8 +402,10 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
     // Every one of the task has to pass before the first of them is merged.
     const gates = []
     for (const ref of unit.targets) {
-      const gate = await mergeGate({config,gh,activity,unit,ref,run,memory,proposals,flows})
+      const gate = await mergeGate({config,gh,activity,unit,ref,run,memory,proposals,flows}).catch(readFailed)
       gates.push({ref,gate})
+      // Nothing was learned of the repository: a known brake stays, and it is read again for the next task.
+      if (gate.unread) continue
       checked.add(ref.repo)
       if (gate.broken) break
       delete brakes[ref.repo]
@@ -408,7 +417,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
       const [{ref}] = gates
       const flow = flowFor(await readFlows(state),key)
       gates[0] = {ref,gate:flow?.status !== 'completed' || flow.jobId !== run.jobId ? wait('su flujo cambió') :
-        await mergeGate({config:latest,gh,activity,unit,ref,run:flow,memory,proposals,flows})}
+        await mergeGate({config:latest,gh,activity,unit,ref,run:flow,memory,proposals,flows}).catch(readFailed)}
     }
     const stop = gates.find(item => item.gate.broken)
     if (stop) {
@@ -460,7 +469,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
         failure = error
       }
       if (failure) {
-        const found = await outcome(gh,owner,intent)
+        const found = await outcome(gh,owner,intent).catch(error => { readFailed(error) })
         // Without an answer the intent stays, and the next pass asks again.
         if (!found) continue
         if (found.merged) { failure = null; commit = found.commit }
@@ -499,7 +508,8 @@ export async function mergePreview({config,gh,activity,board,pulls,flows,proposa
   for (const unit of candidates({config,board,pulls,flows,memory:copy})) {
     const gates = []
     for (const ref of unit.targets)
-      gates.push({ref,gate:await mergeGate({config,gh,activity,unit,ref,run:flowFor(flows,unit.key),memory:copy,proposals,flows})})
+      gates.push({ref,gate:await mergeGate({config,gh,activity,unit,ref,run:flowFor(flows,unit.key),memory:copy,proposals,flows})
+        .catch(readFailed)})
     const all = gates.every(item => item.gate.ok)
     for (const [at,{ref,gate}] of gates.entries()) lines.push('  - ' + unit.key + ' (' + refOf(ref) + '): ' + (!gate.ok ?
       'no: ' + (gate.broken ?? gate.wait ?? gate.person ?? gate.again) : !all ? 'listo, pero no se mergea ninguno mientras otro no pase' :
