@@ -36,7 +36,7 @@ import { defaultPlan, interactiveProblem, isExtension, planFor, planStageProblem
 import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, planStageInstruction,
   pointedStagePlan, restoreStagePlan, saveStagePlan, splitStagePlan, stagePlanIntact, unsavedStagePlan } from './stage-plan.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
-import { processGone, processIdentity } from './processes.mjs'
+import { processGone, processIdentity, sameProcess } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
 import {fallback} from './log-once.mjs'
@@ -1327,6 +1327,13 @@ async function check(state, run, identity = processIdentity) {
       !await readLaunchRecord(state,run.session,run.sessionId,{strict:true}))
     return stop(state,run,staleHead,true)
   let receipt = await stageReceipt(state,run,job)
+  if (receipt.beforeStart) {
+    const launch = receipt.beforeStart
+    const matches = found => typeof found?.command === 'string' && sameProcess(launch,found)
+    if (matches(await identity(launch.pid,matches))) return
+    // The runner may have logged its entire execution and exited during the process lookup.
+    receipt = await stageReceipt(state,run,job)
+  }
   if (receipt.error) return stop(state,run,receipt.error)
   const {launch,id,exit} = receipt
   run.sessionId = id
@@ -1384,7 +1391,12 @@ async function stageReceipt(state,run,job) {
       (resume && (launch.flowJobId !== jobId || !offset(launch.outputOffset) || !offset(launch.liveLogOffset))))
     return {error:'Unconfirmed launch identity'}
   const live = resume ? await readLiveSince(state,launch) : await readLiveText(state)
-  if (live === null) return {error:'Unconfirmed launch identity'}
+  if (live === null) {
+    // A fresh runner can be dispatched before it creates the project's first live log.
+    const first = !resume && run.status === 'queued' && launch.flowJobId === jobId && job.nativeId === id &&
+      launch.liveLogOffset === 0 && !Object.hasOwn(launch,'liveLogFile')
+    return {error:'Unconfirmed launch identity',beforeStart:first ? launch : null}
+  }
   const events = live.split(/\r?\n/)
     .map(line => line.split('  '))
     .filter(([,key,owner,label]) => key === session && owner === 'requested_by=' + agent && matchesRunLabel(launch.label,label))

@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {advanceCiWaits, advanceFlows, flowViews, retryFlow, saveFlow, startFlow, stopFlow, templateVersion} from './flows.mjs'
-import {createDispatcher, runDue} from './scheduler.mjs'
+import {createDispatcher, runDue, startScheduler} from './scheduler.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
 const task = 'sample-7'
@@ -23,6 +23,10 @@ const [status] = process.argv.slice(2)
 fs.appendFileSync('runs.log',status + ' ' + process.env.CREW_MODEL + ' ' + process.env.CREW_SESSION + '\\n')
 const plan = fs.existsSync(status + '.json') ? JSON.parse(fs.readFileSync(status + '.json','utf8')) : {}
 if (plan.print) console.log(plan.print)
+if (plan.pause) {
+  const timer = setInterval(() => { if (fs.existsSync('resume')) clearInterval(timer) },20)
+  setTimeout(() => process.exit(1),8000).unref()
+}
 if (plan.hold) { fs.writeFileSync('held',String(process.pid)); setInterval(() => {},1000) }
 else process.exitCode = plan.exit ?? 0
 `
@@ -77,19 +81,23 @@ async function project(t,{steps = [sync,then],flowPolicy = {},commands,ticket,cl
   })
   const view = async () => (await flowViews(state))[0]
   const read = name => readFile(join(cwd,name),'utf8')
+  const launch = createDispatcher({workspace,state,env,etendo})
+  const dispatchJob = async (job,wake) => {
+    const result = await launch(job,wake)
+    pids.push(result.pid)
+    return result
+  }
   const dispatch = async () => {
-    const errors = [], launch = createDispatcher({workspace,state,env,etendo})
+    const errors = []
     await runDue({state,workspace,now:() => Date.now() + 1000,dispatch:async job => {
-      try {
-        const result = await launch(job)
-        pids.push(result.pid)
-        return result
-      } catch (error) { errors.push(error.message); throw error }
+      try { return await dispatchJob(job) }
+      catch (error) { errors.push(error.message); throw error }
     }})
     assert.deepEqual(errors,[])
   }
   return {
-    workspace, state, view, read, configure, dispatch, until, alive,
+    workspace, state, view, read, configure, dispatch, dispatchJob, until, alive,
+    active:() => pids.some(alive),
     plan:(status,value) => writeFile(join(cwd,status + '.json'),JSON.stringify(value)),
     start:() => startFlow({workspace,state,flow:'delivery',task:key,prompt:'Sync the state',etendo}),
     record:async () => JSON.parse(await readFile(join(state,'flows',key + '.json'),'utf8')),
@@ -105,6 +113,57 @@ async function project(t,{steps = [sync,then],flowPolicy = {},commands,ticket,cl
     },
   }
 }
+
+for (const stop of [false,true]) test('scheduler wakes on flow dispatch and local exit' + (stop ? ' unless stopped' : ''), async t => {
+  const p = await project(t)
+  await p.plan('dev',{pause:true})
+  await p.start()
+  const scheduler = startScheduler({state:p.state,intervalMs:60_000,dispatch:p.dispatchJob})
+  try {
+    await p.until(async () => (await p.record()).status === 'running','dispatch wake')
+    if (stop) await scheduler.stop()
+    await writeFile(join(p.workspace,'resume'),'')
+    if (stop) {
+      await p.until(() => !p.active(),'stage exit')
+      await delay(150)
+      assert.equal((await p.record()).status,'running')
+    } else {
+      await p.until(async () => (await p.view()).status === 'completed','exit wake')
+      assert.equal(await p.read('runs.log'),'dev local ' + task + '\nreview local ' + task + '\n')
+    }
+  } finally { await scheduler.stop() }
+})
+
+test('two notifications during a scan request one follow-up, without overlapping scans', async t => {
+  const p = await project(t)
+  await p.plan('dev',{pause:true})
+  await p.start()
+  const hold = Promise.withResolvers()
+  let wake, scans = 0
+  const scheduler = startScheduler({state:p.state,intervalMs:60_000,
+    dispatch:(job,notify) => { wake = notify; return p.dispatchJob(job,notify) },
+    dagu:{stop:() => {},ensure:() => {
+      if (++scans === 2) {
+        wake()
+        wake()
+        return hold.promise
+      }
+    }},
+  })
+  try {
+    await p.until(() => scans >= 2,'the dispatch scan')
+    await delay(100)
+    assert.equal(scans,2)
+    hold.resolve()
+    await p.until(() => scans >= 3,'one follow-up scan')
+    await delay(100)
+    assert.equal(scans,3)
+  } finally {
+    hold.resolve()
+    await scheduler.stop()
+    await writeFile(join(p.workspace,'resume'),'')
+  }
+})
 
 test('local stages complete a flow with their commands and no model', async t => {
   const p = await project(t)

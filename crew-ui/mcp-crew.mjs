@@ -56,6 +56,8 @@ const longCalls = new Set(['crew_wait_session','crew_wait_flow',runChain,continu
 function deliveryCatalog(tools,{stages,promptMaxBytes},delivery) {
   const allowed = deliveryTools(delivery)
   const catalog = tools.filter(tool=>allowed.includes(tool.name))
+  const readStatus = catalog.find(tool=>tool.name==='crew_status')
+  readStatus.description = 'Read project status with no arguments. Pass task with an exact flow task key to see its stage and run ID, or session for an individual project session.'
   const save = catalog.find(tool=>tool.name==='crew_save_flow')
   save.description = 'Create a Factory template. Use a status and agent pair from ui_snapshot({view:"flows"}).delivery.stages. Follow delivery.allowedPaths where present. Use exactly one Factory stage first. No completion roles. ' +
     (delivery.integration ? 'Require these exact local stages in order: ' + delivery.integration.join(', ') :
@@ -255,7 +257,7 @@ async function sessionStatus({workspace, state, scope, env, adapters}) {
 }
 
 /** A declared task across its sessions: stage, liveness and resumable ids of each. */
-async function declaredTaskStatus({task, ...options}) {
+async function declaredTaskStatus({task, includeFlow = false, ...options}) {
   const {state} = options
   const wanted = parseTask(task)
   const links = readTaskLinks(state)
@@ -263,10 +265,18 @@ async function declaredTaskStatus({task, ...options}) {
   const view = await groupedTaskView(state,[...new Set([...names,...links.sessions.keys()])])
   const taskRef = view.taskRefs[wanted.key]
   const members = view.sessionGroups[wanted.key]
+  // The delivery operator uses the key returned by its chain. Flow launches
+  // do not need an explicit project session link. Never infer one from a URL.
+  let flow
+  if (includeFlow && task === wanted.key) {
+    const {flowViews} = await import('./flows.mjs')
+    const [run] = await flowViews(state,{task})
+    if (run?.steps?.[0]?.engine === 'factory') flow = compactFlow(run)
+  }
   // A full reference must be the recorded one: the same key under another owner is a different task.
-  if (!taskRef || !members || (task.includes('#') && taskRef !== wanted.task)) throw Error('Unknown task in this project: ' + task)
-  const statuses = await Promise.all(members.map(session => sessionStatus({...options,scope:session})))
-  return {task:wanted.key, taskRef, taskKey:wanted.key, taskStatus:view.taskStatuses[wanted.key],
+  if ((!flow && (!taskRef || !members)) || (task.includes('#') && taskRef !== wanted.task)) throw Error('Unknown task in this project: ' + task)
+  const statuses = await Promise.all((members ?? []).map(session => sessionStatus({...options,scope:session})))
+  return {task:wanted.key, taskRef, taskKey:wanted.key, taskStatus:view.taskStatuses[wanted.key], ...(flow ? {flow} : {}),
     sessions:statuses.map(({session,liveness,running,resumable,task:lock}) =>
       ({session, stage:view.taskStages[session] ?? null, liveness, running, resumable, ...(lock?.agent ? {agent:lock.agent} : {})}))}
 }
@@ -615,7 +625,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             if (args.session !== undefined || args.ticket !== undefined) throw Error('Pass task alone, without ticket or session')
             // Compared before any lookup, so a task thread learns nothing about other tasks.
             if (assignment && parseTask(args.task).key !== assignment.task) return fail('Use Global for another task')
-            const status = await declaredTaskStatus({workspace, state, task:args.task, env, adapters})
+            const status = await declaredTaskStatus({workspace, state, task:args.task, env, adapters, includeFlow:!!delivery})
             return text({...status, ...await queueField(new Set([status.taskKey, ...status.sessions.map(item => item.session)]))})
           }
           let {session, ticket:requestedTicket} = args
