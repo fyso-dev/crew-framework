@@ -14,6 +14,7 @@
 /approvals/
 /human-actions/
 /new-tasks/
+/pr-feed/
 /roles-imported.json
 /.roles-imported-*.tmp
 /board-monitor.json
