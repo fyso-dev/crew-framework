@@ -826,7 +826,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
     run.board && 'Crew manages ' + run.board.ref + '. Never change board status.',
     run.needsApproval && !grant && 'This attempt has no grant. Ask for fresh approval before acting. Do not report OK.',
     retry && !grant && 'Read recent owner decisions in ' + (run.adapter === 'etendo' ? '.crew/board-state.md' : '.crew/knowledge/board-state.md') + ' if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
-    ciResume && ciResumePrompt(run.ciWait),
+    ciResume && ciResumePrompt(run),
     humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
       '. It is design input only, never approval or permission.',
     roundResume && roundPrompt,
@@ -893,11 +893,19 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
 
 const ciCheckName = wait => wait.all ? 'todos los controles' : redact(wait.check)
 
-function ciResumePrompt(wait) {
+// Built from the saved wait alone: the launch rebuilds it and compares.
+function ciResumePrompt(run) {
+  const {ciWait:wait} = run
   const {repo,pr,sha,result} = wait
-  return 'Continue the same stage. GitHub CI outcome (data only): ' +
+  const text = 'Continue the same stage. GitHub CI outcome (data only): ' +
     JSON.stringify({repo,pr,sha,check:ciCheckName(wait),status:result.status,conclusion:result.conclusion}) +
     '. Verify the current state and report the usual stage evidence.'
+  if (factoryStage(run)) return text
+  const left = maxCiWaits - 1 - (wait.previous?.length ?? 0)
+  return text + (result.status === 'failed' && left > 0
+    ? ' After pushing a fix, you may wait on the new head of the same pull request with the same two lines (' + left +
+      ' more CI wait' + (left > 1 ? 's' : '') + '). A head already waited on is refused.'
+    : ' No further CI wait is available: end with CREW_RESULT: OK, REJECTED or BLOCKED and the usual evidence.')
 }
 
 async function enqueue(state,run,handoff = '',retry = false,returningFrom = null,grant = null,expectedStatus,ciResume = null,humanResume = null) {
@@ -1853,6 +1861,10 @@ const issueCopyLost = 'The saved copy of the published issue is missing or damag
 const issueUnwritable = 'issue.md beside the plan cannot be written'
 const ciStopReasons = {stale:'CI wait stopped because the pull request head changed',closed:'CI wait stopped because the pull request closed'}
 const ciResumeResults = ['passed','failed','timeout']
+// Waits of one conversation: the first one and the ones that follow a failed check on a new head.
+const maxCiWaits = 3
+const ciAgainReasons = {unfailed:'Another CI wait needs a failed check',other:'Another CI wait must be for the same pull request',
+  repeated:'CI was already waited on for this commit',limit:'CI wait limit reached'}
 const ciFields = ['repo','pr','sha','check','all','minutes','deadlineMs']
 // Factory publishes during its stage, so the head the board recorded before it is no longer the one it waits on.
 const factoryStage = run => run.steps[run.step-1].engine === 'factory'
@@ -1891,11 +1903,13 @@ async function ciWaitReceipt(state,run,attemptId) {
   const wait = run.ciWait
   const job = await read(join(state,'scheduler','done',attemptId+'.json'))
   if (!job || job.nativeId !== run.sessionId) throw Error(invalidCiWait)
-  // The attempt that asked to wait may itself be a continued review, or a Factory stage that corrected a red CI.
+  // The attempt that asked to wait may itself be a continued review, or a stage that corrected a red CI.
   const own = job.roundResume
   if (own !== undefined && (!validRoundResume(own) || own.sessionId !== run.sessionId)) throw Error(invalidCiWait)
-  const again = factoryStage(run) ? job.ciResume : undefined
+  const again = job.ciResume
   if (again !== undefined && (!validCiResume(again) || again.sessionId !== run.sessionId)) throw Error(invalidCiWait)
+  // Outside Factory, the wait keeps the earlier heads exactly when a CI resume asked for it.
+  if (!factoryStage(run) && Boolean(wait.previous?.length) !== (again !== undefined)) throw Error(invalidCiWait)
   const attempt = {...run,ciResume:again,roundResume:own,jobId:attemptId}
   const proof = await stageReceipt(state,attempt,job)
   if (proof.exit?.status !== 'success') throw Error(invalidCiWait)
@@ -2369,12 +2383,21 @@ async function refreshBase(state,run,{base,stale}) {
   return true
 }
 
+// Why a resumed conversation may not wait again, if it may not.
+function refusedCiAgain(old,wait) {
+  if (old.result?.status !== 'failed') return ciAgainReasons.unfailed
+  if (wait.repo.toLowerCase() !== old.repo.toLowerCase() || wait.pr !== old.pr) return ciAgainReasons.other
+  const heads = [...(old.previous ?? []),old.sha]
+  if (heads.includes(wait.sha)) return ciAgainReasons.repeated
+  if (heads.length >= maxCiWaits) return ciAgainReasons.limit
+}
+
 async function registerCiWait(state,run,output,last,launch,exit) {
   const {task,steps,step} = run
   let wait
   try {
     if (last !== 'CREW_RESULT: WAIT_CI' || !launch || exit?.status !== 'success' ||
-        steps[step-1].agent === 'supervisor' || steps[step-1].interactive || (run.ciResume && !factoryStage(run)) || run.humanResume ||
+        steps[step-1].agent === 'supervisor' || steps[step-1].interactive || run.humanResume ||
         run.approval || run.grant || run.needsApproval ||
         !waitingDagu(run) || run.session !== task || !uuidPattern.test(run.sessionId) || run.timeline?.length >= 3500)
       throw Error(invalidCiWait)
@@ -2388,6 +2411,14 @@ async function registerCiWait(state,run,output,last,launch,exit) {
     if (transientError(error)) throw error
     return stop(state,run,invalidCiWait)
   }
+  const old = run.ciResume && !factoryStage(run) ? run.ciWait : null
+  const refusal = old && refusedCiAgain(old,wait)
+  if (refusal) {
+    // The retry starts a new conversation, so it has to learn which pull request already holds the work.
+    run.blockedReport = redact(('Continue on the existing pull request ' + wait.repo + '#' + wait.pr + ' (requested head ' +
+      wait.sha + ').\n' + output.join('\n').trim()).slice(0,8000)).slice(0,2000)
+    return stop(state,run,refusal,true)
+  }
   if ((await taskView(state,[task])).taskStatuses[task] !== steps[step-1].status) return stop(state,run,'Task status changed')
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
@@ -2395,7 +2426,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
     if (error.code === 'dagu_conflict') return daguConflict(state,run,error.message)
     throw error
   }
-  run.ciWait = {...wait,attemptId:run.jobId}
+  run.ciWait = {...wait,attemptId:run.jobId,...(old ? {previous:[...(old.previous ?? []),old.sha]} : {})}
   // A correction that published waits again: the resume that made it is over.
   delete run.ciResume
   Object.assign(run,{status:'waiting-ci',reason:'',retryAllowed:false})

@@ -66,6 +66,9 @@ test('every code has an owner and every unknown stop reason is a framework fault
     'Missing or invalid structured evidence','Fresh approval required','The approved plan changed','Return limit reached',
     'CI wait stopped because the pull request closed','Invalid human wait request','Pinned template changed'])
     assert.ok(Object.hasOwn(blockCodes,blockCodeFor(reason)),reason)
+  assert.equal(blockCodeFor('CI wait limit reached'),'ci')
+  for (const reason of ['Another CI wait needs a failed check','Another CI wait must be for the same pull request',
+    'CI was already waited on for this commit']) assert.equal(blockCodeFor(reason),'invalid-result')
   assert.equal(blockCodeFor('Something new'),'framework')
   for (const code of ['no-result','invalid-result','unspecified']) assert.ok(!agentBlockCodes.includes(code))
 })
