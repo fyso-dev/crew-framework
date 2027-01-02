@@ -550,8 +550,6 @@ A stopped flow is either relaunched or discarded. It keeps its task key, and not
 
 The page routes, `/flow-stop` and `/flow-relaunch`, make the same checks as an approval. The operator has `crew_stop_flow`, `crew_relaunch_flow` and `crew_discard_stopped_flow`. They work only in a turn with a person in it, never in a scheduled, delegated or automatic turn, a flow stage, a steward or a supervisor, and the reason of a stop or a discard and the instruction of a relaunch must be what that person wrote, word for word: the whole message, or whole consecutive sentences or lines of it. A conversation kept per ticket from earlier Etendo versions cannot use them.
 
-## Discarding a blocked flow
-
 ### After the template or workflow changed
 
 A run pins its template and workflow when it starts. When either differs from the current one, a blocked or stopped Dagu flow continues on the current definition under the same task key and history, with no manual archive. The template covers its steps, completion roles and plan path; the workflow covers `flowPolicy`, a global-limit `retry` rule and the commands of local stages. Model routes do not count, and are resolved again.
@@ -560,6 +558,8 @@ A run pins its template and workflow when it starts. When either differs from th
 - **Stopped:** the relaunch with instructions adopts the current definition, and offers only the allowed stages.
 
 A stage is allowed up to the first one that changed, never past where the flow was. Any change to `flowPolicy` or the return rule, even a small one such as `agentCommands`, allows only the first stage. A plan path that moved allows no stage past the plan or design one. Transitions, required evidence, GitHub Projects, token limits and supervisor authorization apply as before. A definition a start would refuse ends nothing. A deleted or invalid template keeps the retry with the pinned steps, and a verified exit is still recovered first. The timeline records `relaunched` with the cause, and the run keeps `relaunchOf`.
+
+## Discarding a blocked flow
 
 A blocked or stopped flow, whether or not it can be retried, can be ended with **Descartar flujo** on the Crew page, after a confirmation. The operator can discard only a [stopped flow](#stopping-and-relaunching-a-flow), and not one stopped in its design stage. The request carries the current attempt ID, and Crew refuses it while an agent process of the task may still be alive or the stage is being dispatched. It cancels a job still pending, ends the Dagu run and moves its record to `.crew/flows/discarded/`, with the hosted person when there is one. The task key is then free, and the flow no longer counts against the [limit of outside agents](mcp-client.md#limit).
 
