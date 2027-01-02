@@ -26,10 +26,8 @@ crew-factory -C /absolute/path/to/project mcp /absolute/path/to/factory.json
 ```
 
 Use `crew` for Framework project commands, including the dashboard, Dagu, and
-Framework MCP. Dagu steps can invoke `crew-factory` directly. The
-[Factory command guide](factory/README.md) uses `crew` for the standalone
-Factory package. Substitute `crew-factory` when using the Framework package.
-
+Framework MCP. Dagu steps can invoke `crew-factory` directly. See the
+[Factory command guide](factory/README.md) for its commands and configuration.
 
 ## Start a project
 
