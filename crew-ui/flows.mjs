@@ -138,7 +138,8 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
   if (!eligible || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
   // A limit stopped the stage before it launched, so continuing it repeats nothing.
-  if (run.steps[run.step-1].retryable === false && !limitReasons.includes(run.reason)) return 'Manual retry disabled'
+  if (run.steps[run.step-1].retryable === false && !limitReasons.includes(run.reason) &&
+      !run.reason?.startsWith(authorizationMissing)) return 'Manual retry disabled'
   if (run.version !== runVersion(run)) return 'Pinned template changed'
   if (current !== run.steps[run.step-1].status) return 'Task status changed'
   if (!authorizing && exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId)
@@ -1049,6 +1050,8 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
   return withTaskClaim(state, task, async () => {
     const run = await read(file(state,task))
     if (!run || run.task !== task || run.jobId !== attemptId) throw Error('Stale flow attempt')
+    // An owner row answers only the missing authorization, whatever blocked the attempt since it was looked at.
+    if (source === 'authorization' && !run.reason?.startsWith(authorizationMissing)) throw Error('Stale flow attempt')
     const current = (await taskView(state,[task])).taskStatuses[task]
     const {recovery,eligible} = await retryProof(state,run)
     const problem = retryProblem(run, current, eligible)
@@ -1059,7 +1062,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     await validate(dirname(state), state, run.flow, run.steps)
     await requireIdle(state,run)
     await verifyFlowCheckpoint(state,run)
-    const actor = ['ui','operator','mcp','autopilot'].includes(source) ? source : 'manual'
+    const actor = ['ui','operator','mcp','autopilot','authorization'].includes(source) ? source : 'manual'
     if (recovery) {
       record(run,'exit-recovered',recovery.label + ' execution=' + recovery.execution,actor)
       if (attended) run.timeline.at(-1).attended = true
@@ -1219,7 +1222,7 @@ async function verifyClaimedJob(state, job, snapshot) {
     if (run.authorization?.actions.includes('base-refresh') &&
         (authorization.row !== run.authorization.row || !authorization.actions.includes('base-refresh')))
       throw Error(authorizationMissing + 'base-refresh on board-state row ' + run.authorization.row +
-        ' changed after this stage was queued. Retry the stage.')
+        ' changed after this stage was queued. A retry builds its prompt again.')
   }
   if (afterDesign) await writeIssueBack(state,run)
   if (run.board && !run.ciResume && !run.humanResume) {
@@ -1302,10 +1305,10 @@ async function check(state, run, identity = processIdentity) {
     return stop(state,run,lostStagePlan,true)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && limitReasons.includes(job.error))
     return stopOverLimit(state,run,job.error)
-  // Nothing was launched. The owner accepts the filed action and retries the stage.
+  // Nothing was launched. The owner accepts the filed action and advanceFlows retries the stage.
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error?.startsWith(authorizationMissing)) {
     delete run.authorization
-    return stop(state,run,job.error + await requestAuthorization(state,run),true)
+    return stop(state,run,job.error + await requestAuthorization(state,run),true,undefined,'owner-authorization')
   }
   // Nothing was launched. The person removes what is in the way, or puts the copy back, and retries the stage.
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
@@ -3094,6 +3097,31 @@ export const retryWaits = [5000, 15000, 30000, 60000, 120000]
 // Kept in memory: saving it would need the disk that may be failing, and a restart only retries a few times more.
 const retries = new Map()
 
+// The last error of each resume, so a flow that cannot continue is not logged again on every pass.
+const resumeErrors = new Map()
+
+/** Retries the attempt the authorization gate stopped, once an owner row covers it. */
+async function resumeAuthorized(state, task) {
+  const key = state + ':' + task
+  try {
+    const run = await read(file(state,task))
+    // A server without the settings of the run's service leaves it to the one that has them.
+    if (run?.status !== 'blocked' || !run.reason?.startsWith(authorizationMissing) || delegated(state) ||
+        daguServiceProblem(state,run.dagu)) return
+    if (!(await checkRun(state,run)).covered) return
+    const retry = () => retryFlow({state,task,attemptId:run.jobId,source:'authorization'})
+    const {agentBusy,oneAgentOnly} = await import('./autopilot.mjs')
+    if (!await oneAgentOnly(state,run)) await retry()
+    // It waits its turn. Under the reservation claim, so nothing starts between look and launch.
+    else await withTaskClaim(state,':reserve',async () => { if (!await agentBusy(state,task)) await retry() })
+    resumeErrors.delete(key)
+  } catch (error) {
+    if (['busy','queue-full'].includes(error.code) || resumeErrors.get(key) === error.message) return
+    resumeErrors.set(key,error.message)
+    logError('could not resume the authorized stage of ' + task,error)
+  }
+}
+
 export async function advanceFlows(state, ensureDagu, {identity = processIdentity} = {}) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
@@ -3149,6 +3177,10 @@ export async function advanceFlows(state, ensureDagu, {identity = processIdentit
         (active(snapshot) || transitioning(snapshot) || ['approval','waiting-human','blocked'].includes(snapshot.status))) {
       await ensureDagu()
       ensureDagu = undefined
+    }
+    if (snapshot?.status === 'blocked' && snapshot.reason?.startsWith(authorizationMissing)) {
+      await resumeAuthorized(state,task)
+      continue
     }
     if (!active(snapshot) && !transitioning(snapshot) && !following(snapshot)) continue
     await withTaskClaim(state, task, async () => {

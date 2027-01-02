@@ -16,7 +16,9 @@ The setting is pinned when a flow starts.
 
 ## What happens without a row
 
-The stage does not start and no agent runs. The flow is blocked with `Owner authorization missing: …` and one [human action](human-actions.md) is filed that adds the row. Accept it, then retry the stage. Earlier stages are not repeated.
+The stage does not start and no agent runs. The flow is blocked with `Owner authorization missing: …` and one [human action](human-actions.md) is filed that adds the row. Accept it: the stage continues by itself once a row covers it, without repeating earlier stages. While the autopilot drives the project, and in the flows it started, it first waits until no other agent is working. The same applies to a row added at a terminal, and to a stage with `retryable: false`. A stopped flow stays stopped.
+
+If an earlier stage reported malformed repositories, no row can fix it and no action is filed: relaunch from the stage that reports them.
 
 ## Rows
 
@@ -37,4 +39,4 @@ Only the owner writes. `add` and `close` work at an interactive terminal with a 
 
 ## A moved base
 
-Add `--action base-refresh` to the same row to cover merging the current base, running review and QA again on the new head, and pushing it. Stages of a flow with such a row are told that no new decision is needed for that case. Any other change needs a new authorization. If that row stops covering `base-refresh` while a stage is queued, the stage does not launch; retrying it builds the prompt again. It never allows merging the pull request or force-pushing. Grants of [`approvalActions`](flows.md#human-approval-for-one-action) stay bound to one commit.
+Add `--action base-refresh` to the same row to cover merging the current base, running review and QA again on the new head, and pushing it. Stages of a flow with such a row are told that no new decision is needed for that case. Any other change needs a new authorization. If that row stops covering `base-refresh` while a stage is queued, the stage does not launch; while a row still covers the stage, it is queued again by itself with a new prompt. It never allows merging the pull request or force-pushing. Grants of [`approvalActions`](flows.md#human-approval-for-one-action) stay bound to one commit.

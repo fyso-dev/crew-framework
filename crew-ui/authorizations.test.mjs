@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {coverage} from './authorizations.mjs'
-import {advanceFlows, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
+import {advanceFlows, flowViews, retryFlow, saveFlow, startFlow, stopFlow} from './flows.mjs'
 import {readEntry} from './human-action-store.mjs'
 import {listHumanActions, proposeHumanAction} from './human-actions.mjs'
 import {protectedRules} from './launch.mjs'
@@ -140,7 +140,8 @@ test('the policy setting is strict, the ledger is protected only with it, and ol
   assert.ok(rules.some(rule => rule.endsWith('/board-state-archive.md)')))
 })
 
-test('a stage without a covering row stops before any agent, files one action, and runs once the owner accepts it',async t => {
+/** A two stage flow whose second stage needs a row. `tick` runs the scheduler once and returns the task's flow. */
+async function gated(t,{review = {},prompt = 'Change the sample'} = {}) {
   const p = await workspace(t)
   const task = 'sample-42'
   await mkdir(join(p.state,'agents'),{recursive:true})
@@ -148,10 +149,11 @@ test('a stage without a covering row stops before any agent, files one action, a
   await mockDagu(t,p.state)
   await writeFile(join(p.state,'workflow.json'),JSON.stringify({flowPolicy:{strict:true,requiredEvidence:{dev:['repos']},
     authorization:{before:'review',actions:['push'],repositoriesFrom:'repos'}}}))
-  const options = {workspace:p.root,state:p.state,flow:'delivery',task,prompt:'Change the sample'}
-  await saveFlow({...options,mode:'create',steps:[{status:'dev',agent:'developer'},{status:'review',agent:'reviewer'}],after:[]})
+  const options = {workspace:p.root,state:p.state,flow:'delivery',task,prompt}
+  await saveFlow({...options,mode:'create',steps:[{status:'dev',agent:'developer'},{status:'review',agent:'reviewer',...review}],after:[]})
   const dispatched = []
-  let answer = 'CREW_EVIDENCE: {"summary":"Read","repos":"acme/app, acme/api"}\nCREW_RESULT: OK\n'
+  const reply = {text:'CREW_EVIDENCE: {"summary":"Read","repos":"acme/app, acme/api"}\nCREW_RESULT: OK\n'}
+  const flowOf = async (name = task) => (await flowViews(p.state)).find(run => run.task === name)
   const tick = async () => {
     await runDue({state:p.state,now:() => Date.now()+1000,identity:async () => ({started:'fixture'}),dispatch:async job => {
       dispatched.push(job)
@@ -161,18 +163,73 @@ test('a stage without a covering row stops before any agent, files one action, a
       const row = [new Date().toISOString(),session,'requested_by='+agent,label].join('  ') + '  '
       const suffix = ' executor=process model=' + job.target.model + ' execution=' + randomUUID() + '\n'
       await writeFile(join(p.state,'live.log'),row+'START'+suffix+row+'END exit=0'+suffix,{flag:'a'})
-      await writeFile(join(p.state,'operator-chat',session+'-'+sessionId+'.log'),answer)
+      await writeFile(join(p.state,'operator-chat',session+'-'+sessionId+'.log'),reply.text)
       return {session,sessionId,pid}
     }})
     await advanceFlows(p.state)
-    return (await flowViews(p.state))[0]
+    return flowOf()
   }
   const retry = attemptId => retryFlow({state:p.state,task,attemptId,source:'ui'})
   const filed = () => listHumanActions({workspace:p.root,state:p.state,task})
+  /** Runs the first stage and stops at the gate. */
+  const block = async () => {
+    await startFlow(options)
+    await tick()
+    return tick()
+  }
+  return {p,task,options,dispatched,reply,tick,flowOf,retry,filed,block}
+}
 
+for (const retryable of [true,false])
+  test('accepting the filed action is all it takes for the gated stage to run once, retryable: ' + retryable,async t => {
+    const {p,dispatched,reply,tick,filed,block} = await gated(t,{review:{retryable}})
+    let run = await block()
+    for (let pass = 0; pass < 3; pass++) run = await tick()
+    assert.equal(run.status,'blocked')
+    assert.equal(run.canRetry,true)
+    assert.equal(run.timeline.findLast(event => event.event === 'blocked').blockCode,'owner-authorization')
+    assert.equal(dispatched.length,1)
+    const actions = await filed()
+    assert.equal(actions.length,1)
+
+    assert.equal((await (await approve(p,actions[0].id))()).status,0)
+    // The agent's own block is not resumed again by the row.
+    reply.text = 'Waiting for a push decision.\nCREW_RESULT: BLOCKED\n'
+    for (let pass = 0; pass < 4; pass++) run = await tick()
+    assert.equal(run.reason,'CREW_RESULT: BLOCKED')
+    assert.deepEqual(dispatched.map(job => job.target.agent),['developer','reviewer'])
+    assert.equal(run.timeline.filter(event => event.event === 'retry' && event.source === 'authorization').length,1)
+  })
+
+test('an authorized stage of an autopilot flow waits until no other flow is at work',async t => {
+  const {p,options,dispatched,tick,flowOf,filed,block} = await gated(t,{prompt:'Autopilot task sample-42'})
+  await block()
+  await saveFlow({...options,flow:'solo',mode:'create',steps:[{status:'dev',agent:'developer'}],after:[]})
+  await startFlow({...options,flow:'solo',task:'sample-43'})
+  assert.equal((await (await approve(p,(await filed())[0].id))()).status,0)
+  await advanceFlows(p.state)
+  assert.equal((await flowOf('sample-43')).status,'queued')
+  assert.equal((await flowOf()).status,'blocked')
+  for (let pass = 0; pass < 4; pass++) await tick()
+  assert.equal((await flowOf('sample-43')).status,'completed')
+  assert.deepEqual(dispatched.map(job => job.target.agent),['developer','developer','reviewer'])
+})
+
+test('a stopped flow is not resumed when a row appears',async t => {
+  const {p,task,dispatched,tick,filed,block} = await gated(t)
+  const blocked = await block()
+  await stopFlow({state:p.state,task,runId:blocked.runId,source:'local-ui'})
+  assert.equal((await (await approve(p,(await filed())[0].id))()).status,0)
+  for (let pass = 0; pass < 3; pass++) await tick()
+  assert.equal((await tick()).status,'stopped')
+  assert.equal(dispatched.length,1)
+})
+
+test('a stage without a covering row stops before any agent, files one action, and runs once the owner accepts it',async t => {
+  const {p,task,options,dispatched,reply,tick,retry,filed} = await gated(t)
   await startFlow(options)
   await tick()
-  answer = 'Waiting for a push decision.\nCREW_RESULT: BLOCKED\n'
+  reply.text = 'Waiting for a push decision.\nCREW_RESULT: BLOCKED\n'
   let run = await tick()
   assert.equal(run.status,'blocked')
   assert.match(run.reason,/^Owner authorization missing: .*sample-42 in acme\/app, acme\/api to push/)
@@ -217,7 +274,8 @@ test('a stage without a covering row stops before any agent, files one action, a
   assert.equal(run.status,'blocked')
   assert.match(run.reason,/^Owner authorization missing: base-refresh on board-state row 2 changed/)
   assert.equal(dispatched.length,3)
-  await retry(run.attemptId)
+  // The new row still covers the stage, so it is queued again with nobody pressing retry.
+  await tick()
   await tick()
   assert.equal(dispatched.length,4)
   assert.doesNotMatch(dispatched[3].prompt,/base-refresh/)

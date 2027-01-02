@@ -128,12 +128,12 @@ export async function requestAuthorization(state, run) {
       ['proposed','approved','running'].includes(record.status) && record.kind === 'command' && same(record.payload.argv,argv))
     if (!open) await proposeHumanAction({...where, createdBy:{session:run.task, role:'crew'}, args:{
       task:run.task, title:'Authorize ' + run.task.slice(0,60) + ' to continue',
-      why:'The flow stopped because no owner authorization covers this task. Accepting adds the row; then retry the stage.',
+      why:'The flow stopped because no owner authorization covers this task. Accepting adds the row, and the stage then continues.',
       kind:'command', payload:{argv, cwd:'.'},
       expectedProof:'board-state.md has an approved row for ' + run.task,
       expiresAt:new Date(Date.now() + 14 * 86_400_000).toISOString()}})
-    return '. Accept the pending human action, then retry.'
-  } catch (error) { return '. The human action could not be filed (' + error.message + '). Add the row with crew authorizations add, then retry.' }
+    return '. Accept the pending human action; the stage then continues by itself.'
+  } catch (error) { return '. The human action could not be filed (' + error.message + '). Add the row with crew authorizations add; the stage then continues by itself.' }
 }
 
 function parse(argv) {

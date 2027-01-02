@@ -4172,6 +4172,31 @@ for (const [name,run,found] of [
     assert.equal((await p.load('app-1')).status,'waiting-ci')
   })
 
+test('a missing owner authorization asks for a person, and only the retry its row brings clears the request', async t => {
+  const reason = 'Owner authorization missing: no approved board-state row authorizes app-1 to push. ' +
+    'Accept the pending human action; the stage then continues by itself.'
+  for (const [source,needs] of [['authorization',[]],['autopilot',['app-1']]]) {
+    const p = await setup(t)
+    await p.tick()
+    // The reason was already seen twice: still a request about the authorization, and nothing spent on it.
+    const stored = await memory(p.state)
+    stored.blocks['app-1'] = {[reason + '|1|']:2}
+    await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify(stored))
+    p.board.card('issue',1,'Dev')
+    await p.save('app-1',runFile(p.state,'app-1',{reason}))
+    p.later(); await p.tick(); p.later(); await p.tick()
+    const asked = (await autopilotStatus(p.state)).needs
+    assert.equal(asked.length,1)
+    assert.match(asked[0].reason,/^Falta una autorización del propietario\./)
+    assert.match((await memory(p.state)).needs['app-1'].step,/Acepta la acción pendiente de la tarea app-1/)
+    assert.deepEqual(p.asked,[])
+    const run = await p.load('app-1')
+    await p.save('app-1',{...run,status:'running',reason:'',timeline:[acted('retry',source)]})
+    p.later(); await p.tick(); p.later(); await p.tick()
+    assert.deepEqual(Object.keys((await memory(p.state)).needs),needs,source)
+  }
+})
+
 test('an open pull request of the task without a checkout keeps the flow from ending, and a person is asked once', async t => {
   const p = await mergedByPerson(t)
   p.board.pull('other#6',{headRef:'crew/6',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'})
