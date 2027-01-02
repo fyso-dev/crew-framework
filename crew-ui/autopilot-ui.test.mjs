@@ -279,12 +279,12 @@ test('the manual form moves to the menu under the same rules, and a project with
 
 test('the chat hides the lines an unblock job writes for Crew, and only those',() => {
   const jobs = new Map()
-  const answer = 'Falta un acceso.\n\n**PASO:** Dar acceso a npm.\nCREW_ACTION: NEEDS_PERSON\n'
+  const answer = 'Falta un acceso.\n\nCREW_CASE: {"cause":"environment"}\n**PASO:** Dar acceso a npm.\nCREW_ACTION: NEEDS_PERSON\n'
   runInNewContext(between('// The closing line a job asked its agent for','if (update.reset || update.thread) {'),
     {jobs,update:{jobs:[{id:'a',autopilot:'app-1',answer},{id:'b',appliesAction:'x',answer},{id:'c',answer},
       {id:'d',autopilot:'app-1',answer:'Sigo con PASO: uno.\nTodavía trabajando.'}]}})
   assert.deepEqual([...jobs.values()].map(job => job.answer),
-    ['Falta un acceso.','Falta un acceso.\n\n**PASO:** Dar acceso a npm.',answer,'Sigo con PASO: uno.\nTodavía trabajando.'])
+    ['Falta un acceso.','Falta un acceso.\n\nCREW_CASE: {"cause":"environment"}\n**PASO:** Dar acceso a npm.',answer,'Sigo con PASO: uno.\nTodavía trabajando.'])
 })
 
 const queueState = {available:true, running:true, enabled:true, now:{task:'app-2', stage:'dev'}, lastCheck:'2026-12-01T10:00:00Z',

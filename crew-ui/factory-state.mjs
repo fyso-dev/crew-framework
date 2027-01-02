@@ -72,8 +72,8 @@ const journalLimit = 256 * 1024
 const factoryRequestId = /^flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const displayText = value => typeof value === 'string' ? redact(value) : null
 const displayList = value => Array.isArray(value) ? value.map(displayText) : null
-// The output of a failed check, redacted again before the page gets it.
-const checkOutputView = value => ({
+// The output of a failed check, redacted again before the page or the autopilot's unblock job gets it.
+export const checkOutputView = value => ({
   ...(Array.isArray(value?.failures) && {failures:value.failures.slice(0,10).map(line => redact(String(line).slice(0,200)))}),
   ...(typeof value?.outputTail === 'string' && {outputTail:redact(value.outputTail.slice(-1500))}),
 })
