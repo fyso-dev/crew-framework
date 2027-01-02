@@ -1,1 +1,2 @@
-- Crew Lab can verify distinct functional contributions from multiple Factory tasks in one global operator request. Its optional local Gitea pull request can merge after an independent check of the exact delivery. See the [inventory guide](factory/evals/lab/inventory/README.md#varias-tareas-y-pr-local).
+- The [global operator](docs/flows.md#restricted-factory-delivery) can submit dependent Factory tasks together and advance after each reviewed local commit.
+- Crew Lab verifies what each task added. It can create a [separate Gitea repository per run](factory/evals/lab/inventory/README.md#varias-tareas-y-pr-local) and merge the pull request after independent verification of the exact delivery.

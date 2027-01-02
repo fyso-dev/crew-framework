@@ -18,6 +18,8 @@ export const operatorTools = new Set([
   'mcp__crew__crew_read_thread', 'mcp__crew__crew_ask_thread',
   'crew_start_flow', 'crew_wait_flow', 'crew_save_flow', 'crew_commit_flow',
   'mcp__crew__crew_start_flow', 'mcp__crew__crew_wait_flow', 'mcp__crew__crew_save_flow', 'mcp__crew__crew_commit_flow',
+  'crew_run_flow_chain', 'crew_continue_flow_chain',
+  'mcp__crew__crew_run_flow_chain', 'mcp__crew__crew_continue_flow_chain',
 ])
 
 const shape = (value, keys) => value && typeof value === 'object' &&
@@ -107,7 +109,7 @@ function transcriptSummary(root, sessionId) {
   const folder = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects', root.replace(/[^a-zA-Z0-9]/g, '-'))
   const text = privateText(join(folder, sessionId + '.jsonl'), 8 * 1024 * 1024)
   if (text === null) return null
-  const pending = new Map(), counts = new Map(), startedSessions = [], flowReferences = [], startedFlowReferences = [], commits = []
+  const pending = new Map(), counts = new Map(), startedSessions = [], flowReferences = [], startedFlowReferences = [], commits = [], chainCalls = []
   let verifiedCwd = false, rows = 0
   for (const line of text.split('\n')) {
     if (!line || line.length > 128 * 1024) continue
@@ -133,6 +135,12 @@ function transcriptSummary(root, sessionId) {
       const name = call.name
       const row = counts.get(name) ?? { name, calls: 0, ok: 0, errors: 0 }
       row.calls++
+      if (['crew_run_flow_chain', 'mcp__crew__crew_run_flow_chain', 'crew_continue_flow_chain',
+        'mcp__crew__crew_continue_flow_chain'].includes(name)) {
+        let output
+        try { output = JSON.parse(toolResultText(block.content)) } catch { output = null }
+        chainCalls.push({ name, input: call.input, output, ok: block.is_error !== true })
+      }
       if (block.is_error === true) row.errors++
       else {
         row.ok++
@@ -174,7 +182,7 @@ function transcriptSummary(root, sessionId) {
     counts.set(name, row)
   }
   return { tools: [...counts.values()].sort((a, b) => a.name.localeCompare(b.name)), startedSessions,
-    flowReferences, startedFlowReferences, commits: dedupeCommits(commits) }
+    flowReferences, startedFlowReferences, commits: dedupeCommits(commits), chainCalls }
 }
 
 const flowIdPattern = /^flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -199,7 +207,9 @@ function record(value, maxLength = 16 * 1024) {
     if (value.length > maxLength) return null
     try { value = JSON.parse(value) } catch { return null }
   }
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  try { if (Buffer.byteLength(JSON.stringify(value)) > maxLength) return null } catch { return null }
+  return value
 }
 
 function flowRunIdentity(value) {
@@ -255,6 +265,87 @@ function successfulCommitCalls(job) {
   if (!Array.isArray(job.tools) || job.tools.length > 1000) return null
   return job.tools.filter(tool => tool && ['crew_commit_flow', 'mcp__crew__crew_commit_flow'].includes(tool.name) &&
     tool.status === 'ok').length
+}
+
+const chainStartNames = new Set(['crew_run_flow_chain', 'mcp__crew__crew_run_flow_chain'])
+const chainContinueNames = new Set(['crew_continue_flow_chain', 'mcp__crew__crew_continue_flow_chain'])
+
+function chainCallsFromJob(job) {
+  if (!Array.isArray(job.tools) || job.tools.length > 1000) return []
+  return job.tools.filter(tool => tool && (chainStartNames.has(tool.name) || chainContinueNames.has(tool.name)))
+    .map(tool => ({ name: tool.name, input: tool.input ?? tool.arguments, output: tool.output,
+      ok: tool.status === 'ok' }))
+}
+
+function chainOrder(input, sessionId) {
+  const args = record(input, 64 * 1024)
+  if (!args || !taskPattern.test(args.flow ?? '') || !Array.isArray(args.tasks) || args.tasks.length < 2 ||
+      args.tasks.length > 14 || (args.timeout_s !== undefined && (!integer(args.timeout_s) || args.timeout_s < 1 || args.timeout_s > 600))) return null
+  const tasks = []
+  const ids = new Set()
+  for (const value of args.tasks) {
+    const normalizedTask = typeof value?.task === 'string' ? value.task.toLowerCase() : ''
+    if (!shape(value, ['task', 'prompt']) || !taskPattern.test(value.task ?? '') || ids.has(normalizedTask) ||
+        typeof value.prompt !== 'string' || value.prompt.trim().length === 0 || Buffer.byteLength(value.prompt) > 1800) return null
+    ids.add(normalizedTask)
+    tasks.push({ task: value.task, prompt: value.prompt })
+  }
+  const chainId = createHash('sha256')
+    .update(JSON.stringify([sessionId, args.flow, tasks.map(({ task, prompt }) => [task, prompt])]))
+    .digest('hex')
+  return { flow: args.flow, tasks, chainId }
+}
+
+function sameCompletedTasks(rows, expected) {
+  if (!Array.isArray(rows) || rows.length !== expected.length) return false
+  return rows.every((raw, index) => {
+    const row = record(raw)
+    const task = expected[index]
+    return row?.task === task.task && row.status === 'committed' && row.runId === task.runId &&
+      row.commit === task.commit && row.tree === task.tree && row.checksPassed === task.checksPassed &&
+      row.review === 'approved'
+  })
+}
+
+function readCompletedChain(project, job, calls) {
+  const sessionId = job.sessionId
+  if (typeof sessionId !== 'string' || !uuidPattern.test(sessionId) || !Array.isArray(calls)) return null
+  const starts = calls.filter(call => chainStartNames.has(call.name))
+  if (starts.length !== 1 || !starts[0].ok) return null
+  const order = chainOrder(starts[0].input, sessionId)
+  const startResult = record(starts[0].output)
+  if (!order || startResult?.chainId !== order.chainId || !['waiting', 'blocked', 'completed'].includes(startResult.status)) return null
+  const directory = join(project, '.crew', 'delivery-chains')
+  if (!privateDirectory(directory)) return null
+  const receipt = privateJson(join(directory, order.chainId + '.json'), 2 * 1024 * 1024)
+  if (!receipt || receipt.version !== 1 || receipt.chainId !== order.chainId || receipt.sessionId !== sessionId ||
+      receipt.flow !== order.flow || receipt.status !== 'completed' || !/^[a-f0-9]{64}$/.test(receipt.templateVersion ?? '') ||
+      typeof receipt.branch !== 'string' || !/^refs\/heads\/[a-zA-Z0-9][a-zA-Z0-9/_.-]{0,127}$/.test(receipt.branch) ||
+      !/^[a-f0-9]{40}$/.test(receipt.seed ?? '') || !Number.isFinite(Date.parse(receipt.createdAt ?? '')) ||
+      !Number.isFinite(Date.parse(receipt.updatedAt ?? '')) || !Array.isArray(receipt.tasks) ||
+      receipt.tasks.length !== order.tasks.length) return null
+  const tasks = receipt.tasks
+  for (let index = 0; index < tasks.length; index++) {
+    const row = tasks[index], requested = order.tasks[index]
+    if (!row || row.task !== requested.task || row.prompt !== requested.prompt || row.status !== 'committed' ||
+        !uuidPattern.test(row.runId ?? '') || !/^[a-f0-9]{40}$/.test(row.commit ?? '') ||
+        !/^[a-f0-9]{40}$/.test(row.tree ?? '') || !integer(row.checksPassed) || row.checksPassed < 1 ||
+        row.review !== 'approved' || !Number.isFinite(Date.parse(row.startedAt ?? '')) ||
+        !Number.isFinite(Date.parse(row.committedAt ?? ''))) return null
+  }
+  const completed = calls.filter(call => {
+    if (!call.ok || !(chainStartNames.has(call.name) || chainContinueNames.has(call.name))) return false
+    const output = record(call.output)
+    if (output?.chainId !== order.chainId || output.status !== 'completed') return false
+    if (chainStartNames.has(call.name)) return call === starts[0]
+    return record(call.input)?.chainId === order.chainId
+  })
+  if (!completed.length || completed.some(call => !sameCompletedTasks(record(call.output)?.tasks, tasks))) return null
+  return {
+    chainId: order.chainId,
+    flowReferences: tasks.map(row => ({ task: row.task, runId: row.runId })),
+    commits: tasks.map(row => ({ task: row.task, runId: row.runId, commit: row.commit, tree: row.tree })),
+  }
 }
 
 function startedFlowReferencesFromJob(job) {
@@ -463,24 +554,32 @@ export async function readActivity({ project, jobId } = {}) {
   if (matching.length !== 1) return blocked
   const job = matching[0]
   if (job.scope !== 'global' || job.task !== undefined || job.delegated === true || job.actionId !== undefined || job.autopilot !== undefined) return blocked
+  const directChainCalls = chainCallsFromJob(job)
   const directCommits = job.more > 0 ? [] : commitRowsFromJob(job, jobId)
   const commitCalls = successfulCommitCalls(job)
-  const needsTranscript = job.more > 0 || (commitCalls !== null && directCommits.length < commitCalls)
+  const needsTranscript = job.more > 0 || directChainCalls.length > 0 ||
+    (commitCalls !== null && directCommits.length < commitCalls)
   const transcript = needsTranscript ? transcriptSummary(root, job.sessionId) : null
+  const chainCalls = job.more > 0 ? (transcript?.chainCalls ?? [])
+    : transcript?.chainCalls?.length ? transcript.chainCalls : directChainCalls
+  const chain = readCompletedChain(root, job, chainCalls)
   const tools = transcript?.tools ?? toolSummary(job)
   const started = transcript?.startedSessions ?? startedSessionsFromJob(job)
-  const flowRefs = [...startedFlowReferencesFromJob(job), ...(transcript?.flowReferences ?? [])]
+  const flowRefs = [...startedFlowReferencesFromJob(job), ...(transcript?.flowReferences ?? []), ...(chain?.flowReferences ?? [])]
   const roles = tools.length ? [{ role: 'operator', tools }] : []
   roles.push(...verifiedDeveloperActivity(root, started))
   const factory = verifiedFactoryFlowRoles(root, flowRefs)
   roles.push(...factory.roles)
   const transcriptCommits = (transcript?.commits ?? []).map(row => ({ jobId, ...row }))
-  const commits = job.more > 0 ? transcriptCommits : dedupeCommits([...directCommits, ...transcriptCommits])
+  const chainCommits = (chain?.commits ?? []).map(row => ({ jobId, ...row }))
+  const commits = job.more > 0 ? dedupeCommits([...transcriptCommits, ...chainCommits])
+    : dedupeCommits([...directCommits, ...transcriptCommits, ...chainCommits])
   const publish = tools.find(tool => tool.name === 'mcp__crew__crew_publish_project_status' || tool.name === 'crew_publish_project_status')
   const delivered = job.status === 'done' && Boolean(publish?.ok) && publishedFile(root, job.startedAt)
   const status = ['queued', 'running'].includes(job.status) ? 'running'
     : ['failed', 'cancelled'].includes(job.status) ? 'failed'
     : job.status === 'done' && delivered ? 'completed' : 'blocked'
   return { status, delivered, roles: mergeRoleRows(roles), factoryLinks: factory.links,
+    ...(chain ? { chainId: chain.chainId } : {}),
     ...(commits.length ? { commits } : {}) }
 }

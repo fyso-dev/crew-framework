@@ -13,7 +13,7 @@ import { fingerprint, save, sha } from '../evals/lab/isolation.mjs'
 import { seal } from '../evals/lab/report.mjs'
 import { reference, ticket } from '../evals/lab/inventory/case.mjs'
 
-async function fixture(t, { minTasks, alterOriginal } = {}) {
+async function fixture(t, { minTasks, chained, alterOriginal } = {}) {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), 'crew-local-pr-test-')))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
   const root = join(parent, 'run')
@@ -64,11 +64,16 @@ async function fixture(t, { minTasks, alterOriginal } = {}) {
       },
     }],
   }
+  if (chained) {
+    report.config.chained = true
+    report.runs[0].evidence.chainId = sha('original submission')
+  }
   alterOriginal?.(report)
   seal(join(output, 'delivery.json'), report)
   save(join(root, 'operator.json'), {
     version: 1, mode: 'operator-live', provider: 'claude', requirement: 'inventario/completo', delivery: 'commit',
     project, report: join(output, 'report.html'), seed, crewCommit, requestDigest: sha(request),
+    ...(chained ? { chained: true } : {}),
     ...(minTasks !== undefined ? { minTasks } : {}),
   })
   return { root, project, output, report, git, head, tree, seed, seedTree }
@@ -149,6 +154,12 @@ for (const row of [
   { name: 'rejects a missing revalidated criterion', alter: value => { delete value.runs[0].checks.documentation }, reason: 'acceptance-failed' },
   { name: 'rejects an unrelated Factory proof', alter: value => { value.runs[0].evidence.factory.proof.attemptDigest = sha('different attempt') }, reason: 'factory-unconfirmed' },
   { name: 'merges the same confirmed task chain', minTasks: 2, merge: true, state: 'merged' },
+  { name: 'rejects an unrelated chain submission for the same commits', minTasks: 2, chained: true,
+    alter: value => { value.runs[0].evidence.chainId = sha('another submission') }, reason: 'task-chain-unconfirmed' },
+  { name: 'rejects a missing chain submission on both evaluations', minTasks: 2, chained: true,
+    original: value => { delete value.runs[0].evidence.chainId }, reason: 'task-chain-unconfirmed' },
+  { name: 'rejects a revalidation that dropped the single-submission condition', minTasks: 2, chained: true,
+    alter: value => { delete value.config.chained }, reason: 'delivery-changed' },
   { name: 'rejects a changed task chain', minTasks: 2, alter: value => { value.runs[0].evidence.taskChain.tasks[0].task = 'different' }, reason: 'task-chain-unconfirmed' },
   { name: 'leaves a red PR when the evaluator cannot repeat', failRevalidation: true, reason: 'revalidation-unconfirmed' },
   { name: 'leaves a red PR when delivery moves', move: 'head', reason: 'refs-changed' },
@@ -156,7 +167,7 @@ for (const row of [
   { name: 'leaves a red PR for a conflict', noMerge: true, reason: 'mergeability-unconfirmed' },
   { name: 'reports an error if merge results in a different tree', merge: true, state: 'error', badProof: true, reason: 'merge-unverified' },
 ]) test(row.name, async t => {
-  const run = await fixture(t, { minTasks: row.minTasks, alterOriginal: row.original })
+  const run = await fixture(t, { minTasks: row.minTasks, chained: row.chained, alterOriginal: row.original })
   const { stub, log, onOpen } = double(run, row)
   const result = await publishLocalPR({ ...run, onOpen, ...(row.merge ? { mergeIfValid: true } : {}) }, stub)
   assert.equal(result.state, row.state ?? 'rejected')

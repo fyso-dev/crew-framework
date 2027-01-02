@@ -949,7 +949,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 
 export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
-  alone = false, guard}) {
+  alone = false, guard, onReserve}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
@@ -985,6 +985,8 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       checkPrompts(state, run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting',undefined,run.source)
+      // Let a delivery chain bind this exact identity before Dagu or another observer can see it.
+      await onReserve?.(run.dagu.runId)
       // Only now that nothing can refuse the new run. The write below takes the old one's place.
       if (replaced) await archiveCompleted(state,replaced)
       if (run.planPattern) await writeJson(pinnedMark(state,task),{})

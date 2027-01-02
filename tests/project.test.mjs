@@ -182,7 +182,7 @@ test('private chat, recovery, measurements, workflow and board records are ignor
   const privateFiles = ['operator-chat/thread.json','recovery/task/work.patch',
     'optimization/roles.json','optimization/launches/model.json','history/pending/file','history/batch.events.head',
     'board-monitor.json','board-evidence.json','board-state.md','.board-state.md.sample.tmp','scheduler/board-monitor/snapshot.json',
-    'scheduler/dagu/connection.json','flows/app-42.json','flows-archive/app-42.json','approvals/app-42.json',
+    'scheduler/dagu/connection.json','flows/app-42.json','flows-archive/app-42.json','delivery-chains/record.json','approvals/app-42.json',
     'human-actions/00000000-0000-4000-8000-000000000000/proposal.json']
     .map(s => '.crew/'+s)
   const check = () => {

@@ -22,7 +22,9 @@ const help = 'Laboratorio de Crew Factory\n' + [
   '  --planner-model sonnet|haiku|opus   Alcance y plan para inventario completo con commit',
   '  --delivery commit     Exige una entrega versionada en Git local',
   '  --min-tasks <2–14>     Mínimo de tareas con aportes funcionales verificados en inventario completo con commit',
-  '  --gitea <ejecutable>   Abre un PR local y vuelve a validar el commit de inventario completo con --live',
+  '  --chain                Requiere que el operador lance todas las tareas de --min-tasks en un solo envío',
+  '  --gitea <ejecutable>   Crea un repositorio por corrida en vivo y vuelve a validar la entrega en un PR local',
+  '  --gitea-home <ruta>    Comparte la instancia local de Gitea entre pruebas con repositorios independientes',
   '  --merge-if-valid       Integra el PR de --gitea solo si pasa la verificación independiente',
   '  --crew-root <ruta>     Otro checkout local de Crew. Por defecto usa el actual',
   '  --playwright-path <ruta> --channel chrome   Navegador del operador real',
@@ -73,7 +75,7 @@ function options(args) {
     values = parseArgs({ args, options: {
       help: { ...flag, short: 'h' }, baseline: text, candidate: text, suite: text, revision: text, out: text, case: text, repo: text,
       repeat: text, attempts: text, live: flag, provider: text, ui: flag, operator: flag, requirement: text, delivery: text,
-      'min-tasks': text, gitea: text, 'merge-if-valid': flag,
+      'min-tasks': text, chain: flag, gitea: text, 'gitea-home': text, 'merge-if-valid': flag,
       'crew-root': text, 'playwright-path': text, 'planner-model': text, channel: text, fixture: text, timeout: text, json: flag, report: text, observations: text,
       export: text, 'claude-learning': text,
       'approved-memory': text, 'memory-sha256': text,
@@ -99,7 +101,7 @@ function options(args) {
       throw new UsageError('Usá --planner-model sonnet|haiku|opus solo con --requirement inventario-completo --delivery commit')
     }
     const allowed = ['operator', 'provider', 'requirement', 'out', 'live', 'crew-root',
-      'playwright-path', 'channel', 'timeout', 'json', 'delivery', 'planner-model', 'min-tasks', 'gitea', 'merge-if-valid']
+      'playwright-path', 'channel', 'timeout', 'json', 'delivery', 'planner-model', 'min-tasks', 'chain', 'gitea', 'gitea-home', 'merge-if-valid']
     if (!Object.keys(values).every(key => allowed.includes(key)) || values.provider !== 'claude' ||
         !values.requirement || (values.delivery !== undefined && values.delivery !== 'commit') || (values.channel !== undefined && values.channel !== 'chrome') ||
         (values.live && (process.env.CI || process.env.GITHUB_ACTIONS))) {
@@ -107,7 +109,7 @@ function options(args) {
     }
     return { ...values, timeout: positive(values.timeout, '--timeout', 1800, 3600) }
   }
-  if (['requirement', 'crew-root', 'playwright-path', 'channel', 'delivery', 'planner-model', 'min-tasks', 'gitea', 'merge-if-valid']
+  if (['requirement', 'crew-root', 'playwright-path', 'channel', 'delivery', 'planner-model', 'min-tasks', 'chain', 'gitea', 'gitea-home', 'merge-if-valid']
     .some(key => values[key] !== undefined)) throw new UsageError(help)
   if (values.suite !== undefined || values.revision !== undefined) {
     const allowed = ['suite', 'revision', 'out', 'repo', 'ui', 'json', 'fixture', 'live', 'provider']
@@ -264,6 +266,7 @@ async function main(args) {
         console.log('Autonomía de Factory · ' + (result.autonomous === true ? 'Confirmada' : 'Sin confirmar'))
       }
       if (result.taskChain) console.log('Tareas con aporte funcional · ' + result.taskChain.contributingTasks + ' de ' + result.minTasks + ' requeridas')
+      if (result.repository) console.log('Repositorio · ' + result.repository.url)
       if (result.localPR) console.log('PR local · ' + [result.localPR.state, result.localPR.reason, result.localPR.url].filter(Boolean).join(' · '))
       console.log('Proyecto · ' + result.project)
       console.log('Informe · ' + result.report)

@@ -279,6 +279,22 @@ test('local PR presentation separates acceptance, task minimum and verified merg
   assert.match(html, /href="http:\/\/127\.0\.0\.1:43123\/crew-lab\/delivery\/pulls\/7"/)
   assert.equal(statSync(htmlPath).mode & 0o777, 0o600)
 
+  const prepared = structuredClone(report)
+  const name = 'inventario-123456abcdef'
+  const url = 'http://127.0.0.1:43123/crew-lab/' + name
+  prepared.config.repository = { name, url, seed: report.config.seed }
+  prepared.config.chained = true
+  presentLocalPR(prepared, target, { state: 'validated', url: url + '/pulls/7', number: 7 })
+  const linked = readFileSync(htmlPath, 'utf8')
+  assert.ok(linked.includes('href="' + url + '"'))
+  assert.ok(linked.includes('href="' + url + '/pulls/7"'))
+  assert.match(linked, /Envío único de tareas/)
+  presentLocalPR(prepared, target, { state: 'validated', url: url.replace(name, 'inventario-000000000000') + '/pulls/7', number: 7 })
+  assert.doesNotMatch(readFileSync(htmlPath, 'utf8'), /Abrir PR local/)
+  prepared.config.repository.url = url + '?token=private'
+  presentLocalPR(prepared, target, { state: 'error' })
+  assert.doesNotMatch(readFileSync(htmlPath, 'utf8'), /Abrir repositorio local|token=private/)
+
   const missingChain = structuredClone(report)
   delete missingChain.runs[0].evidence.taskChain
   presentLocalPR(missingChain, target, { state: 'validated' })

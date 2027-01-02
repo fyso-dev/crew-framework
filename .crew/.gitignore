@@ -10,6 +10,7 @@
 /scheduler/
 /flows/
 /flows-archive/
+/delivery-chains/
 /approvals/
 /human-actions/
 /board-monitor.json

@@ -1,5 +1,5 @@
-// Bounded wait for one development session (MCP tool crew_wait_session). Read-only: it follows the launch lock, the
-// launch record and the run log that Crew already keeps, and never signals or stops anything.
+// Bounded, read-only waits for development sessions and Dagu flows. Keep the
+// helpers independent of the MCP server's long-lived stdin loop.
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,6 +12,31 @@ import { classifyLock } from './task-locks.mjs'
 
 export const defaultWaitSeconds = 60
 export const maxWaitSeconds = 600
+
+export const compactFlow = run => ({
+  task:run.task,flow:run.flow,step:run.step,status:run.status,attemptId:run.attemptId,
+  stage:run.steps[run.step-1].status,agent:run.steps[run.step-1].agent,canRetry:run.canRetry,
+  runId:run.runId,canStop:run.canStop,...(run.relaunchFrom ? {relaunchFrom:run.relaunchFrom} : {}),
+  ...(run.retryReason ? {retryReason:run.retryReason} : {}),
+  ...(run.reason ? {reason:run.reason} : {}),...(run.dagu ? {dagu:run.dagu} : {}),
+})
+
+export async function waitForFlow(state,{task,runId,timeout_s:seconds=defaultWaitSeconds},signal) {
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > maxWaitSeconds)
+    throw Error(`timeout_s must be a whole number from 1 to ${maxWaitSeconds}`)
+  const {flowViews} = await import('./flows.mjs')
+  const started = performance.now()
+  for (;;) {
+    const [run] = await flowViews(state,{task})
+    if (run?.runId !== runId) throw Error('Flow missing or replaced. Check ui_snapshot for the current runId.')
+    const ready = ['completed','blocked','stopped','approval','waiting-human'].includes(run.status)
+    const waitedMs = Math.floor(performance.now() - started)
+    const left = seconds * 1000 - waitedMs
+    if (ready || left <= 0) return {...compactFlow(run),timedOut:!ready,waitedMs}
+    await delay(Math.min(1000,left),undefined,{signal})
+  }
+}
+
 const pollMs = 500
 const terminal = new Set(['completed', 'failed', 'interrupted'])
 // Only for launch records without spawnedAt: `at` is written after the spawn, so a run may end slightly before it.

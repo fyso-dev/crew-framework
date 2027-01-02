@@ -54,6 +54,7 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
         (!isRegressionProfile(manifest.regressionCheck) || !isFactoryDelivery(manifest.operatorDelivery))) ||
       (manifest.minTasks !== undefined && (!Number.isSafeInteger(manifest.minTasks) ||
         manifest.minTasks < 2 || manifest.minTasks > 14 || !isRegressionProfile(manifest.regressionCheck))) ||
+      (manifest.chained !== undefined && (manifest.chained !== true || manifest.minTasks === undefined)) ||
       (manifest.plannerModel !== undefined && (!operatorPlannerModels.includes(manifest.plannerModel) ||
         manifest.requirement !== 'inventario/completo' || manifest.delivery !== 'commit')) ||
       manifest.provider !== 'claude' || manifest.project !== project || manifest.report !== join(previousReport, 'report.html') ||
@@ -65,7 +66,7 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
     !job.delegated && !job.scheduled && !job.autopilot)
   if (roots.length !== 1) invalid()
   const [job] = roots
-  const suffix = operatorSuffix(manifest.delivery, manifest.minTasks)
+  const suffix = operatorSuffix(manifest.delivery, manifest.minTasks, manifest.chained)
   if (typeof job.text !== 'string' || !job.text.endsWith(suffix)) invalid()
   const request = job.text.slice(0, -suffix.length)
   if (sha(request) !== manifest.requestDigest) invalid()
@@ -78,7 +79,7 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
     const { sha256, ...original } = readPrivateJson(receiptPath, 2 * 1024 * 1024)
     if (sha256 !== fingerprint(original) || original.config?.provider !== 'operator' ||
         original.config.jobDigest !== sha(job.id) || original.config.plannerModel !== manifest.plannerModel ||
-        original.config.minTasks !== manifest.minTasks ||
+        original.config.minTasks !== manifest.minTasks || original.config.chained !== manifest.chained ||
         !isDeepStrictEqual(original.config.operatorDelivery, manifest.operatorDelivery) ||
         !isDeepStrictEqual(original.config.regressionCheck, manifest.regressionCheck) || original.runs?.length !== 1 ||
         original.runs[0].ticket !== (manifest.requirement === 'inventario/completo' ? 'T05' : 'T01') || !gitId(original.runs[0].candidate?.tree)) invalid()
@@ -91,11 +92,12 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
   }
 
   const report = await verifyDelivery({ project, out: target, observedRoles: activity.roles, expectedTree, expectedCommit, origin: 'revalidated',
-    factoryActivity: { jobId: job.id, links: activity.factoryLinks, commits: activity.commits },
+    factoryActivity: { jobId: job.id, links: activity.factoryLinks, commits: activity.commits, chainId: activity.chainId },
     native: { crewCommit: manifest.crewCommit, seed: manifest.seed, request, published: true,
       nativeStatus: 'completed', revalidated: true, jobDigest: sha(job.id), requirement: manifest.requirement,
       ...(manifest.delivery === 'commit' ? { delivery: 'commit' } : {}),
       ...(manifest.minTasks !== undefined ? { minTasks: manifest.minTasks } : {}),
+      ...(manifest.chained ? { chained: true } : {}),
       ...(manifest.operatorDelivery ? { operatorDelivery: manifest.operatorDelivery } : {}),
       ...(manifest.regressionCheck ? { regressionCheck: manifest.regressionCheck } : {}),
       ...(manifest.plannerModel !== undefined ? { plannerModel: manifest.plannerModel } : {}) } })

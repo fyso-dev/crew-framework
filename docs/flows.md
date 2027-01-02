@@ -319,7 +319,23 @@ Use a single-repository development policy with checks. Keep `.crew` and the pol
 
 The operator can reuse a compatible template or create one with `crew_save_flow` in `create` mode. Exactly one stage must use `engine:"factory"`, and it must come first. For additional Factory work, use separate tasks and commit each before starting the next. Crew checks this when saving and before launching an existing template. Each stage accepts `status`, `agent`, `engine` and an optional `instruction`. Any following stages must be `local`, with no fallback and with an owner-configured `localStages` command identical to an entry in `task.checks`. Existing templates must explicitly disable completion roles with `"after":[]`. Creation through this restricted tool defaults to that empty list.
 
-The operator starts the selected version once, waits for its run ID, then calls `crew_commit_flow` with that same task and run ID. A blocked flow, a missing review or failed checks prevent delivery. The local commit receipt verifies the owner opt-in, completed Dagu run, Factory review approval, recorded successful checks and the exact applied candidate. It uses those recorded checks, so the operator does not ask the user to run them again. The operator has no command for bypassing the gate or pushing the result.
+For one task, the operator starts the selected version once, waits for its run ID, then calls `crew_commit_flow` with that same task and run ID. A blocked flow, a missing review or failed checks prevent delivery. The local commit receipt verifies the owner opt-in, completed Dagu run, Factory review approval, recorded successful checks and the exact applied candidate. It uses those recorded checks, so the operator does not ask the user to run them again. The operator has no command for bypassing the gate or pushing the result.
+
+For dependent tasks, ask the global operator to submit the entire sequence at once. It chooses one reusable template and calls `crew_run_flow_chain` with the ordered work.
+
+```json
+{
+  "flow": "delivery",
+  "tasks": [
+    {"task": "catalog", "prompt": "List products and verify the empty catalog."},
+    {"task": "search", "prompt": "Filter the catalog by name and keep the unfiltered list working."}
+  ]
+}
+```
+
+Crew checks all 2–14 task keys and prompts before launching the first flow on a clean branch. Each prompt can use up to 1800 UTF-8 bytes. The next task starts only after the previous review, checks and verified local commit. Each run appears in **Flujos**. A block leaves the remaining tasks queued and preserves previous commits. Approval still belongs to the owner when the project requires it.
+
+On `waiting` the same active operator session calls `crew_continue_flow_chain` with the returned `chainId`. Both calls take an optional `timeout_s` of 1–600 seconds, default 500. The timeout bounds one call. A continuation reuses the existing run and verifies the original template, policy, branch and commit receipts. The private record in `.crew/delivery-chains/` includes the prompts. A closed operator session cannot authorize new work in the background.
 
 ### Validating an existing pull request
 

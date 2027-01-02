@@ -602,8 +602,10 @@ En este modo el operador solo puede leer y usar herramientas de Crew.
 Factory ejecuta los controles en tu equipo y Crew registra el commit local.
 La [guía de inventario](evals/lab/inventory/README.md) detalla los requisitos,
 los 16 controles externos y el informe privado con código, cambios y actividad.
-Con `--min-tasks 2` el operador elige cómo dividir el trabajo. El Lab comprueba
-qué agrega cada tarea. Con `--gitea /ruta/a/gitea` abre un PR en tu equipo.
+Con `--min-tasks 2 --chain` el operador elige cómo dividir el trabajo y envía
+todas las tareas juntas. El Lab comprueba qué agrega cada una. Con
+`--gitea /ruta/a/gitea` crea un repositorio por prueba y abre un PR al recibir la entrega.
+Usá `--gitea-home /ruta/privada` para compartir la instancia local entre pruebas.
 Agregá `--merge-if-valid` para [integrarlo tras la revalidación](evals/lab/inventory/README.md#varias-tareas-y-pr-local).
 
 Para comparar el uso de una lección en seis sesiones independientes, usá

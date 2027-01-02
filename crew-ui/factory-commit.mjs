@@ -264,7 +264,7 @@ function existingCommit(root, expected, task) {
 
 const active = new Map()
 
-export async function commitFactoryFlow({ workspace, state, task, runId }) {
+export async function commitFactoryFlow({ workspace, state, task, runId, authorize }) {
   if (typeof workspace !== 'string' || !workspace || typeof state !== 'string' || !state ||
       !uuid.test(runId ?? '')) throw new Error('Invalid local Factory delivery request')
   assertTaskKey(task)
@@ -273,15 +273,16 @@ export async function commitFactoryFlow({ workspace, state, task, runId }) {
   const crew = realpathSync(state)
   if (crew !== join(root, '.crew')) throw new Error('Crew state is outside the project')
   assertPrivateDirectory(crew)
+  if (authorize && await authorize() !== true) throw new Error('Factory delivery is no longer authorized')
   const operationKey = root + '\0' + task + '\0' + runId
   const prior = active.get(operationKey)
   if (prior) return prior
-  const work = performCommit({ root, crew, task, runId })
+  const work = performCommit({ root, crew, task, runId, authorize })
   active.set(operationKey, work)
   try { return await work } finally { if (active.get(operationKey) === work) active.delete(operationKey) }
 }
 
-async function performCommit({ root, crew, task, runId }) {
+async function performCommit({ root, crew, task, runId, authorize }) {
   const policy = readPrivateJson(join(crew, 'factory.json'), 1024 * 1024)
   const configured = await operatorDelivery(crew)
   if (!configured || !isDeepStrictEqual(configured, { engine: 'factory', commit: 'local' })) {
@@ -349,6 +350,7 @@ async function performCommit({ root, crew, task, runId }) {
     sha = buildCommit(root, projectWorkspace, expected.candidate, expected.files, title, start.head)
   }
   verifyCommit(root, sha, expected.candidate, start.head)
+  if (authorize && await authorize() !== true) throw new Error('Factory delivery is no longer authorized')
   const policyAfter = readPrivateJson(join(crew, 'factory.json'), 1024 * 1024)
   const flowAfter = readPrivateJson(flowFile)
   const snapshotAfter = readPrivateJson(snapshotFile)

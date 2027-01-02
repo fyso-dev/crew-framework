@@ -155,6 +155,18 @@ test('respects Git branch names with Unicode and plus signs without accepting de
   assert.equal(receipt.tree, f.candidate.tree)
 })
 
+test('a delivery cannot advance the branch after the operator loses authorization during a hook', async t => {
+  const f = fixture(t)
+  const marker = join(f.workspace, '.git', 'ran-commit-hook')
+  f.hook('echo ran > ' + shellPath(marker) + '\n')
+  const authorize = async () => !existsSync(marker)
+  await assert.rejects(commitFactoryFlow({ ...f.args, authorize }), /authorized/)
+  assert.ok(existsSync(marker))
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base)
+  assert.equal(f.git('diff', '--cached', '--name-only'), '')
+  assert.equal(existsSync(join(f.workspace, '.git', 'crew-commit-receipts')), false)
+})
+
 test('refuses changed delivery bytes and preserves an unrelated staged change', async t => {
   const f = fixture(t)
   const file = join(f.workspace, 'service.mjs')

@@ -84,8 +84,11 @@ function view(report) {
       ['Origen del informe', report.config.revalidated ? 'Revalidación posterior de la entrega' : null], ['Árbol de la semilla', code(run.seedTree)],
       ['Árbol de la entrega verificada', code(run.candidate?.tree)], ['Huella de la entrega', code(run.candidate?.digest)],
       ['Entrega publicada en Crew', published === true ? 'Confirmada' : published === false ? 'Sin confirmar' : null],
+      ['Envío único de tareas', report.config.chained ? (run.evidence?.taskChain?.status === 'confirmed' &&
+        /^[a-f0-9]{64}$/.test(run.evidence.chainId) ? 'Confirmado' : 'Sin confirmar') : null],
     ].filter(([, value]) => value !== null)
-    return { operator: true, hasRequest, heading: complex ? 'Inventario completo' : 'Inventario · T01', provider: 'Operador de Crew · Claude Code', status: row.status,
+    const repository = repositoryLink(report.config.repository, seed)
+    return { operator: true, hasRequest, repository, heading: complex ? 'Inventario completo' : 'Inventario · T01', provider: 'Operador de Crew · Claude Code', status: row.status,
       total: report.complete ? row.controls + ' controles externos' : 'Sin verificación confirmada', rows }
   }
   const accepted = rows.filter(row => row.accepted === true).length
@@ -116,6 +119,7 @@ export function suiteSummary(report) {
 
 function markdown(data, evidence) {
   return ['# Crew Lab · Inventario', '', [data.provider, data.status, data.total].join(' · '), '',
+    ...(data.repository ? ['[Abrir repositorio local](' + data.repository + ')', ''] : []),
     ...(data.operator ? [] : ['Experimento ' + data.experiment, 'Revisión de Factory ' + data.revision, '',
       start, '', isolation, '', data.context, '', data.origin, '', data.caveat, '']),
     ...data.rows.flatMap((row, index) => [
@@ -152,7 +156,7 @@ function html(data, evidence, afterIntro = '') {
       '</h3><p style="white-space:pre-wrap;overflow-wrap:anywhere">' +
       escape(data.rows[0].request) + '</p>' :
       '<h1>Inventario desde cero</h1><p class="lead">' + start + '</p><p class="detail">' + isolation + '</p>') + (evidence?.notice ?? '') + '</section>',
-    afterIntro,
+    data.repository ? '<p><a href="' + escape(data.repository) + '">Abrir repositorio local</a></p>' : '', afterIntro,
     ...(data.operator ? [] : [
     '<section class="panel" id="sesiones"><h2>Resultados por sesión</h2>',
     '<p class="sub">Los controles ocultos prueban el pedido nuevo. Las regresiones vuelven a probar las entregas anteriores.</p>',
@@ -177,10 +181,16 @@ export function exportSuite(report, target) {
 
 const sha1 = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
 
+function repositoryLink(repository, seed) {
+  if (!sha1(seed) || repository?.seed !== seed || typeof repository.url !== 'string') return null
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/crew-lab\/(inventario-[a-f0-9]{12})$/.exec(repository.url)
+  return match && Number(match[1]) <= 65535 && match[2] === repository.name ? repository.url : null
+}
+
 function pullLink(value, number) {
   if (!Number.isSafeInteger(number) || number < 1 || number > 999999) return null
   if (typeof value !== 'string') return null
-  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/crew-lab\/delivery\/pulls\/([1-9][0-9]{0,5})$/.exec(value)
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/crew-lab\/(?:delivery|inventario-[a-f0-9]{12})\/pulls\/([1-9][0-9]{0,5})$/.exec(value)
   if (!match || Number(match[1]) > 65535 || Number(match[2]) !== number) return null
   return value
 }
@@ -220,7 +230,8 @@ function localPRView(report, localPR) {
         : 'No confirmado · ' + chain.contributingTasks + ' tareas con aporte · mínimo ' + chain.minTasks
       : chain.status === 'rejected' ? 'Rechazado' :
         Number.isSafeInteger(required) && required > 0 ? 'No confirmado · mínimo ' + required : 'No confirmado'
-  const link = pullLink(localPR?.url, localPR?.number)
+  const address = pullLink(localPR?.url, localPR?.number)
+  const link = !report.config.repository || (data.repository && address?.startsWith(data.repository + '/pulls/')) ? address : null
   const merged = mergeCommit(localPR, report)
   return { status, functional, functionalCount, minimum, link, merged }
 }

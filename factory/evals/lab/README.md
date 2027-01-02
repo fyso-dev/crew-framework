@@ -21,7 +21,9 @@ para preparar el navegador y revisar el informe privado con la entrega,
 las validaciones y las herramientas observadas por rol.
 
 Para [evaluar varias tareas y ver el PR en Gitea](inventory/README.md#varias-tareas-y-pr-local),
-sumá `--min-tasks 2 --gitea /ruta/a/gitea`. El PR queda abierto salvo que
+sumá `--min-tasks 2 --chain --gitea /ruta/a/gitea`. Cada prueba usa su propio
+repositorio. Con `--gitea-home /ruta/privada` varias pruebas comparten la
+instancia local. El PR queda abierto salvo que
 pidas `--merge-if-valid` y pase la segunda verificación del mismo commit.
 
 ## Suite de inventario

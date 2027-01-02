@@ -182,7 +182,7 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 
 ## MCP tools
 
-The table covers the default operator. [Restricted Factory delivery](#restricted-factory-delivery) exposes only `crew_status`, `ui_snapshot`, `crew_save_flow`, `crew_start_flow`, `crew_wait_flow`, `crew_commit_flow` and, when available, `crew_publish_project_status`.
+The table covers the default operator. [Restricted Factory delivery](#restricted-factory-delivery) exposes only `crew_status`, `ui_snapshot`, `crew_save_flow`, `crew_start_flow`, `crew_wait_flow`, `crew_commit_flow`, `crew_run_flow_chain`, `crew_continue_flow_chain` and, when available, `crew_publish_project_status`.
 
 | Tool | Projects | Effect |
 |---|---|---|
@@ -192,6 +192,8 @@ The table covers the default operator. [Restricted Factory delivery](#restricted
 | `ui_snapshot` | all | Page selection, tickets, sessions, actions and workflow state within the operator's scope. Pass `{"view":"flows"}` for a compact view. Global can filter it by `task`. A task operator sees its own runs. |
 | `crew_start_flow` | all | Reserve the authorized task and template once. Check its run ID and checkpoint in the flows view. |
 | `crew_commit_flow` | restricted Global only | Pass the exact `task` and `runId` of the completed Factory flow. Crew verifies the approved change and returns evidence of the local commit. The caller cannot supply a path, a Git command or a remote. |
+| `crew_run_flow_chain` | restricted Global only | Submit [2–14 ordered tasks](flows.md#restricted-factory-delivery) using one template. Crew verifies and commits each change before starting its successor. |
+| `crew_continue_flow_chain` | restricted Global only | Resume a waiting chain by `chainId` from its original operator session. A blocked task prevents the remaining work from starting. |
 | `crew_wait_flow` | all | Read-only wait for an explicit `task` and its full `runId` from launch or the flows view. The stage `attemptId` cannot identify the run. Returns the compact flow record, `timedOut` and `waitedMs` on completion, blockage, stop, approval, a human decision or timeout. `timeout_s` accepts 1–600 whole seconds and defaults to 60. A stale ID is refused. Cancellation and timeout leave the run untouched. |
 | `crew_retry_flow` | all | Retry a permitted stage on explicit instruction with its current attempt ID. |
 | `crew_recover_flow` | Etendo only | Preview verified [blocked flow recovery](flows.md#etendo-operator-recovery). Applying it requires a current authorized turn and the exact attempt and commit. |

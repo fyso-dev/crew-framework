@@ -40,7 +40,30 @@ function readCommit(project, delivery) {
   const changed = git('log', '--format=', '-m', '--name-only', '--no-renames', '--no-ext-diff', '-z', seed + '..' + head)
   if (changed.split('\0').some(name => name && !sourceNames.includes(name))) throw Error()
   const fixed = readSnapshot(trustedSeed, fixedNames)
-  if (flatTree(fixed) !== seedTree || flatTree(readSnapshot(project, [...fixedNames, ...sourceNames])) !== tree) throw Error()
+  const names = head === seed ? fixedNames : [...fixedNames, ...sourceNames]
+  if (flatTree(fixed) !== seedTree || flatTree(readSnapshot(project, names)) !== tree) throw Error()
+  if (head === seed && (/^parent /m.test(git('cat-file', 'commit', seed).split('\n\n')[0]) ||
+      git('symbolic-ref', 'HEAD') !== 'refs/heads/main')) throw Error()
+}
+
+// Expose only the fixed protocol before inference. Never attach a remote to the
+// operator's checkout or put the forge credentials in the run metadata.
+export async function prepareLocalRepository({ root, binary, home, project, seed }) {
+  const directory = realpathSync(root)
+  if (!privateDirectory(directory) || project !== join(directory, 'proyecto') || !oid(seed)) throw Error()
+  const tree = flatTree(readSnapshot(trustedSeed, fixedNames))
+  readCommit(project, { head: seed, seed, tree, seedTree: tree })
+  const name = 'inventario-' + randomUUID().replaceAll('-', '').slice(0, 12)
+  const forge = await startLocalForge({ binary, directory: join(directory, 'gitea'), home, repository: name })
+  try {
+    await forge.seed({ project, seed })
+    const repository = { name, url: forge.url, seed }
+    save(join(directory, 'repository.json'), { version: 1, ...repository })
+    return { forge, repository }
+  } catch (error) {
+    await forge.close()
+    throw error
+  }
 }
 
 function originalDelivery(root, report) {
@@ -58,7 +81,8 @@ function originalDelivery(root, report) {
   if (manifest.version !== 1 || manifest.mode !== 'operator-live' || manifest.provider !== 'claude' ||
       manifest.requirement !== 'inventario/completo' || manifest.delivery !== 'commit' ||
       manifest.project !== project || manifest.report !== join(output, 'report.html') ||
-      manifest.seed !== seed || manifest.minTasks !== minTasks || !oid(manifest.crewCommit) ||
+      manifest.seed !== seed || manifest.minTasks !== minTasks || manifest.chained !== config?.chained ||
+      (manifest.chained !== undefined && (manifest.chained !== true || minTasks === undefined)) || !oid(manifest.crewCommit) ||
       manifest.crewCommit !== config?.crewCommit || !hash(manifest.requestDigest) ||
       typeof config.request !== 'string' || sha(config.request) !== manifest.requestDigest ||
       !isDeepStrictEqual(config.operatorDelivery, manifest.operatorDelivery) ||
@@ -82,7 +106,7 @@ function sameDelivery(report, delivery) {
     config.nativeStatus === 'completed' && config.provider === 'operator' && config.requirement === delivery.config.requirement &&
     config.delivery === 'commit' && config.seed === delivery.seed && config.seedTree === delivery.seedTree &&
     config.jobDigest === delivery.config.jobDigest && config.crewCommit === delivery.config.crewCommit &&
-    config.minTasks === delivery.minTasks && config.request === delivery.config.request &&
+    config.minTasks === delivery.minTasks && config.chained === delivery.config.chained && config.request === delivery.config.request &&
     isDeepStrictEqual(config.operatorDelivery, delivery.config.operatorDelivery) &&
     isDeepStrictEqual(config.regressionCheck, delivery.config.regressionCheck) &&
     config.plannerModel === delivery.config.plannerModel && run.ticket === 'T05' && run.commit === delivery.head &&
@@ -106,7 +130,8 @@ function rejection(delivery, repeated) {
     const chain = run.evidence?.taskChain
     const tasks = Array.isArray(chain?.tasks) ? chain.tasks : []
     const last = tasks.at(-1)
-    if (chain?.status !== 'confirmed' || chain.minTasks !== delivery.minTasks ||
+    if ((delivery.config.chained && (!hash(run.evidence?.chainId) || run.evidence.chainId !== delivery.run.evidence?.chainId)) ||
+        chain?.status !== 'confirmed' || chain.minTasks !== delivery.minTasks ||
         !Number.isSafeInteger(chain.contributingTasks) || chain.contributingTasks < delivery.minTasks ||
         tasks.length < chain.contributingTasks || tasks[0].base !== delivery.seed ||
         last?.commit !== delivery.head || last.tree !== delivery.tree ||
@@ -139,7 +164,7 @@ function pullBody({ run, head, minTasks }) {
   return lines.join('\n')
 }
 
-export async function publishLocalPR({ root, binary, mergeIfValid = false, report, onOpen },
+export async function publishLocalPR({ root, binary, preparedForge, mergeIfValid = false, report, onOpen },
   { createForge = startLocalForge, revalidate = revalidateOperatorRun } = {}) {
   let directory, receipt, forge, pr, delivery, revalidation, proof
   try {
@@ -166,7 +191,7 @@ export async function publishLocalPR({ root, binary, mergeIfValid = false, repor
   try {
     delivery = originalDelivery(directory, report)
     reason = 'forge-unavailable'
-    forge = await createForge({ binary, directory: join(directory, 'gitea') })
+    forge = preparedForge ?? await createForge({ binary, directory: join(directory, 'gitea') })
     reason = 'push-unverified'
     await forge.push({ project: delivery.project, seed: delivery.seed, head: delivery.head })
     reason = 'pull-request-unverified'
@@ -223,7 +248,7 @@ export async function publishLocalPR({ root, binary, mergeIfValid = false, repor
     if (pr) await forge.status(delivery.head, 'error', 'La verificación de la entrega quedó sin confirmar.').catch(() => {})
     result = assign('error', reason)
   } finally {
-    if (pr) forge.detach()
+    if (pr || preparedForge) forge?.detach()
     else await forge?.close()
   }
   const temporary = receipt + '.' + randomUUID()

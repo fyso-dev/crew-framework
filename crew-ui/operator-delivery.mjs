@@ -6,15 +6,17 @@ import { isDeepStrictEqual } from 'node:util'
 const mandate = { engine: 'factory', commit: 'local' }
 const trusted = info => (!process.getuid || info.uid === process.getuid()) && !(info.mode & 0o022)
 
-export const deliveryTools = ['crew_status','ui_snapshot','crew_save_flow','crew_start_flow','crew_wait_flow','crew_commit_flow']
+export const deliveryTools = ['crew_status','ui_snapshot','crew_save_flow','crew_start_flow','crew_wait_flow','crew_commit_flow',
+  'crew_run_flow_chain','crew_continue_flow_chain']
 
 export const deliveryHelp = [
   'Global operator. The owner requires Factory for all code and local delivery. This overrides general operator capabilities.',
   'Only Read, Glob, Grep and the listed Crew tools are available. No shell, edits, delegation, scheduling, approval or push.',
   'Read .crew/factory.json for scope, checks and approval. Inspect ui_snapshot({view:"flows"}) and crew_status. Reuse matching runs or templates.',
   'If needed use crew_save_flow with mode "create" and after:[]. Choose status from the exact keys of delivery.stages and agent from the corresponding list. Follow delivery.allowedPaths when present. Use exactly one Factory stage first. Only matching owner checks can follow as local steps. For additional Factory changes, use separate tasks and commit each before starting the next.',
-  'Use crew_start_flow with flow, a new task key and a concise prompt. Keep the goal and acceptance criteria well below 1800 UTF-8 bytes. Wait with crew_wait_flow on the returned task and runId. Repeat after a timeout on that same run.',
-  'On approval or a blocker, report the exact next step in Crew. Never override the owner. After completion use crew_commit_flow with the exact task and runId. Report the commit, verification.review and verification.checksPassed for that tree. Count Factory commands. Name individual test cases only with separate evidence. Never request a manual repeat of confirmed checks.',
+  'For multiple dependent tasks, call crew_run_flow_chain once with one reusable flow and all ordered tasks. Each task needs a distinct task key and a concise prompt. Crew waits for checks and review and commits each approved task locally before starting the next. If waiting, call crew_continue_flow_chain with that same chainId until completed or blocked. Do not launch or commit those tasks separately.',
+  'For a single task, use crew_start_flow with flow, a new task key and a concise prompt. Keep each goal and acceptance criteria well below 1800 UTF-8 bytes. Wait with crew_wait_flow on the returned task and runId. Repeat after a timeout on that same run.',
+  'On approval or a blocker, report the exact next step in Crew. Never override the owner. For a completed standalone run use crew_commit_flow with the exact task and runId. Report each commit, review and checksPassed for that tree. Count Factory commands. Name individual test cases only with separate evidence. Never request a manual repeat of confirmed checks.',
 ].join('\n')
 
 // Only the project owner can grant the local commit capability. Never infer it from a prompt or MCP input.

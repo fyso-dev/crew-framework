@@ -163,6 +163,13 @@ su commit antes de iniciar la siguiente. La primera debe incluir un servicio
 utilizable, documentación y regresiones ejecutables. Cada tarea necesita
 una clave de Crew distinta, controles aprobados y revisión del árbol exacto.
 
+Con `--chain` el operador envía el plan entero con `crew_run_flow_chain`.
+Crew ejecuta las tareas en orden y las muestra en **Flujos** a medida que
+arrancan. Si la espera vence, el operador retoma la misma cadena. Si una
+tarea se bloquea, las siguientes quedan en cola. El Lab exige evidencia
+del envío único, del orden y de los commits. Sin `--chain` acepta también
+tareas lanzadas de a una.
+
 El Lab recorre los commits de la semilla a la entrega y vuelve a probar cada
 versión por HTTP y SQLite. Una tarea cuenta si agrega al menos un criterio
 funcional que permanece aprobado hasta el final. Corregir solo documentación,
@@ -176,8 +183,9 @@ local de Claude y puede consumir varias llamadas por tarea.
 
 ```sh
 node factory/evals/lab.mjs --operator --provider claude --live \
-  --requirement inventario-completo --delivery commit --min-tasks 2 \
-  --gitea "$(command -v gitea)" --merge-if-valid --timeout 2400 \
+  --requirement inventario-completo --delivery commit --min-tasks 2 --chain \
+  --gitea "$(command -v gitea)" --gitea-home "$lab/forja" \
+  --merge-if-valid --timeout 2400 \
   --out "$lab/entrega"
 ```
 
@@ -185,7 +193,18 @@ Sin `--live` se prepara el proyecto sin abrir Crew, Gitea ni una sesión de
 Claude. Elegí una carpeta nueva para cada corrida. Podés usar `--min-tasks`
 y `--gitea` por separado en el caso integral con commit.
 
-El Lab inicia una instancia de Gitea en `127.0.0.1`, con base SQLite propia,
+Con `--gitea` el Lab crea un repositorio nuevo `crew-lab/inventario-<id>`
+antes de enviar el pedido. Publica la semilla en `main`, protege esa rama
+y muestra la URL del repositorio, también disponible en `repository.json`.
+Si la entrega se bloquea, el repositorio conserva la semilla.
+
+Con `--gitea-home` elegí un directorio nuevo o el de una instancia anterior
+del Lab, privado (0700), fuera de los checkouts y separado de las corridas.
+Conservá la misma ruta y el mismo binario para ver las pruebas juntas.
+El Lab intenta recuperar el puerto al reiniciar. Si está ocupado, muestra
+la nueva URL. Al omitir la opción, cada corrida inicia su propia instancia.
+
+El Lab inicia Gitea en `127.0.0.1`, con base SQLite propia,
 sin registro de usuarios, SSH ni Actions. Cualquiera con acceso a ese puerto
 local puede leer el repositorio. Solo recibe la semilla y los commits del
 proyecto de prueba. El operador no recibe credenciales ni permisos en la forja.
@@ -195,9 +214,9 @@ Sin `--merge-if-valid`, el PR queda abierto. Con ese flag, el Lab integra
 solo si ambas verificaciones coinciden y confirma los dos padres del merge
 y su árbol. Una validación fallida deja el PR abierto con el control en rojo.
 
-Las URL locales de Crew y Gitea siguen disponibles al terminar si se abrió
-un PR. Consultá `informe/report.html` y `pull-request.json` en la carpeta
-de la corrida. El registro incluye la ruta a la revalidación independiente,
+Las URL locales de Crew y Gitea siguen disponibles al terminar con `--gitea`.
+Consultá `informe/report.html` y, si hubo publicación, `pull-request.json` en
+la carpeta de la corrida. El registro incluye la ruta a la revalidación independiente,
 que se guarda fuera de esa carpeta. Para cerrar los servidores identificá
 los procesos que escuchan en los dos puertos publicados y detenelos desde
 el monitor de procesos de tu equipo.

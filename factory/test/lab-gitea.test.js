@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { startLocalForge } from '../evals/lab/forge/gitea.mjs'
+import { startLocalForge, stopLocalForge } from '../evals/lab/forge/gitea.mjs'
 
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(join(tmpdir(), 'crew-forge-test-'))
@@ -81,4 +83,89 @@ test('Gitea publishes exact refs and integrates only an accepted delivery on loo
       await forge.close()
     }
     await assert.rejects(fetch(forge.url))
+    const named = await startLocalForge({ binary, directory: join(root, 'named'), repository: 'inventario-0123456789ab' })
+    try {
+      assert.match(named.url, /\/inventario-0123456789ab$/)
+      await named.seed({ project, seed })
+      assert.equal((await named.proof()).commit, seed)
+    } finally {
+      await named.close()
+    }
+  })
+
+test('shared Gitea rejects a non-private home and arbitrary repository names before launching', async t => {
+  const root = await temporaryDirectory(t)
+  const home = join(root, 'unsafe')
+  await mkdir(home, { mode: 0o755 })
+  const options = { binary: process.execPath, directory: join(root, 'first'), repository: 'inventario-000000000001' }
+  await assert.rejects(startLocalForge({ ...options, home }), /privado/)
+  await assert.rejects(startLocalForge({ ...options, directory: join(root, 'second'), home, repository: '../external' }), /repositorio/)
+  const checkout = join(root, 'checkout')
+  await mkdir(join(checkout, '.git'), { recursive: true })
+  await assert.rejects(startLocalForge({ ...options, directory: join(root, 'third'), home: join(checkout, 'forge') }), /checkout/)
+})
+
+test('shared Gitea isolates repositories, seeds once, and restarts safely on loopback',
+  { skip: binary ? false : 'set CREW_LAB_GITEA_BINARY to a local Gitea executable', timeout: 90000 }, async t => {
+    const root = await temporaryDirectory(t)
+    const home = join(root, 'shared')
+    const project = join(root, 'project')
+    await mkdir(project, { mode: 0o700 })
+    const env = { PATH: '/usr/bin:/bin', HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+    const git = (...args) => execFileSync('git', args, { cwd: project, env, encoding: 'utf8' }).trim()
+    git('init', '-q', '--template=', '--object-format=sha1', '-b', 'main')
+    git('config', 'user.name', 'Lab Fixture')
+    git('config', 'user.email', 'crew@example.invalid')
+    git('commit', '-qm', 'Seed for shared Gitea', '--allow-empty')
+    const seed = git('rev-parse', 'HEAD')
+    await writeFile(join(project, 'service.txt'), 'one delivery\n')
+    git('add', 'service.txt')
+    git('commit', '-qm', 'Implement the fixture')
+    const head = git('rev-parse', 'HEAD')
+    const start = (id, name = id) => startLocalForge({ binary, home, directory: join(root, 'run-' + name),
+      repository: 'inventario-' + id.padStart(12, '0') })
+    let stale
+    try {
+      const [first, second] = await Promise.all([start('1'), start('2')])
+      assert.equal(new URL(first.url).origin, new URL(second.url).origin)
+      assert.notEqual(first.url, second.url)
+      assert.equal((await stat(home)).mode & 0o777, 0o700)
+      assert.equal((await stat(join(home, 'password'))).mode & 0o777, 0o600)
+      assert.equal((await stat(join(home, 'instance.json'))).mode & 0o777, 0o600)
+      await assert.rejects(start('1', 'duplicate'), /Gitea rechazó/)
+      await assert.rejects(second.push({ project, seed, head }), /primero la semilla/)
+      await first.seed({ project, seed })
+      await second.seed({ project, seed })
+      await assert.rejects(first.seed({ project, seed }), /ya tiene una semilla/)
+      assert.equal((await fetch(first.url, { redirect: 'error' })).status, 200)
+      assert.equal((await first.proof()).commit, seed)
+      await first.push({ project, seed, head })
+      assert.equal((await first.proof()).commit, seed)
+      const pr = await first.open({ title: 'Deliver first fixture', body: 'This PR belongs only to the first repository.' })
+      assert.equal((await first.inspect(pr.number)).head, head)
+      await first.close()
+      await assert.rejects(second.inspect(pr.number), /PR ajeno/)
+      assert.equal((await second.proof()).commit, seed)
+      assert.equal((await fetch(pr.url, { redirect: 'error' })).status, 200)
+
+      await stopLocalForge({ home })
+      await assert.rejects(fetch(second.url))
+      const third = await start('3')
+      assert.equal(new URL(third.url).origin, new URL(second.url).origin)
+      assert.equal((await fetch(pr.url, { redirect: 'error' })).status, 200)
+
+      await stopLocalForge({ home })
+      let traffic = 0
+      stale = createServer((_req, res) => { traffic++; res.end('unrelated process') })
+      stale.listen(Number(new URL(third.url).port), '127.0.0.1')
+      await once(stale, 'listening')
+      const fourth = await start('4')
+      assert.notEqual(new URL(fourth.url).origin, new URL(third.url).origin)
+      await fourth.seed({ project, seed })
+      assert.equal((await fourth.proof()).commit, seed)
+      assert.equal(traffic, 0)
+    } finally {
+      if (stale) await new Promise(resolve => stale.close(resolve))
+      await stopLocalForge({ home })
+    }
   })

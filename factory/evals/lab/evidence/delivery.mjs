@@ -130,7 +130,7 @@ export async function verifyDelivery({ project: directory, out, activity, observ
   }
   const taskChain = native?.minTasks === undefined ? undefined : await observeTaskChain(project, {
     ...factoryActivity, seed: native.seed, head: state.head, deliveredTree: tree, regressionCheck: native.regressionCheck,
-    minTasks: native.minTasks,
+    minTasks: native.minTasks, chained: native.chained,
   })
   if (!isDeepStrictEqual(gitState(project, binding, commitRequired && native.seed, config.seedTree), state) || !isDeepStrictEqual(readSnapshot(project, allNames), snapshot)) {
     invalid('El proyecto cambió durante la verificación')
@@ -142,6 +142,7 @@ export async function verifyDelivery({ project: directory, out, activity, observ
     candidate: { tree, digest: fingerprint({ head: state.head, tree }) } }
   run.evidence = { ...makeSourceEvidence(config, run, files,
     { origin, trace: validations, checks, visible }), agentTools, ...(taskChain ? { taskChain } : {}),
+    ...(native?.chained && taskChain?.status === 'confirmed' ? { chainId: factoryActivity.chainId } : {}),
     factory: observeFactoryExecution(project, { ...factoryActivity, deliveredTree: tree,
       regressionCheck: native?.regressionCheck }) }
   return finish(run)

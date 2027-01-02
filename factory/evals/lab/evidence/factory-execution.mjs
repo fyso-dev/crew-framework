@@ -189,14 +189,14 @@ function confirmedReceipt(project, rootJob, { task, runId, tree, commit }, proof
     Array.isArray(saved.files) && isDeepStrictEqual(saved.files.toSorted(), proof.files)
 }
 
-export async function observeTaskChain(project, { jobId, links, commits, seed, head, deliveredTree, regressionCheck, minTasks } = {}) {
+export async function observeTaskChain(project, { jobId, links, commits, seed, head, deliveredTree, regressionCheck, minTasks, chained, chainId } = {}) {
   const validMinimum = Number.isSafeInteger(minTasks) && minTasks >= 2 && minTasks <= 14
   const failed = (reason, status = 'indeterminate') =>
     ({ status, minTasks: validMinimum ? minTasks : null, contributingTasks: 0, reason, tasks: [] })
   try {
     const rootJob = uniqueJob(project, jobId)
     if (!rootJob || rootJob.status !== 'done') return failed('unverified-job')
-    if (!validMinimum || !isRegressionProfile(regressionCheck) || ![seed, head, deliveredTree].every(oid) ||
+    if ((chained && !hash(chainId)) || !validMinimum || !isRegressionProfile(regressionCheck) || ![seed, head, deliveredTree].every(oid) ||
         !Array.isArray(links) || links.length > 100 || !Array.isArray(commits) || commits.length > 100 ||
         !commits.length) return failed('missing-evidence')
     const deliveries = new Map()

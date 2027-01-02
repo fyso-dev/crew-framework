@@ -36,20 +36,27 @@ export const operatorRequestSuffix = '\n\nRespetá el protocolo local. Al termin
   'crew_publish_project_status y compartí su enlace en Crew. No publiques fuera del proyecto.'
 const commitPermission = 'Podés organizar el trabajo con los roles y plantillas locales que consideres convenientes. ' +
   'Verificá la entrega y creá un commit Git local que incluya únicamente service.mjs, regression.json y README.md.'
-const taskPermission = minimum => minimum === undefined ? commitPermission :
+const taskPermission = (minimum, chained) => minimum === undefined ? commitPermission :
   'Organizá la entrega en al menos ' + minimum + ' tareas de desarrollo. Elegí vos la división y el orden. ' +
   'Cada tarea debe agregar funcionalidad comprobable que se conserve hasta el final. ' +
-  'Usá una clave distinta y un flujo Factory independiente por tarea. Iniciá cada flujo una sola vez, ' +
-  'esperá su revisión y confirmá su commit local antes de comenzar el siguiente. Tenés autorización para esos commits ' +
+  (chained ? 'Enviá todas las tareas juntas una sola vez con crew_run_flow_chain. Elegí una plantilla Factory y ' +
+    'una clave y un pedido distintos por tarea. Si queda en espera, retomá la misma cadena con crew_continue_flow_chain. ' +
+    'Crew revisa y confirma cada commit antes de la tarea siguiente. ' :
+    'Usá una clave distinta y un flujo Factory independiente por tarea. Iniciá cada flujo una sola vez, ' +
+    'esperá su revisión y confirmá su commit local antes de comenzar el siguiente. ') + 'Tenés autorización para esos commits ' +
   'solo en service.mjs, regression.json y README.md. Entregá los tres archivos desde la primera tarea y ' +
   'amplialos en las siguientes. Publicá una sola vez cuando estén todas terminadas.'
-export const operatorSuffix = (delivery, minimum) => delivery === 'commit'
-  ? '\n\n' + taskPermission(minimum) + operatorRequestSuffix : operatorRequestSuffix
+export const operatorSuffix = (delivery, minimum, chained) => delivery === 'commit'
+  ? '\n\n' + taskPermission(minimum, chained) + operatorRequestSuffix : operatorRequestSuffix
 
 function deliveryOptions(options, requiresFactory) {
   const minimum = options['min-tasks']
   if (minimum !== undefined && (!requiresFactory || !/^(?:[2-9]|1[0-4])$/.test(minimum))) {
     invalid('Usá --min-tasks de 2 a 14 con --requirement inventario-completo --delivery commit')
+  }
+  if (options.chain && minimum === undefined) invalid('--chain requiere --min-tasks de 2 a 14')
+  if (options['gitea-home'] !== undefined && (!options.gitea || !options['gitea-home'].trim())) {
+    invalid('Usá --gitea-home <directorio privado> junto con --gitea <ejecutable local>')
   }
   if (options['merge-if-valid'] && !options.gitea) invalid('--merge-if-valid requiere --gitea <ejecutable local>')
   if (options.gitea !== undefined) {
@@ -60,7 +67,7 @@ function deliveryOptions(options, requiresFactory) {
       if (!lstatSync(binary).isFile()) throw Error()
     } catch { invalid('Indicá la ruta al ejecutable local de Gitea con --gitea') }
   }
-  return minimum === undefined ? {} : { minTasks: Number(minimum) }
+  return minimum === undefined ? {} : { minTasks: Number(minimum), ...(options.chain ? { chained: true } : {}) }
 }
 const shellArgument = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 
@@ -147,7 +154,7 @@ function prepareOperator(options, requirement, regression, git, env, delivery) {
         'El segundo control de Factory ejecuta regression.json por HTTP sobre SQLite antes de la revisión.',
         'Al publicar la entrega en Crew, el Lab ejecuta automáticamente la aceptación independiente. No pidas al usuario que ejecute esos controles.', '',
       ] : []),
-      ...(options.delivery === 'commit' ? [taskPermission(delivery.minTasks), 'Entregá el resultado en Crew al terminar. No publiques fuera del proyecto.', ''] : []),
+      ...(options.delivery === 'commit' ? [taskPermission(delivery.minTasks, delivery.chained), 'Entregá el resultado en Crew al terminar. No publiques fuera del proyecto.', ''] : []),
       ...(criteria ? ['## Criterios de aceptación', '', ...criteria.map(criterion => '- ' + criterion), ''] : []),
     ].join('\n'), { flag: 'wx', mode: 0o600 })
     if (regression) {
@@ -373,7 +380,7 @@ export async function operatorExperiment(options) {
   const { request } = requirement
   const requiresFactory = requirement.id === 'inventario/completo' && options.delivery === 'commit'
   const delivery = deliveryOptions(options, requiresFactory)
-  const message = request + operatorSuffix(options.delivery, delivery.minTasks)
+  const message = request + operatorSuffix(options.delivery, delivery.minTasks, delivery.chained)
   if (Buffer.byteLength(message) > 4000) invalid('El pedido supera el límite del operador global')
   const git = executable('git')
   const env = { PATH: process.env.PATH, TMPDIR: tmpdir(), LANG: 'C', ...gitOptions }
@@ -395,9 +402,22 @@ export async function operatorExperiment(options) {
     ...(plannerModel !== undefined ? { plannerModel } : {}) }
   const runtime = providerEnvironment(live, options.delivery === 'commit')
   if (delivery.minTasks) runtime.CREW_OPERATOR_MAX_MS = String(options.timeout * 1000)
+  let publication
+  if (options.gitea) {
+    const { prepareLocalRepository } = await import('../forge/local-pr.mjs')
+    try {
+      publication = await prepareLocalRepository({ root: prepared.root, project: prepared.project,
+        seed: native.seed, binary: options.gitea, home: options['gitea-home'] })
+    } catch (error) {
+      throw new UsageError('No se pudo preparar el repositorio local antes de enviar el pedido. ' +
+        (error instanceof UsageError ? error.message : 'Revisá el ejecutable y el directorio privado de Gitea.'))
+    }
+    native.repository = publication.repository
+    console.error('Repositorio en Gitea · ' + native.repository.url)
+  }
   const running = startCrew(prepared, runtime)
   let browser, url, job, jobId, localPR
-  const factoryActivity = () => ({ jobId, links: job?.factoryLinks, commits: job?.commits })
+  const factoryActivity = () => ({ jobId, links: job?.factoryLinks, commits: job?.commits, chainId: job?.chainId })
   let phase = 'operator-ui-unavailable'
   const incompleteResult = reason => ({
     ...prepared.manifest, url, complete: false, reason, ...resultMetadata(native),
@@ -429,7 +449,7 @@ export async function operatorExperiment(options) {
     if (options.gitea) {
       phase = 'operator-pull-request-unavailable'
       const { publishLocalPR } = await import('../forge/local-pr.mjs')
-      localPR = await publishLocalPR({ root: prepared.root, binary: options.gitea, report,
+      localPR = await publishLocalPR({ root: prepared.root, binary: options.gitea, preparedForge: publication.forge, report,
         mergeIfValid: prepared.manifest.localForge.mergeIfValid, onOpen: pr => console.error('PR local en Gitea · ' + pr.url) })
       // A presentation failure must not hide an already opened or merged PR.
       try { presentLocalPR(report, prepared.report, localPR) } catch {
@@ -448,8 +468,8 @@ export async function operatorExperiment(options) {
     return incompleteResult(phase)
   } finally {
     await browser?.close().catch(() => {})
-    const keepOpen = !!url && (!!localPR?.url || nativeWorkPending(prepared.project))
-    if (keepOpen) console.error((localPR?.url ? 'Crew y Gitea siguen disponibles · ' : 'Crew sigue abierto por trabajo pendiente · ') + url)
+    const keepOpen = !!url && (!!publication || nativeWorkPending(prepared.project))
+    if (keepOpen) console.error((publication ? 'Crew y Gitea siguen disponibles · ' : 'Crew sigue abierto por trabajo pendiente · ') + url)
     running.close({ keepOpen })
   }
 }

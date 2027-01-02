@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -14,7 +14,7 @@ import { publicRegressionCheck } from '../evals/lab/evidence/regression-check.mj
 import { readSnapshot, trustedSeed } from '../evals/lab/evidence/snapshot.mjs'
 import { fixedNames, sourceNames } from '../evals/lab/evidence/source.mjs'
 import { startLocalForge } from '../evals/lab/forge/gitea.mjs'
-import { publishLocalPR } from '../evals/lab/forge/local-pr.mjs'
+import { prepareLocalRepository, publishLocalPR } from '../evals/lab/forge/local-pr.mjs'
 import { complexInventory, reference } from '../evals/lab/inventory/case.mjs'
 import { sha } from '../evals/lab/isolation.mjs'
 
@@ -25,10 +25,13 @@ function write(path, value) {
 
 // Only Crew's local records are simulated. Each delivery is a real Git commit
 // whose blobs are evaluated by the same private HTTP/SQLite runner as the Lab.
-async function fixture(t, stages = ['T01', 'T05']) {
+async function fixture(t, stages = ['T01', 'T05'], { prepareForge = false, binary } = {}) {
   // The PR verifier creates a sibling of the run, also owned by this fixture.
   const parent = realpathSync(mkdtempSync(join(tmpdir(), 'inventory-chain-')))
-  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  let preparedForCleanup
+  t.after(async () => {
+    try { await preparedForCleanup?.close() } finally { rmSync(parent, { recursive: true, force: true }) }
+  })
   const project = join(parent, 'run', 'proyecto')
   mkdirSync(project, { recursive: true, mode: 0o700 })
   const env = { PATH: process.env.PATH, HOME: project, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
@@ -39,6 +42,15 @@ async function fixture(t, stages = ['T01', 'T05']) {
   const treeOf = (files, mode) => git(['mktree'], Object.entries({ ...fixed, ...files }).map(([name, bytes]) =>
     (mode && name === 'service.mjs' ? mode : '100644') + ' blob ' + git(['hash-object', '-w', '--stdin'], bytes) + '\t' + name + '\n').join(''))
   const seed = git(['commit-tree', treeOf({}), '-m', 'seed'])
+  let preparedForge
+  if (prepareForge) {
+    git(['update-ref', 'HEAD', seed])
+    git(['read-tree', 'HEAD'])
+    git(['checkout-index', '--all'])
+    const prepared = await prepareLocalRepository({ root: join(parent, 'run'), binary, project, seed })
+    preparedForge = prepared.forge
+    preparedForCleanup = preparedForge
+  }
   const jobId = randomUUID(), startedAt = Date.now() - 60_000
   const time = offset => new Date(startedAt + offset).toISOString()
   const jobs = join(project, '.crew', 'operator-chat', 'jobs.json')
@@ -71,7 +83,7 @@ async function fixture(t, stages = ['T01', 'T05']) {
     const journal = join(runs, requestId + '.jsonl')
     paths.push({ flow, receipt, journal })
     const at = commits.length * 2000
-    write(flow, { task, engine: 'dagu', status: 'completed', steps: [{ engine: 'factory' }],
+    write(flow, { task, flow: 'delivery', engine: 'dagu', status: 'completed', steps: [{ engine: 'factory' }],
       dagu: { runId, name: 'crew-' + runId.replaceAll('-', ''), status: 'succeeded', stepId: null },
       createdAt: time(at), updatedAt: time(at + 1000),
       timeline: [{ event: 'succeeded', step: 1, jobId: attemptId }, { event: 'completed', step: 1 }] })
@@ -95,54 +107,108 @@ async function fixture(t, stages = ['T01', 'T05']) {
   }
   git(['update-ref', 'HEAD', head])
   const options = { seed, head, deliveredTree: commits.at(-1).tree, jobId, links, commits, regressionCheck, minTasks: 2 }
-  return { inspect: overrides => observeTaskChain(project, { ...options, ...overrides }), options, paths, jobs, git, project }
+  return { inspect: overrides => observeTaskChain(project, { ...options, ...overrides }), options, paths, jobs, git, project,
+    ...(preparedForge ? { preparedForge } : {}) }
 }
 
-test('one published operator job revalidates both commits and binds the minimum and exact HEAD', { timeout: 120000 }, async t => {
-  const { options, jobs, git, project } = await fixture(t)
+function installChainedJob({ project, jobs, options, paths, request, minTasks }) {
+  const state = JSON.parse(readFileSync(jobs, 'utf8'))
+  const [job] = state.jobs
+  const sessionId = randomUUID()
+  const tasks = options.commits.map((row, index) => ({
+    task: row.task, prompt: 'Implement and verify increment ' + (index + 1) + ' for ' + row.task + '.',
+  }))
+  const chainId = createHash('sha256')
+    .update(JSON.stringify([sessionId, 'delivery', tasks.map(({ task, prompt }) => [task, prompt])]))
+    .digest('hex')
+  const startedAt = new Date(job.startedAt).toISOString()
+  const taskRows = options.commits.map((row, index) => {
+    const commitReceipt = JSON.parse(readFileSync(paths[index].receipt, 'utf8'))
+    return { ...tasks[index], status: 'committed', runId: row.runId, commit: row.commit, tree: row.tree,
+      checksPassed: commitReceipt.verification.checksPassed, review: 'approved', startedAt,
+      committedAt: new Date(job.startedAt + (index + 1) * 2000).toISOString() }
+  })
+  const resultTasks = taskRows.map(({ task, status, runId, commit, tree, checksPassed, review }) =>
+    ({ task, status, runId, commit, tree, checksPassed, review }))
+  const input = { flow: 'delivery', tasks, timeout_s: 120 }
+  job.sessionId = sessionId
+  job.text = request + operatorSuffix('commit', minTasks, true)
+  job.tools = [{ name: 'mcp__crew__crew_run_flow_chain', status: 'ok', input: JSON.stringify(input),
+    output: JSON.stringify({ chainId, status: 'completed', tasks: resultTasks }) }]
+  const record = { version: 1, chainId, sessionId, flow: 'delivery', templateVersion: sha('delivery-template'),
+    branch: 'refs/heads/main', seed: options.seed, createdAt: startedAt, updatedAt: new Date().toISOString(),
+    status: 'completed', tasks: taskRows }
+  write(join(project, '.crew', 'delivery-chains', chainId + '.json'), record)
+  write(jobs, state)
+  return chainId
+}
+
+async function verifyPublishedDelivery(t, { chained = false, gitea = false } = {}) {
+  const binary = process.env.CREW_LAB_GITEA_BINARY
+  const { options, jobs, paths, git, project, preparedForge } = await fixture(t, ['T01', 'T05'], {
+    prepareForge: gitea && Boolean(binary), binary,
+  })
   const { seed, head, jobId, commits, regressionCheck, minTasks, deliveredTree } = options
   const root = dirname(project), out = join(root, 'informe')
   write(join(project, '.git', 'info', 'exclude'), '/.crew/\n')
   git(['read-tree', 'HEAD'])
-  git(['checkout-index', '--all'])
+  git(['checkout-index', '--all', '--force'])
   assert.equal(git(['status', '--porcelain']), '')
 
   const { request } = complexInventory
   const metadata = { requirement: 'inventario/completo', delivery: 'commit', seed, crewCommit: 'a'.repeat(40),
-    operatorDelivery: { engine: 'factory', commit: 'local' }, regressionCheck, minTasks }
+    operatorDelivery: { engine: 'factory', commit: 'local' }, regressionCheck, minTasks,
+    ...(chained ? { chained: true } : {}) }
   const manifest = { version: 1, mode: 'operator-live', provider: 'claude', ...metadata,
     project, report: join(out, 'report.html'), requestDigest: sha(request) }
   const record = join(root, 'operator.json')
   write(record, manifest)
   const state = JSON.parse(readFileSync(jobs, 'utf8'))
   const [job] = state.jobs
-  job.text = request + operatorSuffix('commit', minTasks)
   const tool = (name, input, output) => ({ name: 'mcp__crew__crew_' + name, status: 'ok',
     input: JSON.stringify(input), output: JSON.stringify(output) })
-  job.tools = commits.flatMap(({ task, runId, commit, tree }) => [
-    tool('start_flow', { task }, { task, runId }),
-    tool('wait_flow', { task, runId }, { task, runId, status: 'completed' }),
-    tool('commit_flow', { task, runId }, { commit, tree }),
-  ])
-  job.tools.push(tool('publish_project_status', { markdown: 'Delivered' }, {}))
-  write(jobs, state)
+  let chainId
+  if (chained) chainId = installChainedJob({ project, jobs, options, paths, request, minTasks })
+  else {
+    job.text = request + operatorSuffix('commit', minTasks, false)
+    job.tools = commits.flatMap(({ task, runId, commit, tree }) => [
+      tool('start_flow', { task }, { task, runId }),
+      tool('wait_flow', { task, runId }, { task, runId, status: 'completed' }),
+      tool('commit_flow', { task, runId }, { commit, tree }),
+    ])
+    write(jobs, state)
+  }
+  const deliveredState = JSON.parse(readFileSync(jobs, 'utf8'))
+  const [deliveredJob] = deliveredState.jobs
+  deliveredJob.tools.push(tool('publish_project_status', { markdown: 'Delivered' }, {}))
+  write(jobs, deliveredState)
   write(join(dirname(jobs), 'project-status.md'), 'Delivered')
   const activity = await readActivity({ project, jobId })
   assert.deepEqual(activity.commits, commits)
+  assert.deepEqual(activity.factoryLinks, options.links)
   assert.equal(activity.delivered, true)
+  assert.equal(activity.chainId, chained ? chainId : undefined)
   const report = await verifyDelivery({ project, out, observedRoles: activity.roles,
-    factoryActivity: { jobId, links: activity.factoryLinks, commits: activity.commits },
+    factoryActivity: { jobId, links: activity.factoryLinks, commits: activity.commits, chainId: activity.chainId },
     native: { ...metadata, request, published: activity.delivered, nativeStatus: activity.status, jobDigest: sha(jobId) } })
   const [run] = report.runs
   assert.equal(run.accepted, true)
   assert.equal(run.evidence.factory.status, 'confirmed')
   assert.equal(run.evidence.taskChain.status, 'confirmed')
   assert.equal(run.evidence.taskChain.contributingTasks, 2)
+  assert.equal(run.evidence.chainId, chained ? chainId : undefined)
 
   const repeat = () => revalidateOperatorRun(root, join(dirname(root), 'repeat-' + randomUUID()), verifyDelivery)
-  const binary = process.env.CREW_LAB_GITEA_BINARY
   let repeated
-  if (binary) {
+  if (preparedForge) {
+    const result = await publishLocalPR({ root, binary, preparedForge, report, mergeIfValid: true })
+    assert.equal(result.state, 'merged', JSON.stringify(result))
+    t.diagnostic('Verified the merge in prepared local Gitea against the independently revalidated delivery')
+    assert.deepEqual(result.proof, { commit: (await preparedForge.inspect(result.number)).mergeCommit,
+      tree: deliveredTree, parents: [seed, head] })
+    assert.equal(dirname(result.revalidation), dirname(root))
+    repeated = JSON.parse(readFileSync(join(result.revalidation, 'delivery.json'), 'utf8'))
+  } else if (binary && !chained) {
     let forge
     try {
       const result = await publishLocalPR({ root, binary, report, mergeIfValid: true }, {
@@ -169,7 +235,14 @@ test('one published operator job revalidates both commits and binds the minimum 
   git(['update-ref', 'HEAD', other, head])
   assert.equal(git(['rev-parse', 'HEAD^{tree}']), deliveredTree)
   await assert.rejects(repeat(), /commit actual difiere/)
-})
+}
+
+test('one published operator job revalidates step-by-step commits and binds the exact HEAD', { timeout: 120000 },
+  async t => verifyPublishedDelivery(t))
+
+test('one chained operator job revalidates every task and merges its delivery in local Gitea when configured', {
+  timeout: 120000,
+}, async t => verifyPublishedDelivery(t, { chained: true, gitea: true }))
 
 test('a single global operator proves distinct, retained contributions on the real Git lineage', async t => {
   const { inspect, options } = await fixture(t)

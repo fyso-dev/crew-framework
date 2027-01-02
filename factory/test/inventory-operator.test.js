@@ -76,6 +76,8 @@ test('multi-task and local PR options belong to full committed operator deliveri
   for (const args of [
     [...flags, '--delivery', 'commit', '--min-tasks', '2'], [...base, ...forge], [...base, '--min-tasks', '2'],
     [...commit, '--merge-if-valid'], [...commit, '--gitea', join(root, 'missing')], [...commit, '--gitea', root],
+    [...commit, '--chain'], [...commit, '--gitea-home', root], [...commit, ...forge, '--gitea-home', ''],
+    ['--suite', 'inventario', '--revision', 'HEAD', '--chain'], ['--suite', 'inventario', '--revision', 'HEAD', '--gitea-home', root],
     ...['1', '0', '2.0', '02', '15', '-1', '2x'].map(value => [...commit, '--min-tasks', value]),
     ['--suite', 'inventario', '--revision', 'HEAD', ...forge], ['--claude-learning', '1', '--min-tasks', '2'],
     ['--baseline', 'HEAD', '--candidate', 'HEAD', '--merge-if-valid'],
@@ -102,6 +104,20 @@ test('multi-task and local PR options belong to full committed operator deliveri
   const onlyPR = JSON.parse(call(lab, [...commit, ...forge, '--out', join(root, 'without-merge'), '--json'], 0))
   assert.deepEqual(onlyPR.localForge, { engine: 'gitea', mergeIfValid: false })
   assert.equal(onlyPR.minTasks, undefined)
+  const home = join(root, 'shared-forge')
+  const chained = JSON.parse(call(lab, [...commit, '--min-tasks', '3', '--chain', ...forge, '--gitea-home', home,
+    '--out', join(root, 'ordered'), '--json'], 0))
+  assert.equal(chained.chained, true)
+  assert.equal(chained.minTasks, 3)
+  assert.equal(chained.repository, undefined)
+  assert.ok(!existsSync(home))
+  assert.ok(!existsSync(join(chained.project, '.crew', 'sessions')))
+  const plan = readFileSync(join(chained.project, '.crew', 'goal.md'), 'utf8')
+  assert.match(plan, /al menos 3 tareas/)
+  assert.match(plan, /crew_run_flow_chain/)
+  assert.match(plan, /crew_continue_flow_chain/)
+  assert.match(operatorSuffix('commit', 3, true), /crew_run_flow_chain/)
+  assert.doesNotMatch(operatorSuffix('commit', 3), /crew_run_flow_chain/)
 })
 
 test('manual delivery evaluates a private T01 copy, reports allowlisted tool counts and does not change the project', async t => {
