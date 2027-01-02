@@ -84,6 +84,7 @@ const daguReasons = {
   'Dagu refused the workflow request':'Dagu rechazó la solicitud.',
   'GitHub could not be read. Workflow reconciliation will retry.':'No se pudo leer GitHub. Crew volverá a intentar la transición.',
   'Scheduler queue is full. Workflow reconciliation will retry.':'La cola del programador está llena. Crew volverá a intentar la transición.',
+  'Waiting for the agent slot. Workflow reconciliation will retry.':'Otro flujo tiene el turno del agente. Este continúa en cuanto le toque.',
   'Missing stage handoff evidence':'Falta la evidencia de entrega obligatoria para avanzar a la próxima etapa.',
   'Flow prompt too large':'Las instrucciones y la entrega superan el tamaño permitido para la próxima etapa.',
   'Owner rejection exceeds prompt limit. No return dispatched.':'El rechazo supera el tamaño permitido para las instrucciones del retorno.',
