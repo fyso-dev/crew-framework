@@ -155,6 +155,55 @@ En esta combinación, `--planner-model haiku`, `--planner-model sonnet` o
 Sonnet es el valor predeterminado. La implementación usa Sonnet y la revisión
 usa Opus. El operador conserva la decisión sobre cómo organizar el trabajo.
 
+### Varias tareas y PR local
+
+El operador recibe un único pedido en **Sesiones**. Con `--min-tasks 2`
+elige cómo dividirlo, crea una tarea de Factory por incremento y confirma
+su commit antes de iniciar la siguiente. La primera debe incluir un servicio
+utilizable, documentación y regresiones ejecutables. Cada tarea necesita
+una clave de Crew distinta, controles aprobados y revisión del árbol exacto.
+
+El Lab recorre los commits de la semilla a la entrega y vuelve a probar cada
+versión por HTTP y SQLite. Una tarea cuenta si agrega al menos un criterio
+funcional que permanece aprobado hasta el final. Corregir solo documentación,
+agregar pruebas o recuperar un comportamiento perdido no suma otra tarea.
+El mínimo admite valores de 2 a 14. El informe identifica cada commit y
+los criterios incorporados. La entrega final debe pasar los 16 controles.
+
+Para ver la revisión en el navegador, indicá la ruta a un ejecutable local
+de Gitea de confianza. Probamos Gitea 29.0.0. Este ejemplo usa la sesión
+local de Claude y puede consumir varias llamadas por tarea.
+
+```sh
+node factory/evals/lab.mjs --operator --provider claude --live \
+  --requirement inventario-completo --delivery commit --min-tasks 2 \
+  --gitea "$(command -v gitea)" --merge-if-valid --timeout 2400 \
+  --out "$lab/entrega"
+```
+
+Sin `--live` se prepara el proyecto sin abrir Crew, Gitea ni una sesión de
+Claude. Elegí una carpeta nueva para cada corrida. Podés usar `--min-tasks`
+y `--gitea` por separado en el caso integral con commit.
+
+El Lab inicia una instancia de Gitea en `127.0.0.1`, con base SQLite propia,
+sin registro de usuarios, SSH ni Actions. Cualquiera con acceso a ese puerto
+local puede leer el repositorio. Solo recibe la semilla y los commits del
+proyecto de prueba. El operador no recibe credenciales ni permisos en la forja.
+El PR propone integrar `delivery` en `main` y exige el estado
+`crew-lab/acceptance`. El Lab revalida la entrega sin otra llamada a Claude.
+Sin `--merge-if-valid`, el PR queda abierto. Con ese flag, el Lab integra
+solo si ambas verificaciones coinciden y confirma los dos padres del merge
+y su árbol. Una validación fallida deja el PR abierto con el control en rojo.
+
+Las URL locales de Crew y Gitea siguen disponibles al terminar si se abrió
+un PR. Consultá `informe/report.html` y `pull-request.json` en la carpeta
+de la corrida. El registro incluye la ruta a la revalidación independiente,
+que se guarda fuera de esa carpeta. Para cerrar los servidores identificá
+los procesos que escuchan en los dos puertos publicados y detenelos desde
+el monitor de procesos de tu equipo.
+
+### Comparar entregas
+
 Para comparar dos corridas integrales cerradas, guardá cada una en su
 propio directorio. La comparación revalida las dos entregas sin abrir Crew
 ni invocar Claude.

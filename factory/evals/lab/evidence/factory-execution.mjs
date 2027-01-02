@@ -3,8 +3,9 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { originalChecks } from '../../../src/delivery.js'
 import { sha } from '../isolation.mjs'
-import { normalizedRegressionChecks } from './regression-check.mjs'
+import { isRegressionProfile, normalizedRegressionChecks } from './regression-check.mjs'
 import { sourceNames } from './source.mjs'
 
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
@@ -54,6 +55,17 @@ function isRoot(job) {
     !job.delegated && !job.scheduled && !job.autopilot
 }
 
+function uniqueJob(project, jobId) {
+  const state = join(project, '.crew')
+  const operator = join(state, 'operator-chat')
+  if (!uuid(jobId) || ![project, state, operator].every(directory)) return null
+  const jobs = record(join(operator, 'jobs.json'), 32 * 1024 * 1024)
+  if (jobs?.workspace !== project || !Array.isArray(jobs.jobs) || jobs.jobs.length > 100) return null
+  const roots = jobs.jobs.filter(isRoot)
+  const job = roots[0]
+  return roots.length === 1 && job?.id === jobId && Number.isSafeInteger(job.startedAt) ? job : null
+}
+
 function checkCandidate(candidate, expected, tree) {
   return candidate?.version === 1 && oid(candidate.base) && hash(candidate.digest) && candidate.tree === tree &&
     isDeepStrictEqual(candidate, expected)
@@ -81,7 +93,7 @@ function verification(journal, run, tree) {
   return isDeepStrictEqual(commands, run.task.checks) ? commands.length : null
 }
 
-function proofOf({ project, rootJob, link, regressionCheck }) {
+function proofOf({ project, rootJob, link, regressionCheck, chain = false }) {
   const { task, runId, attemptId, requestId } = link ?? {}
   if (!taskName(task) || !uuid(runId) || !uuid(attemptId) || requestId !== requestName(task, attemptId)) return null
   const flowRoot = join(project, '.crew', 'flows')
@@ -119,26 +131,32 @@ function proofOf({ project, rootJob, link, regressionCheck }) {
   const start = Date.parse(flow.createdAt)
   const end = Date.parse(flow.updatedAt)
   if (!checkCount || !Number.isSafeInteger(start) || start < rootJob.startedAt || duration(end - start) === null) return null
+  if (chain) {
+    // A retry may leave earlier successes in the timeline and journal. Only
+    // the final Factory stage's last approved attempt can explain a commit.
+    const step = flow.steps.findLastIndex(row => row?.engine === 'factory') + 1
+    const success = flow.timeline.findLast(row => row?.event === 'succeeded' && flow.steps[row.step - 1]?.engine === 'factory')
+    if (snapshot.pr || snapshot.step !== step || success?.step !== step || success.jobId !== attemptId ||
+        !['starting', 'running', 'completed'].includes(request.phase) || run.workerAttempts !== run.outcome.attempt ||
+        journal.at(-1).attempt !== run.workerAttempts || !Array.isArray(journal.at(-1).files) ||
+        !isDeepStrictEqual(journal.at(-1).files.toSorted(), changes.toSorted()) ||
+        !isDeepStrictEqual(snapshot.applied.toSorted(), changes.toSorted())) return null
+    originalChecks(journal, run.workerAttempts, run.outcome.candidate, run.task.checks)
+    return { base: request.base, tree, files: changes.toSorted(), checksPassed: checkCount }
+  }
   return { task, runId, attemptId, requestId, stage: snapshot.step, tree,
     candidateDigest: run.outcome.candidate.digest, checkCount, elapsedMs: end - start }
 }
 
 export function observeFactoryExecution(project, { jobId, links, deliveredTree, regressionCheck } = {}) {
   const fallback = { version: 1, status: 'indeterminate', elapsedMs: null }
-  if (!uuid(jobId)) return fallback
   try {
-    const state = join(project, '.crew')
-    const operator = join(state, 'operator-chat')
-    if (![project, state, operator].every(directory)) return fallback
-    const jobs = record(join(operator, 'jobs.json'), 32 * 1024 * 1024)
-    if (jobs?.workspace !== project || !Array.isArray(jobs.jobs) || jobs.jobs.length > 100) return fallback
-    const roots = jobs.jobs.filter(isRoot)
-    const rootJob = roots[0]
-    if (roots.length !== 1 || rootJob?.id !== jobId || !Number.isSafeInteger(rootJob.startedAt)) return fallback
+    const rootJob = uniqueJob(project, jobId)
+    if (!rootJob) return fallback
     const elapsedMs = rootJob.status === 'done' ? duration(rootJob.ms) : null
     if (!Array.isArray(links) || links.length > 100 || rootJob.status !== 'done') return { ...fallback, elapsedMs }
     if (!links.length) {
-      const snapshots = lstatSync(join(state, 'flows', 'factory'), { throwIfNoEntry: false })
+      const snapshots = lstatSync(join(project, '.crew', 'flows', 'factory'), { throwIfNoEntry: false })
       return snapshots ? { ...fallback, elapsedMs } : { version: 1, status: 'absent', elapsedMs }
     }
     if (!oid(deliveredTree)) return { ...fallback, elapsedMs }
@@ -159,6 +177,47 @@ export function observeFactoryExecution(project, { jobId, links, deliveredTree, 
     }
     return { ...fallback, elapsedMs }
   } catch { return fallback }
+}
+
+function confirmedReceipt(project, rootJob, { task, runId, tree, commit }, proof) {
+  const receipts = join(project, '.git', 'crew-commit-receipts')
+  if (!directory(receipts)) return false
+  const saved = record(join(receipts, sha(task + '\0' + runId) + '.json'), 16 * 1024)
+  return saved?.version === 1 && saved.task === task && saved.runId === runId && saved.commit === commit &&
+    saved.tree === tree && proof.tree === tree && Date.parse(saved.completedAt) >= rootJob.startedAt &&
+    saved.verification?.review === 'approved' && saved.verification.checksPassed === proof.checksPassed &&
+    Array.isArray(saved.files) && isDeepStrictEqual(saved.files.toSorted(), proof.files)
+}
+
+export async function observeTaskChain(project, { jobId, links, commits, seed, head, deliveredTree, regressionCheck, minTasks } = {}) {
+  const validMinimum = Number.isSafeInteger(minTasks) && minTasks >= 2 && minTasks <= 14
+  const failed = (reason, status = 'indeterminate') =>
+    ({ status, minTasks: validMinimum ? minTasks : null, contributingTasks: 0, reason, tasks: [] })
+  try {
+    const rootJob = uniqueJob(project, jobId)
+    if (!rootJob || rootJob.status !== 'done') return failed('unverified-job')
+    if (!validMinimum || !isRegressionProfile(regressionCheck) || ![seed, head, deliveredTree].every(oid) ||
+        !Array.isArray(links) || links.length > 100 || !Array.isArray(commits) || commits.length > 100 ||
+        !commits.length) return failed('missing-evidence')
+    const deliveries = new Map()
+    const attempts = new Set()
+    for (const entry of commits) {
+      const { task, runId, commit, tree } = entry ?? {}
+      if (entry?.jobId !== jobId || !taskName(task) || !uuid(runId) || !oid(commit) || !oid(tree)) return failed('unverified-commit')
+      const prior = deliveries.get(commit)
+      if (prior && prior.task === task && prior.runId === runId && prior.tree === tree) continue
+      if (prior || [...deliveries.values()].some(row => row.task === task || row.runId === runId)) return failed('duplicate-delivery', 'rejected')
+      const [link, ...repeats] = links.filter(row => row?.task === task && row.runId === runId)
+      if (!link || attempts.has(link.attemptId) || repeats.some(row => !isDeepStrictEqual(row, link))) return failed('unverified-factory')
+      const proof = proofOf({ project, rootJob, link, regressionCheck, chain: true })
+      if (!proof) return failed('unverified-factory')
+      if (!confirmedReceipt(project, rootJob, entry, proof)) return failed('unverified-commit')
+      attempts.add(link.attemptId)
+      deliveries.set(commit, { task, runId, commit, ...proof })
+    }
+    const { evaluateChain } = await import('./task-chain.mjs')
+    return await evaluateChain(project, { seed, head, deliveredTree, minTasks }, [...deliveries.values()])
+  } catch { return failed('unverified-factory') }
 }
 
 export function checkedFactoryExecution(evidence, deliveredTree) {

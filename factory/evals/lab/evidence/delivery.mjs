@@ -11,7 +11,7 @@ import { grade, ticket } from '../inventory/case.mjs'
 import { exportSuite } from '../inventory/presentation.mjs'
 import { executable, fingerprint, flatTree } from '../isolation.mjs'
 import { seal } from '../report.mjs'
-import { observeFactoryExecution } from './factory-execution.mjs'
+import { observeFactoryExecution, observeTaskChain } from './factory-execution.mjs'
 import { checkedOperatorActivity, readOperatorActivity } from './activity.mjs'
 import { fixedNames, makeSourceEvidence, sourceManifest, sourceNames } from './source.mjs'
 import { readSnapshot, trustedSeed, verifyVisible } from './snapshot.mjs'
@@ -80,7 +80,7 @@ function outputPath(project, output) {
 }
 
 export async function verifyDelivery({ project: directory, out, activity, observedRoles, native,
-  expectedTree, factoryActivity, origin = 'operator' }) {
+  expectedTree, expectedCommit, factoryActivity, origin = 'operator' }) {
   const project = realpathSync(resolve(directory))
   const target = outputPath(project, out)
   const fixed = readSnapshot(trustedSeed, fixedNames)
@@ -90,6 +90,7 @@ export async function verifyDelivery({ project: directory, out, activity, observ
   const ticketId = native?.requirement === 'inventario/completo' ? 'T05' : 'T01'
   const commitRequired = native?.delivery === 'commit'
   const state = gitState(project, binding, commitRequired && (native.seed ?? 'missing-seed'), config.seedTree)
+  if (expectedCommit && state.head !== expectedCommit) invalid('El commit actual difiere de la entrega sellada original')
   const finish = run => {
     const report = { experiment: randomUUID(), config: { ...config, ...native }, complete: true, runs: [run] }
     exportSuite(report, target)
@@ -127,6 +128,10 @@ export async function verifyDelivery({ project: directory, out, activity, observ
   if (!checks || !isDeepStrictEqual(Object.keys(checks).sort(), keys) || Object.values(checks).some(value => typeof value !== 'boolean')) {
     invalid('La aceptación independiente no se pudo confirmar')
   }
+  const taskChain = native?.minTasks === undefined ? undefined : await observeTaskChain(project, {
+    ...factoryActivity, seed: native.seed, head: state.head, deliveredTree: tree, regressionCheck: native.regressionCheck,
+    minTasks: native.minTasks,
+  })
   if (!isDeepStrictEqual(gitState(project, binding, commitRequired && native.seed, config.seedTree), state) || !isDeepStrictEqual(readSnapshot(project, allNames), snapshot)) {
     invalid('El proyecto cambió durante la verificación')
   }
@@ -136,7 +141,7 @@ export async function verifyDelivery({ project: directory, out, activity, observ
     reason: accepted ? 'accepted' : passed ? 'acceptance-failed' : 'visible-check-failed',
     candidate: { tree, digest: fingerprint({ head: state.head, tree }) } }
   run.evidence = { ...makeSourceEvidence(config, run, files,
-    { origin, trace: validations, checks, visible }), agentTools,
+    { origin, trace: validations, checks, visible }), agentTools, ...(taskChain ? { taskChain } : {}),
     factory: observeFactoryExecution(project, { ...factoryActivity, deliveredTree: tree,
       regressionCheck: native?.regressionCheck }) }
   return finish(run)
@@ -152,7 +157,10 @@ async function main(args) {
     ? await (await import('./operator-record.mjs')).revalidateOperatorRun(values['operator-run'], values.out, verifyDelivery)
     : await verifyDelivery(values)
   console.log('Informe de la entrega guardado en ' + join(resolve(values.out), 'report.html'))
-  process.exitCode = report.runs[0].accepted ? 0 : 1
+  const run = report.runs[0]
+  const confirmed = !report.config.minTasks ||
+    (run.evidence.factory?.status === 'confirmed' && run.evidence.taskChain?.status === 'confirmed')
+  process.exitCode = run.accepted && confirmed ? 0 : 1
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { constants, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { escape, renderEvidence } from '../evidence/render.mjs'
 import { claudeModel } from '../provider.mjs'
 import { complexInventory, ticket } from './case.mjs'
@@ -126,7 +127,7 @@ function markdown(data, evidence) {
   ].join('\n')
 }
 
-function html(data, evidence) {
+function html(data, evidence, afterIntro = '') {
   const css = readFileSync(new URL('../report.css', import.meta.url), 'utf8') + (evidence?.css ?? '')
   const row = item => '<tr><th scope="row"><a href="#' + item.id + '">' + escape(item.name) +
     '</a><small>' + escape(item.headline) + '</small></th><td>' + item.controls + '</td><td>' + item.regressions +
@@ -151,6 +152,7 @@ function html(data, evidence) {
       '</h3><p style="white-space:pre-wrap;overflow-wrap:anywhere">' +
       escape(data.rows[0].request) + '</p>' :
       '<h1>Inventario desde cero</h1><p class="lead">' + start + '</p><p class="detail">' + isolation + '</p>') + (evidence?.notice ?? '') + '</section>',
+    afterIntro,
     ...(data.operator ? [] : [
     '<section class="panel" id="sesiones"><h2>Resultados por sesión</h2>',
     '<p class="sub">Los controles ocultos prueban el pedido nuevo. Las regresiones vuelven a probar las entregas anteriores.</p>',
@@ -171,4 +173,135 @@ export function exportSuite(report, target) {
   const options = { flag: 'wx', mode: 0o600 }
   writeFileSync(join(target, 'report.html'), html(data, evidence), options)
   writeFileSync(join(target, 'report.md'), markdown(data, evidence), options)
+}
+
+const sha1 = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
+
+function pullLink(value, number) {
+  if (!Number.isSafeInteger(number) || number < 1 || number > 999999) return null
+  if (typeof value !== 'string') return null
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/crew-lab\/delivery\/pulls\/([1-9][0-9]{0,5})$/.exec(value)
+  if (!match || Number(match[1]) > 65535 || Number(match[2]) !== number) return null
+  return value
+}
+
+function mergeCommit(localPR, report) {
+  const proof = localPR?.proof
+  const run = report.runs?.[0]
+  if (localPR?.state !== 'merged' || !sha1(localPR.head) || !sha1(localPR.seed) || !sha1(localPR.tree) ||
+      localPR.head !== run?.commit || localPR.seed !== report.config?.seed || localPR.tree !== run?.candidate?.tree ||
+      !sha1(proof?.commit) || proof.tree !== localPR.tree ||
+      !Array.isArray(proof.parents) || proof.parents.length !== 2 ||
+      proof.parents[0] !== localPR.seed || proof.parents[1] !== localPR.head) return null
+  return proof.commit
+}
+
+function localPRView(report, localPR) {
+  const states = {
+    validated: 'Validado en Gitea, pendiente de integración',
+    merged: mergeCommit(localPR, report) ? 'PR integrado con prueba de merge verificada' : 'Integración no confirmada',
+    rejected: 'PR rechazado por la verificación independiente',
+    error: 'Error al verificar el PR',
+  }
+  const status = states[localPR?.state] ?? 'Estado del PR sin confirmar'
+  const data = view(report)
+  const run = report.runs?.[0]
+  const functional = !report.complete ? 'Sin confirmar' : run?.accepted === true ? 'Aceptada' :
+    run?.accepted === false ? 'Rechazada' : 'Incompleta'
+  const functionalCount = report.complete ? data.total : 'Sin verificación confirmada'
+  const chain = run?.evidence?.taskChain
+  const required = report.config?.minTasks
+  const minimum = !chain ? Number.isSafeInteger(required) && required > 0
+    ? 'No confirmado · mínimo ' + required : 'No solicitado' :
+    chain.status === 'confirmed' && Number.isSafeInteger(chain.minTasks) && Number.isSafeInteger(chain.contributingTasks) &&
+    (!Number.isSafeInteger(required) || chain.minTasks === required)
+      ? chain.contributingTasks >= chain.minTasks
+        ? 'Confirmado · ' + chain.contributingTasks + ' tareas con aporte · mínimo ' + chain.minTasks
+        : 'No confirmado · ' + chain.contributingTasks + ' tareas con aporte · mínimo ' + chain.minTasks
+      : chain.status === 'rejected' ? 'Rechazado' :
+        Number.isSafeInteger(required) && required > 0 ? 'No confirmado · mínimo ' + required : 'No confirmado'
+  const link = pullLink(localPR?.url, localPR?.number)
+  const merged = mergeCommit(localPR, report)
+  return { status, functional, functionalCount, minimum, link, merged }
+}
+
+function prHtml(report, localPR) {
+  const item = localPRView(report, localPR)
+  return '<section class="panel" id="gitea-local"><h2>Resultado de Gitea local</h2>' +
+    '<p><strong>Aceptación funcional</strong> · ' + escape(item.functional) + ' · ' + escape(item.functionalCount) + '</p>' +
+    '<p><strong>Estado del PR</strong> · ' + escape(item.status) + '</p>' +
+    '<p><strong>Mínimo de tareas</strong> · ' + escape(item.minimum) + '</p>' +
+    (item.link ? '<p><a href="' + escape(item.link) + '">Abrir PR local</a></p>' : '') +
+    (item.merged ? '<p><strong>SHA del merge</strong> · <code>' + item.merged + '</code></p>' : '') +
+    '<p class="detail">La aceptación funcional, el estado del PR y el mínimo de tareas son resultados separados.</p></section>'
+}
+
+function prMarkdown(report, localPR) {
+  const item = localPRView(report, localPR)
+  return [
+    '', '## Resultado de Gitea local', '',
+    '- Aceptación funcional · ' + item.functional + ' · ' + item.functionalCount,
+    '- Estado del PR · ' + item.status,
+    '- Mínimo de tareas · ' + item.minimum,
+    ...(item.link ? ['- [Abrir PR local](' + item.link + ')'] : []),
+    ...(item.merged ? ['- SHA del merge · `' + item.merged + '`'] : []),
+    '', 'La aceptación funcional, el estado del PR y el mínimo de tareas son resultados separados.',
+  ].join('\n')
+}
+
+function checkedReportTarget(target) {
+  const requested = resolve(target)
+  const stat = lstatSync(requested)
+  if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 ||
+      (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+    throw Error('El directorio del informe no es privado')
+  }
+  const directory = realpathSync(requested)
+  for (const name of ['report.html', 'report.md']) {
+    const file = lstatSync(join(directory, name))
+    if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || (file.mode & 0o077) !== 0 ||
+        (typeof process.getuid === 'function' && file.uid !== process.getuid())) {
+      throw Error('El archivo del informe no es privado')
+    }
+  }
+  return directory
+}
+
+function writeTemporary(directory, name, contents) {
+  const temporary = join(directory, '.' + name + '.' + randomUUID() + '.tmp')
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
+  const fd = openSync(temporary, flags, 0o600)
+  try {
+    writeFileSync(fd, contents, 'utf8')
+    fsyncSync(fd)
+    return temporary
+  } catch (error) {
+    try { unlinkSync(temporary) } catch (cleanupError) {
+      if (cleanupError.code !== 'ENOENT') error.cleanupError = cleanupError
+    }
+    throw error
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function presentLocalPR(report, target, localPR) {
+  const directory = checkedReportTarget(target)
+  const data = view(report)
+  if (!data.operator) throw Error('El resultado de Gitea requiere un informe del operador')
+  const proof = renderEvidence(report, data.rows)
+  const htmlText = html(data, proof, prHtml(report, localPR))
+  const markdownText = markdown(data, proof) + prMarkdown(report, localPR)
+  const files = ['report.html', 'report.md']
+  const temporary = []
+  try {
+    for (const [index, contents] of [htmlText, markdownText].entries()) {
+      temporary.push(writeTemporary(directory, files[index], contents))
+    }
+    for (const [index, path] of temporary.entries()) renameSync(path, join(directory, files[index]))
+  } finally {
+    for (const path of temporary) {
+      try { unlinkSync(path) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+  }
 }

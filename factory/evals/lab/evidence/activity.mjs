@@ -96,12 +96,18 @@ function toolSummary(job) {
   return [...counts.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
+function toolResultText(content) {
+  if (typeof content === 'string') return content
+  return Array.isArray(content) ? content.filter(part => part?.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text).join('\n') : ''
+}
+
 function transcriptSummary(root, sessionId) {
   if (typeof sessionId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sessionId)) return null
   const folder = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects', root.replace(/[^a-zA-Z0-9]/g, '-'))
   const text = privateText(join(folder, sessionId + '.jsonl'), 8 * 1024 * 1024)
   if (text === null) return null
-  const pending = new Map(), counts = new Map(), startedSessions = [], flowReferences = []
+  const pending = new Map(), counts = new Map(), startedSessions = [], flowReferences = [], startedFlowReferences = [], commits = []
   let verifiedCwd = false, rows = 0
   for (const line of text.split('\n')) {
     if (!line || line.length > 128 * 1024) continue
@@ -131,7 +137,7 @@ function transcriptSummary(root, sessionId) {
       else {
         row.ok++
         if (name === 'mcp__crew__crew_start_project_session' || name === 'crew_start_project_session') {
-          const text = Array.isArray(block.content) ? block.content.filter(part => part?.type === 'text').map(part => part.text).join('\n') : ''
+          const text = toolResultText(block.content)
           let output
           try { output = JSON.parse(text) } catch { output = null }
           if (output?.sessionId && call.input && typeof call.input.session === 'string') {
@@ -139,12 +145,23 @@ function transcriptSummary(root, sessionId) {
           }
         }
         if (['crew_start_flow', 'mcp__crew__crew_start_flow', 'crew_wait_flow', 'mcp__crew__crew_wait_flow'].includes(name)) {
-          const text = Array.isArray(block.content) ? block.content.filter(part => part?.type === 'text').map(part => part.text).join('\n') : ''
+          const text = toolResultText(block.content)
           let output
           try { output = JSON.parse(text) } catch { output = null }
           const input = call.input && typeof call.input === 'object' ? call.input : {}
           const ref = flowReference({ ...input, ...(output && typeof output === 'object' ? output : {}) })
           if (ref) flowReferences.push(ref)
+          if (name === 'crew_start_flow' || name === 'mcp__crew__crew_start_flow') {
+            const started = startedFlowReference(call.input, output)
+            if (started) startedFlowReferences.push(started)
+          }
+        }
+        if (name === 'crew_commit_flow' || name === 'mcp__crew__crew_commit_flow') {
+          const text = toolResultText(block.content)
+          let output
+          try { output = JSON.parse(text) } catch { output = null }
+          const committed = committedFlow(call.input, output, startedFlowReferences)
+          if (committed) commits.push(committed)
         }
       }
       counts.set(name, row)
@@ -156,7 +173,8 @@ function transcriptSummary(root, sessionId) {
     row.calls++
     counts.set(name, row)
   }
-  return { tools: [...counts.values()].sort((a, b) => a.name.localeCompare(b.name)), startedSessions, flowReferences }
+  return { tools: [...counts.values()].sort((a, b) => a.name.localeCompare(b.name)), startedSessions,
+    flowReferences, startedFlowReferences, commits: dedupeCommits(commits) }
 }
 
 const flowIdPattern = /^flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -174,6 +192,69 @@ function flowReference(value) {
       (runId !== undefined && !uuidPattern.test(runId))) return null
   if (!attemptId && !runId) return null
   return { task, ...(flow ? { flow } : {}), ...(attemptId ? { attemptId } : {}), ...(runId ? { runId } : {}) }
+}
+
+function record(value, maxLength = 16 * 1024) {
+  if (typeof value === 'string') {
+    if (value.length > maxLength) return null
+    try { value = JSON.parse(value) } catch { return null }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+}
+
+function flowRunIdentity(value) {
+  const row = record(value)
+  if (!taskPattern.test(row?.task ?? '') || !uuidPattern.test(row?.runId ?? '')) return null
+  return { task: row.task, runId: row.runId }
+}
+
+function startedFlowReference(input, output) {
+  const started = flowRunIdentity(output)
+  if (!started) return null
+  const args = record(input, 32 * 1024)
+  if (args && ((args.task !== undefined && args.task !== started.task) ||
+      (args.runId !== undefined && args.runId !== started.runId))) return null
+  return started
+}
+
+function committedFlow(input, output, started) {
+  const args = record(input)
+  const result = record(output)
+  if (!taskPattern.test(args?.task ?? '') || !uuidPattern.test(args?.runId ?? '') ||
+      !/^[a-f0-9]{40}$/.test(result?.commit ?? '') || !/^[a-f0-9]{40}$/.test(result?.tree ?? '') ||
+      !Array.isArray(started) || !started.some(row => row.task === args.task && row.runId === args.runId) ||
+      (result.task !== undefined && result.task !== args.task) ||
+      (result.runId !== undefined && result.runId !== args.runId)) return null
+  return { task: args.task, runId: args.runId, commit: result.commit, tree: result.tree }
+}
+
+function dedupeCommits(rows) {
+  const unique = new Map()
+  for (const row of rows) unique.set(JSON.stringify(row), row)
+  return [...unique.values()]
+}
+
+function commitRowsFromJob(job, jobId) {
+  if (!Array.isArray(job.tools) || job.tools.length > 1000) return []
+  const started = [], commits = []
+  for (const tool of job.tools) {
+    if (!tool || typeof tool !== 'object') continue
+    if ((tool.name === 'crew_start_flow' || tool.name === 'mcp__crew__crew_start_flow') && tool.status === 'ok') {
+      const ref = startedFlowReference(tool.input ?? tool.arguments, tool.output)
+      if (ref) started.push(ref)
+    }
+    if ((tool.name === 'crew_commit_flow' || tool.name === 'mcp__crew__crew_commit_flow') && tool.status === 'ok') {
+      const row = committedFlow(tool.input ?? tool.arguments, tool.output, started)
+      if (row) commits.push({ jobId, ...row })
+    }
+  }
+  return dedupeCommits(commits)
+}
+
+function successfulCommitCalls(job) {
+  if (!Array.isArray(job.tools) || job.tools.length > 1000) return null
+  return job.tools.filter(tool => tool && ['crew_commit_flow', 'mcp__crew__crew_commit_flow'].includes(tool.name) &&
+    tool.status === 'ok').length
 }
 
 function startedFlowReferencesFromJob(job) {
@@ -382,7 +463,10 @@ export async function readActivity({ project, jobId } = {}) {
   if (matching.length !== 1) return blocked
   const job = matching[0]
   if (job.scope !== 'global' || job.task !== undefined || job.delegated === true || job.actionId !== undefined || job.autopilot !== undefined) return blocked
-  const transcript = job.more > 0 ? transcriptSummary(root, job.sessionId) : null
+  const directCommits = job.more > 0 ? [] : commitRowsFromJob(job, jobId)
+  const commitCalls = successfulCommitCalls(job)
+  const needsTranscript = job.more > 0 || (commitCalls !== null && directCommits.length < commitCalls)
+  const transcript = needsTranscript ? transcriptSummary(root, job.sessionId) : null
   const tools = transcript?.tools ?? toolSummary(job)
   const started = transcript?.startedSessions ?? startedSessionsFromJob(job)
   const flowRefs = [...startedFlowReferencesFromJob(job), ...(transcript?.flowReferences ?? [])]
@@ -390,10 +474,13 @@ export async function readActivity({ project, jobId } = {}) {
   roles.push(...verifiedDeveloperActivity(root, started))
   const factory = verifiedFactoryFlowRoles(root, flowRefs)
   roles.push(...factory.roles)
+  const transcriptCommits = (transcript?.commits ?? []).map(row => ({ jobId, ...row }))
+  const commits = job.more > 0 ? transcriptCommits : dedupeCommits([...directCommits, ...transcriptCommits])
   const publish = tools.find(tool => tool.name === 'mcp__crew__crew_publish_project_status' || tool.name === 'crew_publish_project_status')
   const delivered = job.status === 'done' && Boolean(publish?.ok) && publishedFile(root, job.startedAt)
   const status = ['queued', 'running'].includes(job.status) ? 'running'
     : ['failed', 'cancelled'].includes(job.status) ? 'failed'
     : job.status === 'done' && delivered ? 'completed' : 'blocked'
-  return { status, delivered, roles: mergeRoleRows(roles), factoryLinks: factory.links }
+  return { status, delivered, roles: mergeRoleRows(roles), factoryLinks: factory.links,
+    ...(commits.length ? { commits } : {}) }
 }

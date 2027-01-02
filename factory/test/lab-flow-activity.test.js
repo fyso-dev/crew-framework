@@ -52,6 +52,7 @@ test('operator activity follows a verified flow and reports only allowlisted sta
   const activity = await readActivity({ project: fx.project, jobId: fx.jobId })
   assert.equal(activity.status, 'running')
   assert.equal(activity.delivered, false)
+  assert.equal(activity.commits, undefined)
   assert.deepEqual(activity.factoryLinks, [{ task: 'inventory', runId: fx.runId,
     attemptId: '11111111-2222-4333-8444-555555555555', requestId: fx.id }])
   assert.deepEqual(activity.roles, [
@@ -175,4 +176,152 @@ test('two verified sessions for one role retain both tool counts and pass the re
       { role: 'developer', name: 'Edit', calls: 1, ok: 1, errors: 0 },
       { role: 'developer', name: 'Read', calls: 1, ok: 1, errors: 0 },
     ])
+})
+
+test('commit activity requires a successful exact start and commit pair and deduplicates idempotent rows', async t => {
+  const fx = fixture(t)
+  const operator = join(fx.project, '.crew', 'operator-chat')
+  const jobPath = join(operator, 'jobs.json')
+  const data = JSON.parse(readFileSync(jobPath, 'utf8'))
+  const commit = 'c'.repeat(40), tree = 'd'.repeat(40)
+  const start = {
+    name: 'mcp__crew__crew_start_flow', status: 'ok',
+    input: '{"flow":"delivery","task":"inventory","prompt":"truncated',
+    output: JSON.stringify({ task: 'inventory', runId: fx.runId }),
+  }
+  const successfulCommit = {
+    name: 'mcp__crew__crew_commit_flow', status: 'ok',
+    input: JSON.stringify({ task: 'inventory', runId: fx.runId }),
+    output: JSON.stringify({ commit, tree }),
+  }
+  data.jobs[0].tools = [
+    start,
+    { ...start, status: 'error', output: JSON.stringify({ task: 'unstarted', runId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }) },
+    { ...successfulCommit, status: 'pending' },
+    { ...successfulCommit, status: 'error' },
+    successfulCommit,
+    structuredClone(successfulCommit),
+    { ...successfulCommit, output: JSON.stringify({ task: 'other', commit, tree }) },
+    { ...successfulCommit, input: JSON.stringify({ task: 'inventory', runId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }) },
+    { ...successfulCommit, input: JSON.stringify({ task: 'unstarted', runId: fx.runId }) },
+    { ...successfulCommit, input: JSON.stringify({ task: 'unstarted', runId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }) },
+  ]
+  writeFileSync(jobPath, JSON.stringify(data), { mode: 0o600 })
+
+  const activity = await readActivity({ project: fx.project, jobId: fx.jobId })
+  assert.deepEqual(activity.commits, [{ jobId: fx.jobId, task: 'inventory', runId: fx.runId, commit, tree }])
+  assert.equal(JSON.stringify(activity).includes('private prompt'), false)
+})
+
+test('a truncated job uses only successful commit receipts paired in its verified transcript', async t => {
+  const fx = fixture(t)
+  const claudeConfig = realpathSync(mkdtempSync(join(tmpdir(), 'crew-flow-claude-')))
+  t.after(() => rmSync(claudeConfig, { recursive: true, force: true }))
+  const previousConfig = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = claudeConfig
+  t.after(() => {
+    if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfig
+  })
+
+  const sessionId = randomUUID()
+  const jobPath = join(fx.project, '.crew', 'operator-chat', 'jobs.json')
+  const data = JSON.parse(readFileSync(jobPath, 'utf8'))
+  data.jobs[0].more = 1
+  data.jobs[0].sessionId = sessionId
+  data.jobs[0].tools = [{
+    name: 'mcp__crew__crew_start_flow', status: 'ok', output: JSON.stringify({ task: 'inventory', runId: fx.runId }),
+  }, {
+    name: 'mcp__crew__crew_commit_flow', status: 'ok', input: JSON.stringify({ task: 'inventory', runId: fx.runId }),
+    output: JSON.stringify({ commit: 'e'.repeat(40), tree: 'f'.repeat(40) }),
+  }]
+  writeFileSync(jobPath, JSON.stringify(data), { mode: 0o600 })
+
+  const commitInput = { task: 'inventory', runId: fx.runId }
+  const commitOutput = { commit: 'c'.repeat(40), tree: 'd'.repeat(40) }
+  const calls = [
+    { name: 'mcp__crew__crew_start_flow', id: 'start-call', input: { flow: 'delivery', task: 'inventory', prompt: 'private prompt' } },
+    { name: 'mcp__crew__crew_commit_flow', id: 'commit-call', input: commitInput },
+    { name: 'mcp__crew__crew_commit_flow', id: 'commit-repeat', input: commitInput },
+    { name: 'mcp__crew__crew_commit_flow', id: 'commit-error', input: commitInput },
+    { name: 'mcp__crew__crew_commit_flow', id: 'commit-cross', input: { task: 'other', runId: fx.runId } },
+    { name: 'mcp__crew__crew_commit_flow', id: 'commit-unstarted', input: { task: 'inventory', runId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' } },
+    { name: 'mcp__crew__crew_commit_flow', id: 'commit-pending', input: commitInput },
+  ]
+  const events = []
+  const call = item => events.push({ sessionId, cwd: fx.project, type: 'assistant', message: { content: [
+    { type: 'tool_use', id: item.id, name: item.name, input: item.input },
+  ] } })
+  const result = (id, value, isError = false) => events.push({ sessionId, cwd: fx.project, type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: id, is_error: isError, content: [{ type: 'text', text: JSON.stringify(value) }] },
+  ] } })
+  call(calls[0]); result('start-call', { task: 'inventory', runId: fx.runId })
+  call(calls[1]); result('commit-call', commitOutput)
+  call(calls[2]); result('commit-repeat', commitOutput)
+  call(calls[3]); result('commit-error', { ...commitOutput, commit: 'a'.repeat(40) }, true)
+  call(calls[4]); result('commit-cross', commitOutput)
+  call(calls[5]); result('commit-unstarted', commitOutput)
+  call(calls[6])
+  const transcriptFolder = join(claudeConfig, 'projects', fx.project.replace(/[^a-zA-Z0-9]/g, '-'))
+  mkdirSync(transcriptFolder, { recursive: true, mode: 0o700 })
+  writeFileSync(join(transcriptFolder, sessionId + '.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + '\n', { mode: 0o600 })
+
+  const activity = await readActivity({ project: fx.project, jobId: fx.jobId })
+  assert.deepEqual(activity.commits, [{ jobId: fx.jobId, task: 'inventory', runId: fx.runId,
+    commit: commitOutput.commit, tree: commitOutput.tree }])
+  assert.equal(JSON.stringify(activity).includes('private prompt'), false)
+
+  const incomplete = fixture(t)
+  const incompletePath = join(incomplete.project, '.crew', 'operator-chat', 'jobs.json')
+  const incompleteData = JSON.parse(readFileSync(incompletePath, 'utf8'))
+  incompleteData.jobs[0].more = 1
+  incompleteData.jobs[0].sessionId = randomUUID()
+  incompleteData.jobs[0].tools = data.jobs[0].tools
+  writeFileSync(incompletePath, JSON.stringify(incompleteData), { mode: 0o600 })
+  const withoutTranscript = await readActivity({ project: incomplete.project, jobId: incomplete.jobId })
+  assert.equal(withoutTranscript.commits, undefined)
+})
+
+test('a missing direct receipt falls back to paired transcript results even without a more flag', async t => {
+  const fx = fixture(t)
+  const claudeConfig = realpathSync(mkdtempSync(join(tmpdir(), 'crew-flow-claude-')))
+  t.after(() => rmSync(claudeConfig, { recursive: true, force: true }))
+  const previousConfig = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = claudeConfig
+  t.after(() => {
+    if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfig
+  })
+  const sessionId = randomUUID()
+  const jobPath = join(fx.project, '.crew', 'operator-chat', 'jobs.json')
+  const data = JSON.parse(readFileSync(jobPath, 'utf8'))
+  data.jobs[0].sessionId = sessionId
+  data.jobs[0].tools = [
+    { name: 'crew_start_flow', status: 'ok', output: JSON.stringify({ task: 'inventory', runId: fx.runId }) },
+    { name: 'crew_commit_flow', status: 'ok', input: JSON.stringify({ task: 'inventory', runId: fx.runId }),
+      output: '{"commit":"truncated' },
+  ]
+  writeFileSync(jobPath, JSON.stringify(data), { mode: 0o600 })
+
+  const commit = '9'.repeat(40), tree = '8'.repeat(40)
+  const events = [
+    { sessionId, cwd: fx.project, type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'start', name: 'crew_start_flow', input: { flow: 'delivery', task: 'inventory' } },
+    ] } },
+    { sessionId, cwd: fx.project, type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: 'start', content: JSON.stringify({ task: 'inventory', runId: fx.runId }) },
+    ] } },
+    { sessionId, cwd: fx.project, type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'commit', name: 'crew_commit_flow', input: { task: 'inventory', runId: fx.runId } },
+    ] } },
+    { sessionId, cwd: fx.project, type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: 'commit', content: JSON.stringify({ commit, tree }) },
+    ] } },
+  ]
+  const transcriptFolder = join(claudeConfig, 'projects', fx.project.replace(/[^a-zA-Z0-9]/g, '-'))
+  mkdirSync(transcriptFolder, { recursive: true, mode: 0o700 })
+  writeFileSync(join(transcriptFolder, sessionId + '.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + '\n', { mode: 0o600 })
+
+  const activity = await readActivity({ project: fx.project, jobId: fx.jobId })
+  assert.deepEqual(activity.commits, [{ jobId: fx.jobId, task: 'inventory', runId: fx.runId, commit, tree }])
 })

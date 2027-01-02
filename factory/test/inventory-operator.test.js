@@ -10,7 +10,7 @@ import { flatTree, sha } from '../evals/lab/isolation.mjs'
 import { readActivity } from '../evals/lab/evidence/activity.mjs'
 import { observeFactoryExecution } from '../evals/lab/evidence/factory-execution.mjs'
 import { verifyDelivery } from '../evals/lab/evidence/delivery.mjs'
-import { nativeWorkPending, operatorRequestSuffix, verifyFactoryPolicy } from '../evals/lab/evidence/operator.mjs'
+import { nativeWorkPending, operatorRequestSuffix, operatorSuffix, verifyFactoryPolicy } from '../evals/lab/evidence/operator.mjs'
 import { fixedNames, sourceNames } from '../evals/lab/evidence/source.mjs'
 import { readSnapshot } from '../evals/lab/evidence/snapshot.mjs'
 
@@ -65,6 +65,43 @@ test('native operator preparation creates the fixed Git seed, moves bootstrap se
     worker: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'claude', model: 'opus' }, maxAttempts: 2 })
   assert.ok(!existsSync(join(root, 'wrong-planner')))
   assert.ok(!existsSync(join(root, 'wrong-model')))
+})
+
+test('multi-task and local PR options belong to full committed operator deliveries and prepare without inference', t => {
+  const { root, flags, call } = fixture(t)
+  const base = ['--operator', '--provider', 'claude', '--requirement', 'inventario-completo', '--crew-root', checkout]
+  const commit = [...base, '--delivery', 'commit']
+  const forge = ['--gitea', process.execPath]
+  const out = join(root, 'prepared')
+  for (const args of [
+    [...flags, '--delivery', 'commit', '--min-tasks', '2'], [...base, ...forge], [...base, '--min-tasks', '2'],
+    [...commit, '--merge-if-valid'], [...commit, '--gitea', join(root, 'missing')], [...commit, '--gitea', root],
+    ...['1', '0', '2.0', '02', '15', '-1', '2x'].map(value => [...commit, '--min-tasks', value]),
+    ['--suite', 'inventario', '--revision', 'HEAD', ...forge], ['--claude-learning', '1', '--min-tasks', '2'],
+    ['--baseline', 'HEAD', '--candidate', 'HEAD', '--merge-if-valid'],
+  ]) {
+    call(lab, [...args, '--out', out], 3)
+    assert.ok(!existsSync(out))
+  }
+  const prepared = JSON.parse(call(lab, [...commit, '--min-tasks', '2', ...forge, '--merge-if-valid', '--out', out, '--json'], 0))
+  assert.equal(prepared.minTasks, 2)
+  assert.deepEqual(prepared.localForge, { engine: 'gitea', mergeIfValid: true })
+  assert.equal(JSON.parse(readFileSync(join(out, 'operator.json'))).minTasks, 2)
+  assert.ok(!existsSync(join(out, 'gitea')))
+  assert.ok(!existsSync(join(out, 'pull-request.json')))
+  assert.ok(!existsSync(join(prepared.project, '.crew', 'sessions')))
+  const goal = readFileSync(join(prepared.project, '.crew', 'goal.md'), 'utf8')
+  assert.match(goal, /al menos 2 tareas/)
+  assert.doesNotMatch(goal, /creá un commit Git local que incluya/)
+  assert.match(operatorSuffix('commit', 2), /al menos 2 tareas/)
+  assert.ok(operatorSuffix('commit', 2).endsWith(operatorRequestSuffix))
+  assert.match(operatorSuffix('commit'), /creá un commit Git local/)
+  const policy = JSON.parse(readFileSync(join(prepared.project, '.crew', 'factory.json')))
+  assert.match(policy.task.context, /current task/)
+  assert.doesNotMatch(policy.task.context, /Implement the complete/)
+  const onlyPR = JSON.parse(call(lab, [...commit, ...forge, '--out', join(root, 'without-merge'), '--json'], 0))
+  assert.deepEqual(onlyPR.localForge, { engine: 'gitea', mergeIfValid: false })
+  assert.equal(onlyPR.minTasks, undefined)
 })
 
 test('manual delivery evaluates a private T01 copy, reports allowlisted tool counts and does not change the project', async t => {

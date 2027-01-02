@@ -74,6 +74,9 @@ function summarize(record, report) {
       !same(Object.keys(run.checks ?? {}).sort(), controls) ||
       controls.some(name => typeof run.checks[name] !== 'boolean')) invalid('Falta la verificación completa de los 16 controles')
   const evidence = run.evidence
+  if (report.config.minTasks !== undefined && evidence.taskChain?.status !== 'confirmed') {
+    invalid('La comparación requiere confirmar todas las tareas de desarrollo solicitadas')
+  }
   const factory = checkedFactoryExecution(evidence.factory, run.candidate?.tree)
   if (factory.status !== 'confirmed') invalid('La comparación requiere que Factory haya terminado sobre el árbol de ambas entregas')
   const checks = controls.filter(name => run.checks[name]).length

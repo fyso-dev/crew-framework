@@ -4,6 +4,7 @@ import { isRegressionProfile } from './regression-check.mjs'
 import { checkedFactoryExecution } from './factory-execution.mjs'
 import { operatorTools } from './activity.mjs'
 import { verifyTrace } from './validation.mjs'
+import { ticket } from '../inventory/case.mjs'
 
 const filenames = ['service.mjs', 'README.md', 'regression.json']
 const tools = ['Node.js', 'HTTP', 'SQLite', 'VM']
@@ -27,6 +28,15 @@ const operatorFailures = {
   'operator-verification-unavailable': 'No se pudo verificar la entrega del operador.',
 }
 const missing = 'Sin dato'
+const taskKey = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const gainedLabels = new Map(Object.entries(ticket('T05').acceptance))
+const chainStatuses = {
+  confirmed: ['Confirmada', 'La evidencia vincula una cadena completa de entregas.'],
+  indeterminate: ['Indeterminada', 'No se pudo confirmar la cadena completa con la evidencia disponible.'],
+  rejected: ['Rechazada', 'La evidencia no cumple las condiciones de la cadena.'],
+}
 export const escape = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 const tag = passed => passed === true ? '<b class="yes">Pasa</b>' :
@@ -34,6 +44,62 @@ const tag = passed => passed === true ? '<b class="yes">Pasa</b>' :
 const result = status => status === 'passed' ? 'Pasa' : status === 'failed' ? 'Falla' : 'Sin ejecución confirmada'
 const toolList = validation => tools.filter(tool => validation?.tools?.includes(tool)).join(' · ') || missing
 const lines = text => text.match(/[^\n]*\n|[^\n]+$/g) ?? []
+
+function checkedTaskChain(value) {
+  const keys = ['status', 'minTasks', 'contributingTasks', 'reason', 'tasks']
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key)) ||
+      !Object.hasOwn(chainStatuses, value.status) || !Number.isSafeInteger(value.minTasks) || value.minTasks < 1 || value.minTasks > 100 ||
+      !Number.isSafeInteger(value.contributingTasks) || value.contributingTasks < 0 || value.contributingTasks > 100 ||
+      (value.reason !== null && (typeof value.reason !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(value.reason))) ||
+      !Array.isArray(value.tasks) || value.tasks.length > 100) return null
+  const seen = new Set()
+  const tasks = []
+  for (const row of value.tasks) {
+    const fields = ['task', 'runId', 'commit', 'base', 'tree', 'checksPassed', 'passed', 'total', 'gained']
+    if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).length !== fields.length ||
+        fields.some(key => !Object.hasOwn(row, key)) || !taskKey.test(row.task ?? '') || !uuid.test(row.runId ?? '') ||
+        !objectId.test(row.commit ?? '') || !objectId.test(row.base ?? '') || !objectId.test(row.tree ?? '') ||
+        !Number.isSafeInteger(row.checksPassed) || row.checksPassed < 0 || row.checksPassed > 1000 ||
+        !Number.isSafeInteger(row.passed) || row.passed < 0 ||
+        !Number.isSafeInteger(row.total) || row.total < row.passed || row.total > 1000 ||
+        !Array.isArray(row.gained) || row.gained.length > gainedLabels.size ||
+        row.gained.some(key => !gainedLabels.has(key)) || new Set(row.gained).size !== row.gained.length) return null
+    const identity = row.task + '\0' + row.runId
+    if (seen.has(identity)) return null
+    seen.add(identity)
+    tasks.push({
+      task: row.task, commit: row.commit.slice(0, 8), checksPassed: row.checksPassed,
+      passed: row.passed, total: row.total, gained: row.gained.map(key => gainedLabels.get(key)),
+    })
+  }
+  const contributors = tasks.filter(row => row.gained.length > 0).length
+  if (contributors !== value.contributingTasks ||
+      (value.status === 'confirmed' && (tasks.length < value.minTasks || contributors < value.minTasks))) return null
+  return { status: value.status, minTasks: value.minTasks, contributingTasks: contributors, tasks }
+}
+
+function taskChainEvidence(value) {
+  const chain = checkedTaskChain(value)
+  if (!chain) return { html: '', markdown: [] }
+  const [status, note] = chainStatuses[chain.status]
+  const summary = chain.tasks.length + ' tareas · ' + chain.contributingTasks + ' con aportes · mínimo ' + chain.minTasks
+  const html = '<section class="task-chain"><h3>Cadena de tareas · ' + status + '</h3><p>' + summary + '</p><p>' + note + '</p>' +
+    (chain.tasks.length ? '<ol>' + chain.tasks.map(row => '<li><strong>Tarea ' + escape(row.task) + '</strong>' +
+      '<span>Commit · <code>' + escape(row.commit) + '</code></span>' +
+      '<span>Controles de Factory verificados · ' + row.checksPassed + '</span>' +
+      '<span>Aceptación externa · ' + row.passed + '/' + row.total + '</span>' +
+      '<div><strong>Criterios funcionales agregados</strong>' +
+      (row.gained.length ? '<ul>' + row.gained.map(label => '<li>' + escape(label) + '</li>').join('') + '</ul>' : '<p>Sin criterios nuevos.</p>') +
+      '</div></li>').join('') + '</ol>' : '<p>No hay tareas confirmadas.</p>') + '</section>'
+  const markdown = ['- Cadena de tareas · ' + status + ' · ' + summary, '  - ' + note,
+    ...chain.tasks.flatMap(row => [
+      '- Tarea ' + row.task + ' · commit ' + row.commit + ' · controles de Factory verificados ' +
+        row.checksPassed + ' · aceptación externa ' + row.passed + '/' + row.total,
+      ...(row.gained.length ? row.gained.map(label => '  - Criterio funcional agregado · ' + label) : ['  - Sin criterios nuevos.']),
+    ])]
+  return { html, markdown }
+}
 
 // Compare the two sealed texts in memory. Trim common edges before the bounded
 // LCS. A large rewrite stays a valid replacement without a quadratic allocation.
@@ -259,13 +325,14 @@ function factoryExecution(run, regressionCheck) {
 function session(report, run, rows, row) {
   const operator = report.config.provider === 'operator'
   const factory = operator ? factoryExecution(run, report.config.regressionCheck) : { html: '', markdown: [] }
+  const chain = operator ? taskChainEvidence(run.evidence?.taskChain) : { html: '', markdown: [] }
   if (!filenames.every(name => typeof run.evidence?.files?.[name] === 'string')) {
     if (!operator) return null
     const agents = observedTools(run.evidence?.agentTools)
     const note = Object.hasOwn(operatorFailures, run.reason) ? operatorFailures[run.reason] :
       'No se confirmó una entrega verificable. El código y los resultados de las pruebas quedan pendientes.'
-    return { html: '<article class="evidence"><p>' + note + '</p>' + factory.html + agents.html + '</article>',
-      markdown: [note, '', ...factory.markdown, ...agents.markdown, ''] }
+    return { html: '<article class="evidence"><p>' + note + '</p>' + factory.html + chain.html + agents.html + '</article>',
+      markdown: [note, '', ...factory.markdown, ...chain.markdown, ...agents.markdown, ''] }
   }
   const { validations, origin } = run.evidence
   const visible = validations.find(v => v.id === 'factory-visible')
@@ -290,11 +357,11 @@ function session(report, run, rows, row) {
       (operator ? '' : '<p>' + escape(row.request) + '</p>') +
       '<p>El servicio recibe el estado y la solicitud en <code>handle(state, request)</code> y devuelve ' +
       '<code>{state, status, body}</code>. El evaluador aloja la API HTTP y guarda el estado en SQLite.</p></details>' +
-      delivery(report, run, rows) + factory.html + agents.html + verifier(visible, verifyOwner) + '<h3>' + title + '</h3><p>Herramientas · ' +
+      delivery(report, run, rows) + factory.html + chain.html + agents.html + verifier(visible, verifyOwner) + '<h3>' + title + '</h3><p>Herramientas · ' +
       summary + '</p>' + row.checks.map(check => control({ ...check, ok: checks?.[check.key] }, trace)).join('') +
       '<a class="return" href="#sesiones">Volver al resumen</a></article>',
     markdown: ['- ' + source + ' · Código y cambios en el informe HTML privado (service.mjs, README.md y regression.json).',
-      ...factory.markdown, ...agents.markdown, '- ' + verifyOwner + ' · Prueba visible · ' + result(visible?.status),
+      ...factory.markdown, ...chain.markdown, ...agents.markdown, '- ' + verifyOwner + ' · Prueba visible · ' + result(visible?.status),
       '- ' + title + ' · ' + summary,
       ...trace.filter(item => item.channel === 'agent-regression').flatMap(item => {
         const { counts, note } = regressionDetails(item)

@@ -20,6 +20,10 @@ Consultá la [guía de ejecución](inventory/README.md#probar-t01-con-el-operado
 para preparar el navegador y revisar el informe privado con la entrega,
 las validaciones y las herramientas observadas por rol.
 
+Para [evaluar varias tareas y ver el PR en Gitea](inventory/README.md#varias-tareas-y-pr-local),
+sumá `--min-tasks 2 --gitea /ruta/a/gitea`. El PR queda abierto salvo que
+pidas `--merge-if-valid` y pase la segunda verificación del mismo commit.
+
 ## Suite de inventario
 
 La [suite de seis sesiones](inventory/README.md#suite-de-seis-sesiones) usa

@@ -54,6 +54,14 @@
 .evidence .step pre{padding:10px 12px;background:#f7f7fa;white-space:pre-wrap;border-radius:6px;margin-bottom:10px}
 .evidence .responses{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .evidence .return{display:inline-block;margin:14px 0}
+.evidence .task-chain{margin:18px 0;padding:12px 16px;background:var(--soft);border-radius:8px}
+.evidence .task-chain h3{margin:4px 0 8px}
+.evidence .task-chain>ol{padding-left:22px}
+.evidence .task-chain>ol>li{padding:10px 0;border-top:1px solid var(--edge)}
+.evidence .task-chain span{display:inline-block;margin:4px 14px 4px 0;color:var(--text);font-size:14px}
+.evidence .task-chain li>div{margin-top:8px}
+.evidence .task-chain li>div>strong{font-size:13px}
+.evidence .task-chain ul{margin:6px 0;padding-left:20px}
 @media(max-width:690px){
   .evidence .stages,.evidence .responses{grid-template-columns:1fr;gap:6px}
   .evidence .activity table,.evidence .activity caption,.evidence .activity tbody{display:block;min-width:0}
