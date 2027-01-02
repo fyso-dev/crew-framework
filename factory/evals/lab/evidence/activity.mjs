@@ -486,6 +486,8 @@ function mergeRoleRows(rows) {
   }))
 }
 
+const nativeFactoryProviders = new Set(['claude', 'opencode-go'])
+
 function privateJournal(path, id) {
   const text = privateText(path, 8 * 1024 * 1024)
   if (text === null) return null
@@ -497,7 +499,7 @@ function privateJournal(path, id) {
     let event
     try { event = JSON.parse(line) } catch { return null }
     if (event.id !== id) return null
-    if (event.type === 'tool' && event.provider === 'claude' && ['plan', 'worker', 'review'].includes(event.role) &&
+    if (event.type === 'tool' && nativeFactoryProviders.has(event.provider) && ['plan', 'worker', 'review'].includes(event.role) &&
         operatorTools.has(event.name) && ['ok', 'error', 'unknown'].includes(event.status)) {
       counts.push({ role: event.role, name: event.name, status: event.status })
     }
@@ -532,7 +534,7 @@ function verifiedFactoryFlowRoles(project, references) {
     if (!privateDirectory(requests) || !privateDirectory(requestFolder)) continue
     const request = privateJson(join(requests, requestId, 'state.json'), 2 * 1024 * 1024)
     const scoped = Object.hasOwn(request ?? {}, 'scope') ||
-      (request?.scopeAgent?.provider === 'claude' && typeof request.scopeAgent.model === 'string')
+      (nativeFactoryProviders.has(request?.scopeAgent?.provider) && typeof request.scopeAgent.model === 'string')
     if (!request || request.id !== requestId || !scoped || (request.roles !== undefined && !Array.isArray(request.roles))) continue
     if (seenRequests.has(requestId)) continue
     seenRequests.add(requestId)

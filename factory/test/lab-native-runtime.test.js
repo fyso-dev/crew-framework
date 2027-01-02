@@ -78,6 +78,9 @@ test('the native Lab local commit uses isolated Git settings and keeps the Claud
     GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0',
   })
   assert.ok(keys.every(name => !Object.hasOwn(files, name)))
+  const go = providerEnvironment(provider, true, '/fixture/owner.env')
+  assert.deepEqual(go, { ...commit, CREW_OPENCODE_GO_ENV_FILE: '/fixture/owner.env' })
+  assert.equal(Object.hasOwn(go, 'OPENCODE_GO_API_KEY'), false)
 })
 
 

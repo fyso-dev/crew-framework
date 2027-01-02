@@ -1,11 +1,14 @@
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { parseEnv } from 'node:util'
 import { runAgentProcess, taskPrompt } from './agent-process.js'
 import { ProviderError } from './provider-error.js'
 import { resolveAgent } from './workflow.js'
 
 const provider = 'opencode-go'
+export const openCodeGoEnvFile = 'CREW_OPENCODE_GO_ENV_FILE'
+const maxEnvBytes = 1024 * 1024
 const tools = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'],
   ['write', 'Write'], ['edit', 'Edit'], ['patch', 'Edit'], ['apply_patch', 'Edit']])
 
@@ -18,6 +21,29 @@ function checkProject(cwd) {
       throw new Error('OpenCode Go requiere un entorno sin configuración de proyecto de OpenCode')
     }
     if (dir === dirname(dir)) return
+  }
+}
+
+// A long-lived server can pass a file reference instead of a credential.
+// Never load the file into process.env, which checks and other agents inherit.
+function goKey() {
+  const path = process.env[openCodeGoEnvFile]
+  if (process.env.OPENCODE_GO_API_KEY || path === undefined) return process.env.OPENCODE_GO_API_KEY
+  let fd
+  try {
+    if (realpathSync(path) !== path) throw new Error()
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > maxEnvBytes) throw new Error()
+    const raw = readFileSync(fd)
+    if (raw.length > maxEnvBytes) throw new Error()
+    const key = parseEnv(raw.toString('utf8')).OPENCODE_GO_API_KEY
+    if (!key?.trim() || /[\x00-\x1f]/.test(key)) throw new Error()
+    return key
+  } catch {
+    throw new Error('OpenCode Go requiere un archivo de credenciales válido con OPENCODE_GO_API_KEY')
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -37,7 +63,7 @@ function environment(home, files) {
     ...files.map(resource => ({ action: 'edit', resource, effect: 'allow' })),
   ]
   const config = join(home, '.config')
-  const key = process.env.OPENCODE_GO_API_KEY
+  const key = goKey()
   mkdirSync(join(config, 'opencode'), { recursive: true, mode: 0o700 })
   writeFileSync(join(config, 'opencode', 'opencode.json'), JSON.stringify({
     snapshots: false, permissions, agents: { factory: { mode: 'primary', permissions } },

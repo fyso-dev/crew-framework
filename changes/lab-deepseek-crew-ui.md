@@ -1,0 +1,1 @@
+- The native [inventory Lab](factory/evals/lab/inventory/README.md) can use OpenCode Go for its Factory roles while the global operator uses Claude.

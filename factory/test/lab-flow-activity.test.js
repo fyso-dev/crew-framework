@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { checkedOperatorActivity, readActivity } from '../evals/lab/evidence/activity.mjs'
 
-function fixture(t, { mismatch = false, stageAttempt, omitStartRunId = false, badRunBase = false } = {}) {
+function fixture(t, { mismatch = false, stageAttempt, omitStartRunId = false,
+  badRunBase = false, provider = 'claude', model = 'sonnet' } = {}) {
   const project = realpathSync(mkdtempSync(join(tmpdir(), 'crew-flow-activity-')))
   t.after(() => rmSync(project, { recursive: true, force: true }))
   const crew = join(project, '.crew')
@@ -33,14 +34,14 @@ function fixture(t, { mismatch = false, stageAttempt, omitStartRunId = false, ba
   writeFileSync(join(crew, 'flows', 'factory', task + '.json'), JSON.stringify({ task, attemptId: mismatch ? randomUUID() : factoryAttemptId,
     id, step: 1, finished: false, approvalMode: 'supervised', usage: [] }), { mode: 0o600 })
   const base = 'a'.repeat(40)
-  const request = { id, base, scopeAgent: { provider: 'claude', model: 'sonnet' }, scopeTools: [{ name: 'Read', status: 'ok' }] }
+  const request = { id, base, scopeAgent: { provider, model }, scopeTools: [{ name: 'Read', status: 'ok' }] }
   writeFileSync(join(git, 'crew-requests', id, 'state.json'), JSON.stringify(request), { mode: 0o600 })
   writeFileSync(join(git, 'crew-runs', id, 'state.json'), JSON.stringify({ task: { id }, workspace: { base: badRunBase ? 'b'.repeat(40) : base }, phase: 'active',
     checkpoint: { stage: 'executing' } }), { mode: 0o600 })
   const events = [
-    { id, type: 'tool', provider: 'claude', role: 'plan', name: 'Glob', status: 'ok' },
-    { id, type: 'tool', provider: 'claude', role: 'worker', name: 'Edit', status: 'ok' },
-    { id, type: 'tool', provider: 'claude', role: 'review', name: 'Grep', status: 'error' },
+    { id, type: 'tool', provider, role: 'plan', name: 'Glob', status: 'ok' },
+    { id, type: 'tool', provider, role: 'worker', name: 'Edit', status: 'ok' },
+    { id, type: 'tool', provider, role: 'review', name: 'Grep', status: 'error' },
     { id, type: 'activity', role: 'plan', message: 'private prompt text must not surface' },
   ]
   writeFileSync(join(git, 'crew-runs', id + '.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + '\n', { mode: 0o600 })
@@ -102,6 +103,19 @@ function deliveryChainFixture(fx, tasks, { sessionId = randomUUID(), chainStatus
   }
   return { chainId, sessionId, taskRows }
 }
+
+test('OpenCode Go activity keeps the verified Factory links and tools for every role', async t => {
+  const fx = fixture(t, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
+  const activity = await readActivity({ project: fx.project, jobId: fx.jobId })
+  assert.equal(activity.factoryLinks.length, 1)
+  assert.equal(activity.factoryLinks[0].requestId, fx.id)
+  assert.deepEqual(activity.roles.filter(row => row.role !== 'operator'), [
+    { role: 'scope', tools: [{ name: 'Read', calls: 1, ok: 1, errors: 0 }] },
+    { role: 'plan', tools: [{ name: 'Glob', calls: 1, ok: 1, errors: 0 }] },
+    { role: 'worker', tools: [{ name: 'Edit', calls: 1, ok: 1, errors: 0 }] },
+    { role: 'review', tools: [{ name: 'Grep', calls: 1, ok: 0, errors: 1 }] },
+  ])
+})
 
 test('operator activity follows a verified flow and reports only allowlisted stage tools', async t => {
   const fx = fixture(t)
