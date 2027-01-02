@@ -120,6 +120,8 @@ export const flowReasons = {
   ...boardReasons,
   ...designReasons,
   'Crew Factory plan waits for approval':'El plan de Crew Factory espera tu decisión en Flujos.',
+  'Crew Factory found nothing to change and waits for a decision':
+    'Crew Factory indica que no hace falta ningún cambio. Acepta o devuelve el resultado en Flujos.',
   'Approval rejected':'Solicitud rechazada por el usuario.',
   'Session input cap exceeded':'La sesión anterior superó el límite de contexto del proyecto. Al relanzar el paso aceptas continuar en una conversación nueva.',
   'Ticket token budget exceeded':'El ticket superó su presupuesto de tokens. Al relanzar el paso le das un presupuesto más.',

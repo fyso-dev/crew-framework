@@ -7,6 +7,7 @@ export const pauseReasons = {
   'check-environment': 'El entorno impidió completar un control',
   'setup-failed': 'Falló la preparación del worktree',
   'worker-no-changes': 'El worker no cambió nada después del control fallido',
+  'no-change-needed': 'El worker indica que no hace falta ningún cambio',
   'flow-returns-exhausted': 'El flujo alcanzó el límite de rechazos de una etapa',
   'flow-rejected': 'Una etapa rechazó el cambio y el flujo no define cómo seguir',
   'flow-attempts-exhausted': 'No quedan lanzamientos suficientes para la siguiente etapa del flujo',

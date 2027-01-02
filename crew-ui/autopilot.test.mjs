@@ -2212,6 +2212,14 @@ test('a finished flow with a partial pull request is followed like any other: re
   assert.deepEqual(started(p),['app-1-r2','app-1-r3'])
 })
 
+test('a result without changes that a person accepted starts no other round and asks for the issue to be closed', async t => {
+  const p = await partial(t,{},null)
+  await p.round('app-1',{noChange:{closed:true,evidence:'Already done.'}})
+  await p.ticks(3)
+  assert.deepEqual(started(p),[])
+  assert.deepEqual(await p.needed(),['Se aceptó que no hacía falta ningún cambio, así que no hay PR.'])
+})
+
 test('a mention never links: the flow goes on as with no pull request, and what was not taken is named', async t => {
   const p = await partial(t,{},{body:'See acme/app#1 for context.'})
   await p.ticks(2)

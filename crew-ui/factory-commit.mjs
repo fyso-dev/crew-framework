@@ -146,7 +146,7 @@ function assertRunBinding(task, runId, flow, snapshot, run) {
   const factorySteps = flow.steps?.map((step, index) => step?.engine === 'factory' ? index + 1 : 0).filter(Boolean) ?? []
   const lastFactoryStep = factorySteps.at(-1)
   const lastFactorySuccess = flow.timeline?.findLast(event => event?.event === 'succeeded' && factorySteps.includes(event.step))
-  if (flow.task !== task || flow.engine !== 'dagu' || flow.mergedOutside || flow.status !== 'completed' ||
+  if (flow.task !== task || flow.engine !== 'dagu' || flow.mergedOutside || flow.noChange?.closed || flow.status !== 'completed' ||
       flow.version !== templateVersion(flow.steps, flow.after, flow.plan) ||
       flow.dagu?.status !== 'succeeded' || flow.dagu.pending || flow.dagu.stepId !== null ||
       flow.dagu.runId !== runId || flow.dagu.name !== 'crew-' + runId.replaceAll('-', '') ||

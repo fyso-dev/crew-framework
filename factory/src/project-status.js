@@ -16,6 +16,7 @@ const ciValues = new Set(['none', 'pending', 'passed', 'failed'])
 const reasons = new Set([
   'operator', 'scope', 'candidate-changed', 'worker-launch-unconfirmed', 'worker-launch-interrupted',
   'worker-spawn-failed', 'provider-error', 'check-failed', 'check-repeated', 'check-exhausted', 'check-environment', 'worker-no-changes',
+  'no-change-needed', 'no-change-accepted',
   'review-exhausted', 'repair-review-rejected', 'flow-returns-exhausted', 'flow-rejected',
   'flow-attempts-exhausted', 'pr-out-of-scope', 'pr-changed', 'pr-unavailable',
   'pr-worktree-changed', 'setup-failed',
@@ -60,7 +61,9 @@ function snapshot({ name, repository, root, directory }, errors) {
       if (!statuses.has(status)) continue
       const stage = publication?.stage ?? state?.checkpoint?.stage ?? history.findLast(event => stages.has(event.stage))?.stage
       const attempt = state?.workerAttempts ?? state?.checkpoint?.attempt
-      const reason = state?.outcome?.reason ?? history.findLast(event => event.type === status)?.reason
+      // Without its reason, an accepted run would read as a reviewed change.
+      const reason = state?.outcome?.noChange ? 'no-change-accepted'
+        : state?.outcome?.reason ?? history.findLast(event => event.type === status)?.reason
       const definition = definitions && Object.hasOwn(definitions, runId) ? definitions[runId] : null
       const taskId = row?.id ?? definition?.id ?? runId
       const ci = row?.ci ?? publication?.ci

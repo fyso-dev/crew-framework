@@ -12,7 +12,8 @@ const stuck = run => ['check-repeated', 'check-exhausted', 'review-exhausted', '
   'flow-attempts-exhausted', 'pr-out-of-scope', 'pr-changed'].includes(run.outcome?.reason)
 
 const actionFor = run => run?.phase === 'awaiting-approval' ? 'approve'
-  : ['active', 'starting'].includes(run?.phase) ? 'pause'
+  : run?.phase === 'paused' && run.outcome?.reason === 'no-change-needed' ? 'accept'
+  :['active', 'starting'].includes(run?.phase) ? 'pause'
   : ['paused', 'interrupted'].includes(run?.phase) && !run.repair && !stuck(run) ? 'resume' : null
 
 // What an interface needs to show a request and offer its next action.
@@ -29,6 +30,10 @@ export async function describeRequests(directory, id) {
       // An interface with its own buttons words this pause without naming terminal commands.
       ...(run?.outcome?.reason === 'check-environment' && {
         environment: { checkNumber: run.outcome.checkNumber, code: run.outcome.environment },
+      }),
+      // The worker's evidence, while it waits for a person and once accepted.
+      ...((run?.outcome?.noChange || run?.outcome?.reason === 'no-change-needed') && {
+        noChange: { evidence: run.outcome.evidence, accepted: Boolean(run.outcome.noChange) },
       }),
       // What the failed check printed, already bounded and redacted.
       ...((run?.outcome?.failures || run?.outcome?.outputTail) && {

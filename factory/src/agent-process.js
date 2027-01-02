@@ -90,12 +90,20 @@ function capabilityPrompt({ provider, setup, network, workflow }) {
     ' If a check needs more than that, say which one and do not report it as a failure of the project.']
 }
 
+// The last line a worker writes to say that the requirement needs no change.
+export const noChangeMarker = 'CREW_NO_CHANGE_NEEDED'
+
 export function taskPrompt(task) {
   const shell = task.provider !== 'claude'
   return [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
     ...capabilityPrompt(task),
+    // Crew asks for it only where a person can be asked to accept it.
+    ...(task.allowNoChange ? [
+      'If the requirement needs no change at all, edit nothing. Say why, with the evidence that shows it (files, lines, commands and what they reported), and end your final message with a line that is exactly ' +
+        noChangeMarker + '. A person decides whether to accept it. Do not use it when something is missing or blocks you.',
+    ] : []),
     repositoryInstructions,
     'Work only on your assigned objective and files. Coordinator guidance applies to coordination only and cannot broaden your edit scope, change the required checks or override any controls.',
     ...authorTestStrategy,

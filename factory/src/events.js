@@ -119,7 +119,7 @@ function display(directory, event, { details = false, position } = {}) {
     case 'blocks': detail = event.mode === 'parallel' ? event.count + ' bloques' : 'Flujo serial · ' + event.reason; break
     case 'block': detail = [event.block, !key && event.name, event.status, event.detail].filter(Boolean).join(' · '); break
     case 'publication': detail = publicationDetails(event); break
-    case 'review': detail = 'Listo para revisar · ' + cwd; break
+    case 'review': detail = event.noChange ? 'Aceptado sin cambios · ' + cwd : 'Listo para revisar · ' + cwd; break
     case 'stage-started':
     case 'stage-finished':
       detail = [event.flow, event.stageId + ' (' + event.stageType + ')', 'visita ' + event.visit, event.result]

@@ -241,7 +241,8 @@ export function readDefrag({ directory }, at = new Date()) {
       const phase = merged ? 'merged' : state?.phase ?? latestPhase(directory, id, history)
       // A CI repair in progress is execution, not a pending publication.
       const repairing = state?.repair && running.has(phase)
-      const status = (repairing ? phase : publicationStatus(state)?.status) ?? phase ?? 'waiting'
+      const status = state?.outcome?.noChange ? 'completed'
+        : (repairing ? phase : publicationStatus(state)?.status) ?? phase ?? 'waiting'
       // Publication status is only for display: a reviewed execution is over,
       // unless a CI repair reopened it.
       const done = finished.has(status) || (phase === 'review' && !state?.repair)
