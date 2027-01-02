@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 import {randomBytes} from 'node:crypto'
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
+import {createServer} from 'node:http'
 import {join} from 'node:path'
 
 const fixturePort = 59999
@@ -221,6 +222,41 @@ function mockDaguConnection(t,connection) {
   test.controls.push(control)
   globalThis.fetch = fetch
   return control
+}
+
+// A child made with preloadDagu has runs of its own. Processes that have to see the same ones ask this process's
+// simulator over loopback: serveDagu here, after mockDagu, and joinDagu in each child.
+export async function serveDagu(t) {
+  const send = globalThis.fetch
+  const server = createServer(async (incoming,outgoing) => {
+    try {
+      const chunks = []
+      for await (const chunk of incoming) chunks.push(chunk)
+      const response = await send('http://127.0.0.1:'+fixturePort+incoming.url,{method:incoming.method,
+        headers:{authorization:incoming.headers.authorization ?? ''},...(chunks.length && {body:Buffer.concat(chunks)})})
+      const body = Buffer.from(await response.arrayBuffer())
+      outgoing.writeHead(response.status,Object.fromEntries(response.headers))
+      outgoing.end(body)
+    } catch { outgoing.destroy() }
+  })
+  await new Promise(done => server.listen(0,'127.0.0.1',done))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  return 'http://127.0.0.1:'+server.address().port
+}
+
+export function joinDagu(bridge) {
+  const send = globalThis.fetch
+  globalThis.fetch = async (input,init) => {
+    const request = new Request(input,init)
+    const url = new URL(request.url)
+    if (url.port !== String(fixturePort)) return send(input,init)
+    const body = await request.arrayBuffer()
+    return send(bridge+url.pathname+url.search,{method:request.method,headers:request.headers,signal:request.signal,
+      ...(body.byteLength && {body})})
+  }
 }
 
 export async function preloadDagu(state) {

@@ -6,4 +6,6 @@ These helpers supply isolated projects, provider responses, launch adapters, pac
 
 `human-action.mjs` writes inert action states only in marked scratch projects for the action store and CLI tests.
 
+`factory-project.mjs` builds a disposable project whose flow stage runs Factory; `factory-scheduler.mjs` and `factory-start.mjs` run a scheduler, or a competing start, as processes of their own.
+
 `dagu.mjs` simulates the Dagu v1 API with a private connection in each test project. The [native workflow checks](../../docs/dagu.md#verify-from-source) exercise Dagu itself.

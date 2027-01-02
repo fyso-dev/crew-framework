@@ -23,8 +23,13 @@ let prompt = ''
 process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end',async () => {
   const role = prompt.startsWith('Propose the scope') ? 'scope' : prompt.startsWith('Review this checked candidate') ? 'reviewer'
     : process.argv.includes('read-only') ? 'planner' : 'worker'
-  fs.appendFileSync(dir + '/agents.log',JSON.stringify({role,prompt,files:fs.readdirSync('.'),src:fs.readdirSync('src'),list:fs.readFileSync('src/list.txt','utf8')}) + '\n')
-  while (role === 'worker' && fs.existsSync(dir + '/hold')) await new Promise(done => setTimeout(done,20))
+  // A request marked [task:name] is another task: it edits a file of its own and has a hold of its own.
+  const tag = /\[task:(\w+)\]/.exec(prompt)?.[1]
+  const own = tag && 'src/' + tag + '.txt'
+  fs.appendFileSync(dir + '/agents.log',JSON.stringify({role,prompt,files:fs.readdirSync('.'),src:fs.readdirSync('src'),list:fs.readFileSync('src/list.txt','utf8'),
+    task:tag ?? 'a',cwd:process.cwd(),pid:process.pid,start:Date.now()}) + '\n')
+  process.on('exit',() => fs.appendFileSync(dir + '/ends.log',JSON.stringify({pid:process.pid,end:Date.now()}) + '\n'))
+  while (role === 'worker' && fs.existsSync(dir + (tag ? '/hold-' + tag : '/hold'))) await new Promise(done => setTimeout(done,20))
   if (role === 'reviewer' && fs.existsSync(dir + '/review-refused')) {
     console.log(JSON.stringify({type:'turn.failed',error:{message:'unexpected status 401 Unauthorized'}}))
     process.exitCode = 1
@@ -33,11 +38,12 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
   // With nothing-needed, the worker declares that the requirement needs no change.
   const nothing = role === 'worker' && fs.existsSync(dir + '/nothing-needed')
   // With edit-once, a second worker finds its edit done and changes nothing.
-  if (role === 'worker' && !nothing && !(fs.existsSync(dir + '/edit-once') && fs.readFileSync('src/list.txt','utf8').includes('edited'))) {
+  if (role === 'worker' && own) fs.appendFileSync(own,tag + '\n')
+  else if (role === 'worker' && !nothing && !(fs.existsSync(dir + '/edit-once') && fs.readFileSync('src/list.txt','utf8').includes('edited'))) {
     fs.appendFileSync('src/list.txt','edited\n')
     fs.appendFileSync('src/new.txt','new\n')
   }
-  const text = {scope:'{"title":"Update the list","files":["src/list.txt","src/new.txt"],"criteria":["The list has the item."]}',
+  const text = {scope:JSON.stringify({title:'Update the list',files:own ? [own] : ['src/list.txt','src/new.txt'],criteria:['The list has the item.']}),
     planner:'Edit the list\nCREW_RESULT: OK',worker:nothing ? 'The list already has the item.\nCREW_NO_CHANGE_NEEDED' : 'The service the check needs is down.',
     reviewer:'{"verdict":"approved","findings":[]}'}[role]
   if (text) console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
