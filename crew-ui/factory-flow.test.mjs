@@ -39,12 +39,13 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
     process.exitCode = 1
     return
   }
-  if (role === 'worker') {
+  // With edit-once, a second worker finds its edit done and changes nothing.
+  if (role === 'worker' && !(fs.existsSync(dir + '/edit-once') && fs.readFileSync('src/list.txt','utf8').includes('edited'))) {
     fs.appendFileSync('src/list.txt','edited\n')
     fs.appendFileSync('src/new.txt','new\n')
   }
   const text = {scope:'{"title":"Update the list","files":["src/list.txt","src/new.txt"],"criteria":["The list has the item."]}',
-    planner:'Edit the list\nCREW_RESULT: OK',reviewer:'{"verdict":"approved","findings":[]}'}[role]
+    planner:'Edit the list\nCREW_RESULT: OK',worker:'The service the check needs is down.',reviewer:'{"verdict":"approved","findings":[]}'}[role]
   if (text) console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
   console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:7,output_tokens:3}}))
 })
@@ -262,6 +263,29 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
+test('a worker that changes nothing after a failed check explains it on the page, and Reanudar launches no worker', async t => {
+  const p = await project(t)
+  const down = join(p.root,'down')
+  const check = 'if (require("node:fs").existsSync(' + JSON.stringify(down) + ')) process.exit(1)'
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e',check]],workflow:{maxAttempts:2}}}))
+  await writeFile(join(p.root,'edit-once'),'')
+  await p.start()
+  await p.dispatch()
+  const approval = await p.offers('approve')
+  // Lost after the unchanged base passed.
+  await writeFile(down,'')
+  await p.decide(approval,'approve')
+  const paused = await p.offers('resume')
+  assert.match(paused.factory.reason,/The service the check needs is down\./)
+  assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  await rm(down)
+  await p.decide(paused,'resume')
+  await p.settle()
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,2)
+  assert.equal((await p.agents()).filter(agent => agent.role === 'reviewer').length,1)
 })
 
 test('a failing check names its test on the page, in the stage log and to the retry, without its token', async t => {

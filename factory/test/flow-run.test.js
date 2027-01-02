@@ -62,6 +62,33 @@ test('rejections return to their target, feed only the first work and repeat che
   assert.deepEqual(f.state().flow.rejections, { controles: 1, revision: 1 })
 })
 
+test('work stages that change nothing after a failed check pause without repeating it', t => {
+  const f = flowFixture(t)
+  const flow = example()
+  flow.stages.shift()
+  delete stage(flow, 'docs').worker
+  f.script({
+    work: { codigo: ['broken'], docs: [null] },
+    say: { codigo: ['first', 'The check cannot run here.'], docs: ['Nothing to document.'] },
+  })
+  const result = f.crew('run', f.contract(flow))
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  const paused = f.state()
+  assert.equal(paused.outcome.reason, 'worker-no-changes')
+  assert.match(paused.outcome.message, /The check cannot run here\./)
+  assert.doesNotMatch(paused.outcome.message, /Nothing to document/)
+  assert.deepEqual(paused.outcome.failures, ['not ok 1 - app.txt works'])
+  assert.equal(paused.flow.failedCheck, undefined)
+  assert.equal(f.checksRun(), 1)
+  assert.deepEqual(f.launches(), ['codigo', 'docs', 'codigo', 'docs'])
+
+  // Resuming repeats the checks with no worker, even with no launches left.
+  assert.equal(f.crew('resume', 'flow').status, 1)
+  assert.equal(f.state().outcome.reason, 'check-repeated')
+  assert.equal(f.checksRun(), 2)
+  assert.equal(f.launches().length, 4)
+})
+
 test('a change outside the scope in the first work stage stops the flow before the next one', t => {
   const f = flowFixture(t)
   const flow = example()
@@ -84,7 +111,9 @@ const exhausted = [
   { reason: 'check-exhausted', maxAttempts: 3, work: { codigo: ['broken'] }, launches: ['codigo', 'docs'] },
   { reason: 'review-exhausted', maxAttempts: 2, work: { codigo: ['implemented'] }, review: ['changes-requested'],
     launches: ['codigo', 'docs'] },
-  { reason: 'check-repeated', maxAttempts: 8, work: { codigo: ['broken'] }, launches: ['codigo', 'docs', 'codigo', 'docs'] },
+  // The second fix restores the first candidate.
+  { reason: 'check-repeated', maxAttempts: 8, work: { codigo: ['broken', 'broken too', 'broken'] },
+    launches: ['codigo', 'docs', 'codigo', 'docs', 'codigo', 'docs'] },
 ]
 
 for (const { reason, change, maxAttempts = 4, work, review, launches } of exhausted) {

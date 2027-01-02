@@ -9,7 +9,7 @@ import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { environmentMessage, idleWorkerMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
 import { enterStage, flowStage, initialFlowState, pauseIfTouched, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
@@ -427,7 +427,7 @@ export async function resumeRun({ directory, root, id, agent }) {
       }
       stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
       enterStage(state.flow, stage.id)
-      for (const field of ['rejected', 'exhausted', 'feedback', 'candidate', 'checked']) delete state.flow[field]
+      for (const field of ['rejected', 'exhausted', 'feedback', 'failedCheck', 'candidate', 'checked']) delete state.flow[field]
     }
     if (!flow && !evidence && !pendingRecheck(state) && state.task.workflow &&
         state.workerAttempts >= state.task.workflow.maxAttempts) {
@@ -785,8 +785,12 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
               validSessionId(event.sessionId)) workerSessionId = event.sessionId
           log(event)
         }
+        // Confirming the launch drops the pending repair, so it is kept for the comparison.
+        const repairing = state.pendingCheckRepair
         checked = await runAttempt({
           task: attemptTask, workspace, log, control, checkInterruption,
+          // Only a worker that really runs to fix a check can leave the candidate idle.
+          failedCandidate: recheck ? undefined : repairing?.expected.candidate,
           agent: recheck ? async () => {} : inBlocks ? ({ reservation }) => runBlocks({
             root, store, state, layout, agent, log, control, reservation, context: roleTask.context,
           }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
@@ -837,9 +841,23 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         if (persistentWorker && workerSessionId) {
           state.workerSession = {
             id: workerSessionId, attempt: state.workerAttempts, provider: worker.provider, model: worker.model,
-            workspace, workspaceIdentity, candidate: checked.checkFailure ? checked.expected.candidate : checked.candidate,
+            workspace, workspaceIdentity, candidate: checked.expected?.candidate ?? checked.candidate,
           }
           store.save(state)
+        }
+        if (checked.unchanged) {
+          const { expected: { candidate }, explanation } = checked
+          const { feedback } = repairing
+          const { checkNumber, exitCode } = feedback
+          delete state.pendingCheckRepair
+          // A resume repeats the checks of this candidate without a worker.
+          state.environmentCheck = candidate
+          store.save(state)
+          logOutcome(state, store, log, {
+            type: 'paused', reason: 'worker-no-changes', attempt: state.workerAttempts, checkNumber, exitCode,
+            candidate, ...checkOutput(feedback), cwd: workspace.cwd, message: idleWorkerMessage(explanation),
+          })
+          return 1
         }
         if (checked.checkFailure) {
           const { checkFailure: feedback, expected } = checked

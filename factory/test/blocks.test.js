@@ -63,7 +63,9 @@ process.stdin.on('end', async () => {
   for (const file of task.files) {
     const broken = (scenario === 'local-failure' && task.id === 'A-1' && launches === 0) || scenario === 'always-broken'
     const inputs = file === 'c.txt' ? fs.readFileSync('a.txt', 'utf8') + fs.readFileSync('b.txt', 'utf8') : ''
-    fs.writeFileSync(file, broken ? 'broken ' + launches : 'built by ' + task.id + ' ' + inputs)
+    // An idle worker writes the same broken content on every launch.
+    const idle = scenario === 'idle-worker' && task.id === 'A-1'
+    fs.writeFileSync(file, idle ? 'broken' : broken ? 'broken ' + launches : 'built by ' + task.id + ' ' + inputs)
   }
   trace({ role: 'end', id: task.id })
   done()
@@ -317,6 +319,19 @@ test('a repeated failure pauses and keeps the independent block', t => {
   assert.deepEqual(f.starts().sort(), ['A-1', 'B-1'])
   assert.equal(f.child('B-1').phase, 'completed')
   assert.equal(f.roles('reviewer'), 0)
+})
+
+test('a block worker that changes nothing pauses, and resuming repeats its check without a launch', t => {
+  const f = fixture(t, { workflow: { maxAttempts: 3 } })
+  assert.equal(f.run('idle-worker').status, 1)
+  assert.equal(f.state().outcome.reason, 'worker-no-changes')
+  assert.match(f.state().outcome.message, /Bloque A: El worker no cambió nada/)
+  assert.equal(f.checks('a'), 1)
+  const starts = f.starts().length
+  assert.equal(f.crew('idle-worker', ['resume', 'flow']).status, 1)
+  assert.equal(f.state().outcome.reason, 'check-repeated')
+  assert.equal(f.checks('a'), 2)
+  assert.equal(f.starts().length, starts)
 })
 
 test('pausing and resuming keeps one record per block and does not relaunch finished work', async t => {

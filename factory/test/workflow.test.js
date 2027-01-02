@@ -64,14 +64,23 @@ function run(prompt) {
   if (scenario === 'check-exhausted' ||
       (scenario === 'check-distinct' && ['baseline', 'baseline draft'].includes(readFileSync('app.txt', 'utf8')))) {
     appendFileSync('app.txt', ' draft')
-  } else if (scenario !== 'check-repeated-edit' || readFileSync('app.txt', 'utf8') !== 'operator edit') {
+  } else if (scenario === 'check-cycle' || scenario === 'check-repeated-edit' && readFileSync('app.txt', 'utf8') !== 'operator edit') {
+    // Goes back and forth between two candidates, so a later one repeats an earlier failure.
+    writeFileSync('app.txt', readFileSync('app.txt', 'utf8') === 'implemented' ? 'implemented again' : 'implemented')
+  } else if (scenario !== 'check-repeated-edit') {
     const draft = (needsFix && (!receivedFindings || scenario === 'review-exhausted')) ||
       (scenario === 'check-repair' && !receivedCheckFailure && readFileSync('app.txt', 'utf8') !== 'operator edit')
     writeFileSync('app.txt', draft ? 'draft' : 'implemented')
   }
   if (scenario === 'untracked') writeFileSync('new.bin', Buffer.from([0, 255]))
+  const explanation = 'The check needs a service that is down.\n  API_TOKEN=' + 'sk-' + 'a'.repeat(24)
+  if (scenario === 'idle-worker' && name === 'codex') {
+    emit({ type: 'item.completed', item: { type: 'agent_message', text: explanation } })
+    emit({ type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: 'private progress' } })
+  }
   emit(name === 'codex' ? { type: 'turn.completed' } : {
     type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0312,
+    ...(scenario === 'idle-worker' && { result: explanation }),
     usage: { input_tokens: 12, cache_read_input_tokens: 8, cache_creation_input_tokens: 5, output_tokens: 7 },
   })
 }
@@ -1184,8 +1193,49 @@ for (const change of ['content edit', 'same-content replacement']) {
   })
 }
 
+for (const provider of ['codex', 'claude']) {
+  const idle = t => {
+    const f = fixture(t, 'idle-worker')
+    const fixed = join(f.repo, '.git', 'service-fixed')
+    const check = 'if (!require("node:fs").existsSync(' + JSON.stringify(fixed) + ')) process.exit(8)'
+    const checks = () => f.events().trim().split('\n').map(JSON.parse).filter(event => event.type === 'check').length
+    const paused = f.run({ mode: 'auto', maxAttempts: 2, ...(provider === 'claude' && { worker: { provider } }) }, 'flow', check)
+    assert.equal(paused.status, 1, paused.stdout + paused.stderr)
+    const turns = () => f.calls().filter(call => !call.args.includes('auth'))
+    return { ...f, fixed, checks, paused, turns }
+  }
+
+  test('does not repeat a failed check after a ' + provider + ' worker changes nothing', t => {
+    const { crew, state, turns, events, checks, paused } = idle(t)
+    const current = state()
+    assert.equal(current.outcome.reason, 'worker-no-changes', current.outcome.message)
+    assert.equal(current.workerAttempts, 2)
+    assert.equal(current.checkFailures.length, 1)
+    assert.equal(current.pendingCheckRepair, undefined)
+    assert.equal(checks(), 1)
+    assert.match(current.outcome.message, /The check needs a service that is down\. API_TOKEN=\[oculto\]/)
+    assert.doesNotMatch(paused.stdout + paused.stderr + events() + JSON.stringify(current), /sk-aaaa|private progress/)
+
+    // The same failure again is still a repetition, and no worker is launched.
+    assert.equal(crew('resume', 'flow').status, 1)
+    assert.equal(state().outcome.reason, 'check-repeated')
+    assert.equal(checks(), 2)
+    assert.equal(turns().length, 3)
+  })
+
+  test('resume repeats the checks of an idle ' + provider + ' worker without attempts left', t => {
+    const { crew, state, turns, fixed } = idle(t)
+    writeFileSync(fixed, '')
+    succeeded(crew('resume', 'flow'))
+    assert.equal(state().phase, 'review')
+    assert.equal(state().workerAttempts, 2)
+    // Planner, two workers and the reviewer.
+    assert.equal(turns().length, 4)
+  })
+}
+
 for (const [scenario, reason, attempts] of [
-  ['success', 'check-repeated', 2],
+  ['check-cycle', 'check-repeated', 3],
   ['check-exhausted', 'check-exhausted', 5],
 ]) {
   test('pauses on ' + reason, t => {
@@ -1212,19 +1262,19 @@ for (const [scenario, reason, attempts] of [
 test('resume reviews a new candidate after an allowed edit of a repeated check failure', t => {
   const { run, crew, state, calls } = fixture(t, 'check-repeated-edit')
   const check = "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'operator edit') process.exit(8)"
-  assert.equal(run({ mode: 'auto', maxAttempts: 3 }, 'flow', check).status, 1)
+  assert.equal(run({ mode: 'auto', maxAttempts: 4 }, 'flow', check).status, 1)
   const paused = state()
   assert.equal(paused.phase, 'paused')
   assert.equal(paused.outcome.reason, 'check-repeated')
-  assert.equal(paused.workerAttempts, 2)
+  assert.equal(paused.workerAttempts, 3)
   writeFileSync(join(paused.workspace.cwd, 'app.txt'), 'operator edit')
   succeeded(crew('resume', 'flow'))
   const resumed = state()
-  assert.equal(resumed.workerAttempts, 3)
+  assert.equal(resumed.workerAttempts, 4)
   assert.equal(resumed.pendingCheckRepair, undefined)
   assert.equal(resumed.lastReview.verdict, 'approved')
   assert.notEqual(resumed.lastReview.candidate.digest, paused.pendingCheckRepair.expected.candidate.digest)
-  assert.equal(calls().length, 5)
+  assert.equal(calls().length, 6)
 })
 
 for (const [name, command, phase, diagnostic] of [

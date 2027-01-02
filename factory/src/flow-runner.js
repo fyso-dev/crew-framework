@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { checkOutput } from './check-output.js'
-import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from './engine.js'
+import { environmentMessage, idleWorkerMessage, runChecks, runWorker, scopeGuard, snapshot, workerExplanation } from './engine.js'
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
 import { initialPublication } from './publication.js'
@@ -62,6 +62,7 @@ function candidateChanged(run) {
   delete state.flow.candidate
   delete state.flow.checked
   delete state.flow.feedback
+  delete state.flow.failedCheck
   store.save(state)
   run.logOutcome(state, store, log, {
     type: 'paused', reason: 'candidate-changed',
@@ -186,7 +187,7 @@ async function workStage(run, stage) {
         validSessionId(event.sessionId)) sessionId = event.sessionId
     run.stageLog(event)
   }
-  await runWorker({ task: attemptTask, cwd: workspace.cwd, agent, log: workerLog, control, reservation, scope })
+  const message = await runWorker({ task: attemptTask, cwd: workspace.cwd, agent, log: workerLog, control, reservation, scope })
   checkInterruption()
   if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
   const expected = snapshot(workspace, run.allowed, run.stageLog)
@@ -197,6 +198,8 @@ async function workStage(run, stage) {
     }
   }
   state.flow.candidate = expected
+  // Only the stage that received the failed check explains what it did about it.
+  if (feedback?.check && state.flow.failedCheck) state.flow.failedCheck.explanation = workerExplanation(message)
   delete state.flow.feedback
   enterStage(state.flow, nextStage(run.flow, stage.id, 'ok').id)
   store.save(state)
@@ -224,6 +227,7 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
     : undefined
   const { candidate } = expected
   delete state.flow.checked
+  delete state.flow.failedCheck
   delete run.checked
   if (reason) {
     delete state.flow.feedback
@@ -231,6 +235,7 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   } else {
     state.flow.feedback = { candidate, ...(check && { check }), ...(review && { review }) }
     state.flow.candidate = expected
+    if (check) state.flow.failedCheck = { candidate, check, attempt: state.workerAttempts ?? 0 }
     enterStage(state.flow, target)
   }
   store.save(state)
@@ -269,6 +274,21 @@ async function checksStage(run, stage) {
   delete run.checked
   const expected = snapshot(workspace, run.allowed, run.stageLog)
   if (!expected.files.length && !task.pullRequest) throw new Error('No changes to review')
+  // Compared on arrival: several work stages can run since the failed check.
+  const failed = state.flow.failedCheck
+  delete state.flow.failedCheck
+  if (failed && (state.workerAttempts ?? 0) > failed.attempt && expected.candidate.digest === failed.candidate.digest) {
+    const { checkNumber, exitCode } = failed.check
+    // The run stays in this stage, so a resume repeats the checks without a worker.
+    state.environmentCheck = expected.candidate
+    store.save(state)
+    run.logOutcome(state, store, log, {
+      type: 'paused', reason: 'worker-no-changes', attempt: state.workerAttempts, checkNumber, exitCode,
+      candidate: expected.candidate, ...checkOutput(failed.check), cwd: workspace.cwd,
+      message: idleWorkerMessage(failed.explanation),
+    })
+    return 1
+  }
   run.checkpoint('verifying', state.workerAttempts ?? 0, state.flow.worker ?? task.workflow.worker, {
     stageId: stage.id, ...boundary(scope), ...state.flow.steering,
   })

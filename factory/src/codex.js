@@ -52,6 +52,7 @@ export async function codex({ cwd, task, log, control, reservation }) {
   args.push('-')
   let resumed = false
   let completed = false
+  let lastMessage
   await runAgentProcess({
     command: 'codex', name: 'Codex', args, cwd, control, reservation, prompt: taskPrompt(task),
     onEvent(event) {
@@ -67,11 +68,17 @@ export async function codex({ cwd, task, log, control, reservation }) {
         recordUsage(log, 'codex', event)
         completed = true
       }
+      if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
+          event.item.phase !== 'commentary' && typeof event.item.text === 'string') {
+        lastMessage = event.item.text
+      }
       const message = activity(event)
       if (message) log({ type: 'activity', message })
     },
   })
   if (!completed || (resumeWorkerSession && !resumed)) throw new Error('Codex finalizó sin confirmar la tarea')
+  // Returned, never logged: Crew records it only when it explains a pause.
+  return lastMessage
 }
 
 function blockInstructions({ maxWorkers, maxLaunches, checks }) {
