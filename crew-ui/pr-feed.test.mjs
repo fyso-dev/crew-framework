@@ -987,7 +987,8 @@ async function besideAnotherFlow(t, kind) {
   const pass = (extra = {}) => runFeed({workspace:root,state,...source,readOpenPulls:async () => [],...extra})
   const reserve = () => startFlow({workspace:root,state,flow:'validate',task:'repo-1',prompt:'Board task'})
   const path = join(state,'flows','repo-1.json')
-  const put = async status => writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),status}))
+  const put = async (status, extra) =>
+    writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),status,...extra}))
   const untouched = async name => {
     const data = await stored(state).catch(error => { if (error.code !== 'ENOENT') throw error; return {} })
     assert.deepEqual([data.active ?? null,data.stuck,data.deferred],[null,undefined,undefined],name)
@@ -1016,6 +1017,58 @@ test('the feed waits for the flow of another task that is at work, with the auto
     assert.match(late.reason,/no avanza/)
     await untouched(kind)
   }
+})
+
+test('a stop of another task that does not finish is told once, counted from its request', async t => {
+  for (const kind of ['pull','ticket']) {
+    const {pass,reserve,put,untouched} = await besideAnotherFlow(t,kind)
+    await reserve()
+    const asked = Date.now(), date = minutes => new Date(asked + minutes * 60_000).toISOString()
+    const after = async minutes => {
+      const done = await pass({now:() => asked + minutes * 60_000,notify:() => true,
+        start:() => assert.fail('nothing is started')})
+      assert.equal(done.ticket,'repo-1',kind)
+      return done
+    }
+    await put('stopping',{stop:{at:date(0),source:'local-ui'},updatedAt:date(0),reason:'Crew could not end the Dagu run'})
+    assert.equal((await after(29)).result,'in-progress',kind)
+    const late = await after(31)
+    assert.equal(late.result,'needs-person',kind)
+    assert.equal(late.reason,
+      'la detención no ha terminado después de más de 30 minutos: Crew no pudo terminar la ejecución de Dagu.')
+    assert.equal(late.news.length,1,kind)
+    assert.deepEqual((await after(32)).news,[],kind)
+    // A new reason renews `updatedAt`, and the limit does not start over.
+    await put('stopping',{updatedAt:date(30),reason:'Crew could not cancel the pending job'})
+    const changed = await after(31)
+    assert.deepEqual([changed.result,changed.news.length],['needs-person',1],kind)
+    assert.match(changed.reason,/Crew no pudo cancelar el trabajo pendiente/)
+    // Without the date of the request it counts from the last change.
+    await put('stopping',{stop:undefined,reason:''})
+    assert.equal((await after(59)).result,'in-progress',kind)
+    assert.match((await after(61)).reason,/la detención no ha terminado.*comprueba que Crew esté abierto/)
+    await untouched(kind)
+  }
+})
+
+test('the run of the feed that does not finish stopping is told', async t => {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  const source = github([{prs:[{number:7}]}])
+  const pass = minutes => runFeed({workspace:root,state,...source,notify:() => true,
+    now:() => Date.now() + minutes * 60_000})
+  assert.equal((await pass(0)).result,'started')
+  const path = join(state,'flows','ETP-7.json')
+  const put = async extra => writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),...extra}))
+  const at = new Date().toISOString()
+  await put({status:'stopping',stop:{at,source:'local-ui'},updatedAt:at})
+  assert.equal((await pass(29)).result,'in-progress')
+  const late = await pass(31)
+  assert.deepEqual([late.result,late.ticket,late.pullRequest.number],['needs-person','ETP-7',7])
+  assert.match(late.reason,/la detención no ha terminado/)
+  await put({status:'stopped'})
+  assert.match((await pass(32)).reason,/está detenida/)
 })
 
 test('the feed starts beside a flow that is blocked or waits for CI or a person', async t => {

@@ -33,8 +33,9 @@ const lastPath = state => join(home(state),'last.json')
 const noticesPath = state => join(home(state),'notices.json')
 
 // How long a run may show no progress before a person is told that nobody seems to be running it. Only Crew moves it
-// out of the first three. A running stage can be quiet for long inside one check.
-const stalledAfter = {starting:30,queued:30,advancing:30,running:180}
+// out of the first three. A running stage can be quiet for long inside one check. A stop that does not finish may need
+// a person to end what is left.
+const stalledAfter = {starting:30,queued:30,advancing:30,running:180,stopping:30}
 const failurePrefix = 'failure:'
 // What a flow takes as its prompt, so a brief is never cut.
 const briefLimit = 1800
@@ -236,6 +237,8 @@ async function factoryRecord(state, run, repository, number) {
 async function stalled(state, run, now) {
   const minutes = stalledAfter[run.status]
   const quiet = since => now - since >= minutes * 60_000
+  // A stop counts from its request: a new reason renews `updatedAt`, and what still writes after it is not progress.
+  if (run.status === 'stopping') return quiet(Date.parse(run.stop?.at) || Date.parse(run.updatedAt)) ? minutes : 0
   if (!minutes || !quiet(Date.parse(run.updatedAt))) return 0
   return quiet(await factoryActivity(state,run)) ? minutes : 0
 }
@@ -719,8 +722,11 @@ async function holding(state, run, now, about) {
   if (!waitsForPerson(run)) {
     const minutes = await stalled(state,run,now())
     if (!minutes) return {result:'in-progress',...about}
-    return {result:'needs-person',...about,attemptId:run.attemptId,reason:'no avanza desde hace más de ' +
-      (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
+    const check = 'comprueba que Crew esté abierto'
+    const lasted = minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas'
+    return {result:'needs-person',...about,attemptId:run.attemptId,reason:run.status === 'stopping'
+      ? 'la detención no ha terminado después de más de ' + lasted + ': ' + (inert(flowReason(run.reason ?? '')) || check)
+      : 'no avanza desde hace más de ' + lasted + ': ' + check}
   }
   const reason = run.status === 'approval' ? 'espera la aprobación del plan'
     : run.status === 'waiting-human' ? 'espera una respuesta'
