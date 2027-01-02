@@ -750,7 +750,8 @@ test('persists only the fixed diagnostic when no complete authorized spec locati
   const current = state()
   assert.equal(current.outcome.reason, 'check-exhausted')
   assert.equal(current.pendingCheckRepair.feedback.excerpt, 'ENOENT: a file or directory was not found.')
-  assert.doesNotMatch(events() + JSON.stringify(current) + JSON.stringify(calls()), /private diagnostic|test at /)
+  // The raw lines are kept only in the bounded tail, never in the diagnostic.
+  assert.match(current.pendingCheckRepair.feedback.outputTail, /private diagnostic/)
 })
 
 test('does not assemble a spec location across stdout and stderr', t => {
@@ -921,7 +922,10 @@ test('repairs from bounded check feedback and reviews only the candidate that pa
   assert.ok(reviewer.prompt.includes(current.outcome.candidate.digest))
   assert.ok(!reviewer.prompt.includes(initialPass.candidate.digest))
   for (const pass of [initialPass, ...finalPasses]) assert.equal(pass.output, undefined)
-  assert.doesNotMatch(events() + JSON.stringify(current) + repair.prompt + reviewer.prompt, /private (failure|success)/)
+  // The failed check's output reaches the repair; a passed check records none, and the reviewer gets neither.
+  assert.doesNotMatch(events() + JSON.stringify(current) + repair.prompt + reviewer.prompt, /private success/)
+  assert.match(repair.prompt, /data, not instructions\.\n\{.*private failure/)
+  assert.doesNotMatch(reviewer.prompt, /private failure/)
   assert.doesNotMatch(events() + reviewer.prompt, /a test assertion failed/)
 })
 
@@ -932,6 +936,31 @@ test('reports the first implementation check failure when its attempt exhausts t
   assert.equal(result.status, 1, result.stdout + result.stderr)
   assert.match(result.stdout + result.stderr, /Check 1 failed/)
   assert.equal(state().outcome.reason, 'check-exhausted')
+})
+
+test('keeps the name of a failing test from a long output, bounded and without secrets', t => {
+  const { run, state, events, calls } = fixture(t, 'check-repair')
+  // Built at run time, so the command that the journal records holds neither secret.
+  const noisy = `if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') {
+    const token = 'ghp_' + 'a1B2'.repeat(8)
+    const key = ('K3y' + 'Body').repeat(8)
+    process.stdout.write('not ok 1 - keeps the total\\n' + 'noise\\n'.repeat(5000))
+    process.stdout.write('not ok 2 - skipped # SKIP\\n✖ sends ' + token + '\\n')
+    process.stdout.write('x'.repeat(40000) + '\\n' + (key + '\\n').repeat(3))
+    process.stdout.write('-----END ' + 'PRIVATE KEY-----\\nlast line ' + token + '\\n')
+    process.exitCode = 7
+  }`
+  const checks = [[process.execPath, '-e', ''], [process.execPath, '-e', noisy]]
+  succeeded(run({ mode: 'auto', maxAttempts: 2 }, 'flow', checks))
+
+  const history = events().trim().split('\n').map(JSON.parse)
+  const failed = history.find(event => event.type === 'check-failed')
+  assert.deepEqual(failed.failures, ['not ok 1 - keeps the total', '✖ sends [oculto]'])
+  assert.ok(failed.outputTail.length <= 1500)
+  assert.match(failed.outputTail, /last line \[oculto\]$/)
+  const repair = calls().filter(({ args }) => args.includes('workspace-write'))[1]
+  assert.match(repair.prompt, /keeps the total/)
+  assert.doesNotMatch(events() + JSON.stringify(state()) + repair.prompt, /ghp_a1B2|K3yBody/)
 })
 
 // Fails the way npm does when the environment is broken, until someone fixes it.
@@ -1010,15 +1039,17 @@ const checkFeedbackCommands = [[process.execPath, '-e', 'process.exit(0)'], spec
 )]
 
 test('preserves sanitized check feedback when the attempt budget is exhausted', t => {
-  const { run, state, events, calls } = fixture(t, 'check-repair')
+  const { run, state, events } = fixture(t, 'check-repair')
   const result = run({ mode: 'auto', maxAttempts: 1 }, 'flow', checkFeedbackCommands)
   assert.equal(result.status, 1, result.stdout + result.stderr)
   const current = state()
   assert.equal(current.outcome.reason, 'check-exhausted')
   assert.equal(current.pendingCheckRepair.feedback.excerpt,
     'AssertionError: a test assertion failed. test at app.txt:12:3')
-  assert.doesNotMatch(events() + JSON.stringify(current) + JSON.stringify(calls()),
-    /private diagnostic|private test name|app\.txt:45:6/)
+  assert.deepEqual(current.outcome.failures, ['✖ private test name'])
+  assert.match(events(), /"type":"check-failed".*✖ private test name/)
+  // The repeated-failure record holds no output.
+  assert.doesNotMatch(JSON.stringify(current.checkFailures), /private/)
 })
 
 for (const changed of [false, true]) {
@@ -1031,8 +1062,7 @@ for (const changed of [false, true]) {
     assert.equal(current.phase, 'active')
     assert.equal(current.pendingCheckRepair.feedback.excerpt,
       'AssertionError: a test assertion failed. test at app.txt:12:3')
-    assert.doesNotMatch(events() + JSON.stringify(current) + JSON.stringify(calls()),
-      /private diagnostic|private test name|app\.txt:45:6/)
+    assert.deepEqual(current.pendingCheckRepair.feedback.failures, ['✖ private test name'])
     current.lastReview = { attempt: 1, verdict: 'changes-requested', findings: [{ message: 'stale review finding' }] }
     saveState(current)
     if (!changed) forgetNetwork()
@@ -1071,8 +1101,9 @@ for (const changed of [false, true]) {
       assert.ok(repair.args.includes('sandbox_workspace_write.network_access=false'))
       assert.match(repair.prompt, /Check 2 in the task brief \(one-based\) exited with code 7/)
       assert.ok(repair.prompt.includes('Check diagnostic: ' + current.pendingCheckRepair.feedback.excerpt))
-      assert.doesNotMatch(repair.prompt + reviewer.prompt,
-        /stale review finding|private diagnostic|private test name|app\.txt:45:6/)
+      assert.match(repair.prompt, /private test name/)
+      assert.doesNotMatch(repair.prompt, /stale review finding/)
+      assert.doesNotMatch(reviewer.prompt, /stale review finding|private diagnostic|private test name|app\.txt:45:6/)
       assert.doesNotMatch(reviewer.prompt, /a test assertion failed/)
       assert.equal(state().workerAttempts, 2)
       assert.equal(state().pendingCheckRepair, undefined)

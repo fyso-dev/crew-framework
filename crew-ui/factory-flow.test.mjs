@@ -264,6 +264,26 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
   assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
 })
 
+test('a failing check names its test on the page, in the stage log and to the retry, without its token', async t => {
+  const check = "if (require('fs').readFileSync('src/list.txt','utf8').includes('edited')) { " +
+    "console.log('not ok 1 - keeps the total'); console.log('token ghp_' + 'a1B2'.repeat(8)); process.exitCode = 1 }"
+  const p = await project(t,{checks:[[process.execPath,'-e',check]],workflow:{mode:'supervised',maxAttempts:2}})
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const stopped = await p.settle()
+  assert.equal(stopped.status,'blocked')
+  assert.deepEqual(stopped.factory.checkFailure.failures,['not ok 1 - keeps the total'])
+  const failed = stopped.factory.evidence.find(record => record.checkStatus === 'failed')
+  assert.deepEqual(failed.failures,['not ok 1 - keeps the total'])
+  const {sessionId} = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  const log = await readFile(join(p.state,'operator-chat',task + '-' + sessionId + '.log'),'utf8')
+  assert.match(log,/Tests que fallaron:\nnot ok 1 - keeps the total/)
+  const workers = (await p.agents()).filter(agent => agent.role === 'worker')
+  assert.match(workers[1].prompt,/keeps the total/)
+  assert.doesNotMatch(JSON.stringify(stopped.factory) + log + workers[1].prompt,/ghp_a1B2/)
+})
+
 test('a plan approved outside the page never reaches the project', async t => {
   const p = await project(t)
   await p.start()

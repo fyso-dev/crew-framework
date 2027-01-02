@@ -97,7 +97,10 @@ if (process.env.BLOCKS_SCENARIO === 'environment' && '${name}' === 'a') {
   console.error('npm error code EAI_AGAIN')
   process.exit(1)
 }
-if (fs.readFileSync('${name}.txt', 'utf8').startsWith('broken')) process.exit(7)`]
+if (fs.readFileSync('${name}.txt', 'utf8').startsWith('broken')) {
+  console.log('not ok 1 - ${name} works')
+  process.exitCode = 7
+}`]
   const common = [process.execPath, '-e', `
 const fs = require('node:fs')
 fs.appendFileSync(process.env.BLOCKS_TEST + '/checks', 'common\\n')
@@ -309,6 +312,8 @@ test('a repeated failure pauses and keeps the independent block', t => {
   const f = fixture(t, { workflow: { maxAttempts: 1 } })
   assert.equal(f.run('local-failure').status, 1)
   assert.equal(f.state().phase, 'paused')
+  // The parent run shows what the stopped block's check printed.
+  assert.deepEqual(f.state().outcome.failures, ['not ok 1 - a works'])
   assert.deepEqual(f.starts().sort(), ['A-1', 'B-1'])
   assert.equal(f.child('B-1').phase, 'completed')
   assert.equal(f.roles('reviewer'), 0)

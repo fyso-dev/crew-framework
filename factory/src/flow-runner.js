@@ -4,6 +4,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
+import { checkOutput } from './check-output.js'
 import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from './engine.js'
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
@@ -247,7 +248,7 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   }[reason]
   const { cwd } = state.workspace
   run.logOutcome(state, store, log, {
-    type: 'paused', reason, ...failure, cwd,
+    type: 'paused', reason, ...failure, ...checkOutput(check), cwd,
     message: detail + (pullRequest && !state.workerAttempts
       // Editing the worktree does not help: only the head of the pull request is judged.
       ? ' Se requiere intervención: con el PR corregido, inicia otra validación.'
@@ -311,7 +312,7 @@ async function checksStage(run, stage) {
   failures.push(failure)
   return reject(run, stage, expected, {
     check: feedback, repeated, failure,
-    record: () => run.stageLog({ type: 'check-failed', ...failure, message }),
+    record: () => run.stageLog({ type: 'check-failed', ...failure, ...checkOutput(feedback), message }),
   })
 }
 

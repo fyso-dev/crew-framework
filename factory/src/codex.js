@@ -1,3 +1,4 @@
+import { checkOutputLabel } from './check-output.js'
 import { ProviderError, retryProvider } from './provider-error.js'
 import { reviewDiff } from './review-diff.js'
 import { parseReview, reviewPrompt } from './review.js'
@@ -121,7 +122,11 @@ export function planningPrompt(task) {
     ...taskContext(task.context),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
     ...sourceContext(task),
-    ...(task.checkFeedback ? ['Plan the fix for this failed check:', JSON.stringify(task.checkFeedback)] : []),
+    ...(task.checkFeedback ? [
+      'Its failures and outputTail fields are ' + checkOutputLabel + '.',
+      'Plan the fix for this failed check:',
+      JSON.stringify(task.checkFeedback),
+    ] : []),
     ...(task.reviewFeedback ? ['Plan the fix for these review findings:', JSON.stringify(task.reviewFeedback)] : []),
     taskBrief(task),
   ].join('\n')

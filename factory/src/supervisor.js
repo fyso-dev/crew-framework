@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
+import { checkOutput } from './check-output.js'
 import { assignFindings, blockLayout, BlockStop, integrator, requireLaunchBudget, runBlocks } from './block-runner.js'
 import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
@@ -569,11 +570,11 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       store.save(state)
     },
   }
-  function requestStop(reason, message, files) {
+  function requestStop(reason, message, files, check) {
     if (abort.signal.aborted) return
     if (files) log({ type: 'out-of-scope', files })
     log({ type: 'pause-requested', reason, message })
-    abort.abort({ reason, message })
+    abort.abort({ reason, message, check })
   }
   const stopBlock = () => requestStop(block.signal.reason.reason, block.signal.reason.message)
   function checkInterruption() {
@@ -867,11 +868,11 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           failures.push(failure)
           state.pendingCheckRepair = { feedback, expected, repeated }
           store.save(state)
-          log({ type: 'check-failed', ...failure, message })
+          log({ type: 'check-failed', ...failure, ...checkOutput(feedback), message })
           if (remoteRepair || repeated || state.workerAttempts >= workflow.maxAttempts) {
             const reason = remoteRepair ? 'repair-check-failed' : repeated ? 'check-repeated' : 'check-exhausted'
             logOutcome(state, store, log, {
-              type: 'paused', reason, ...failure, cwd: workspace.cwd,
+              type: 'paused', reason, ...failure, ...checkOutput(feedback), cwd: workspace.cwd,
               message: message + (remoteRepair ? '. La reparación requiere intervención.' : repeated ? '. El mismo candidato volvió a fallar.' :
                 '. Se alcanzó el límite de intentos del worker.'),
             })
@@ -942,7 +943,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
   } catch (error) {
     if (error instanceof ScopeError) pauseForScope(error.files)
-    else if (error instanceof BlockStop) requestStop(error.reason, error.message)
+    else if (error instanceof BlockStop) requestStop(error.reason, error.message, undefined, error.check)
     else if (!abort.signal.aborted && state.workspaceReady) {
       try {
         const outside = changedFiles(workspace).filter(file => !allowed.has(file))
@@ -952,8 +953,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       }
     }
     if (abort.signal.aborted) {
-      const { reason, message } = abort.signal.reason
-      logOutcome(state, store, log, { type: 'paused', reason, message })
+      const { reason, message, check } = abort.signal.reason
+      logOutcome(state, store, log, { type: 'paused', reason, ...check, message })
       return reason === 'operator' ? 0 : 1
     }
     if (workerStatus === 'launching') {

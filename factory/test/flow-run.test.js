@@ -99,6 +99,7 @@ for (const { reason, change, maxAttempts = 4, work, review, launches } of exhaus
     assert.equal(result.status, 1, result.stdout + result.stderr)
     assert.equal(f.state().phase, 'paused')
     assert.equal(f.state().outcome.reason, reason)
+    assert.deepEqual(f.state().outcome.failures, reason.startsWith('check-') ? ['not ok 1 - app.txt works'] : undefined)
     assert.deepEqual(f.launches(), launches)
   })
 }

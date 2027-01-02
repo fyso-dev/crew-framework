@@ -21,6 +21,7 @@ import {smallFixSection} from './small-fix.mjs'
 import {resultsSection} from './result-schema.mjs'
 import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
 import {fallback} from './log-once.mjs'
+import {redact} from './redact.mjs'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
 const maxGoal = 4000, poll = 1000
@@ -80,6 +81,13 @@ function goalOf(run, plan) {
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length
   return run.handoff?.trim() && room > 0 ? goal + header + run.handoff.trim().slice(-room) : goal
+}
+
+// Short enough that the names stay in the handoff and in the blocked report that a retry receives.
+function checkReport(failure) {
+  const names = redact((failure?.failures ?? []).join('\n')).slice(0,500)
+  const tail = redact(failure?.outputTail ?? '').slice(-250)
+  return (names && '\nTests que fallaron:\n' + names) + (tail && '\nFinal de la salida:\n' + tail)
 }
 
 // The core works from a commit. This one holds the directory as it is now, so a stage that returns from review continues
@@ -193,7 +201,8 @@ async function follow(run,id,applied,policy,plan,automatic) {
       blocked(named(run,'El plan se aprobó fuera del panel de Crew. ' + (!run.pullRequest ? 'El cambio no se aplicó.'
         : row.pullRequest.pushed ? 'La corrección ya se publicó en el PR.' : 'No se publicó nada.')))
     }
-    if (finished) blocked(run.pullRequest ? named(run,reason ?? row.status) : 'Crew Factory no terminó el cambio: ' + (reason ?? row.status))
+    if (finished) blocked((run.pullRequest ? named(run,reason ?? row.status) : 'Crew Factory no terminó el cambio: ' + (reason ?? row.status)) +
+      checkReport(row.checkFailure))
 
     const decision = await takeDecision(state,task)
     if (decision && decision.attemptId === run.jobId && decision.id === id && decision.digest === requestDigest({...fields,id}) &&

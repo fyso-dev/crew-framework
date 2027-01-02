@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { captureCandidate } from './candidate.js'
 import { inputCommit, integrateOutputs, retainOutput, saveOutput } from './block-git.js'
+import { checkOutput } from './check-output.js'
 import { parseBlockPlan, resolveBlockPlan } from './block-plan.js'
 import { environmentMessage, linksOutside, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, runIds } from './events.js'
@@ -16,9 +17,11 @@ export const integrator = { provider: 'crew', model: 'bloques' }
 
 // Stops the parent run with a recorded reason instead of a generic failure.
 export class BlockStop extends Error {
-  constructor(reason, message) {
+  constructor(reason, message, check) {
     super(message)
     this.reason = reason
+    // The output of the failed check behind the stop, if one is.
+    this.check = checkOutput(check)
   }
 }
 
@@ -162,7 +165,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
     child.checkFailures = [...child.checkFailures ?? [], failure]
     child.pendingCheckRepair = { feedback, expected, repeated: false }
     childStore.save(child)
-    childLog({ type: 'check-failed', ...failure, message })
+    childLog({ type: 'check-failed', ...failure, ...checkOutput(feedback), message })
   }
 
   // Launches left by a crash must be known before any block can spend the shared budget.
@@ -228,7 +231,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
       }
       if (child.phase !== 'completed') {
         const { reason = 'block-' + child.phase, message } = child.outcome
-        throw new BlockStop(reason, 'Bloque ' + block.label + ': ' + message)
+        throw new BlockStop(reason, 'Bloque ' + block.label + ': ' + message, child.outcome)
       }
       const result = captureCandidate(child.workspace)
       if (result.candidate.digest !== child.outcome.candidate.digest) {
@@ -251,7 +254,8 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
     }
     if (child.pendingCheckRepair?.repeated) {
       if (captureCandidate(child.workspace).candidate.digest === child.pendingCheckRepair.expected.candidate.digest) {
-        throw new BlockStop('check-repeated', 'El bloque ' + block.label + ' repitió el mismo fallo. Corregí su worktree antes de reanudar.')
+        throw new BlockStop('check-repeated', 'El bloque ' + block.label + ' repitió el mismo fallo. Corregí su worktree antes de reanudar.',
+          child.pendingCheckRepair.feedback)
       }
       delete child.pendingCheckRepair
     }
@@ -259,7 +263,8 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
 
   function requireAttempt(child, block) {
     if (child.workerAttempts >= workflow.maxAttempts) {
-      throw new BlockStop('block-exhausted', 'El bloque ' + block.label + ' alcanzó workflow.maxAttempts. Revisá su worktree.')
+      throw new BlockStop('block-exhausted', 'El bloque ' + block.label + ' alcanzó workflow.maxAttempts. Revisá su worktree.',
+        child.pendingCheckRepair?.feedback)
     }
   }
 
