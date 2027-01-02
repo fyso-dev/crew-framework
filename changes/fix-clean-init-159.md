@@ -1,0 +1,1 @@
+- `node crew.mjs init` no longer changes the tracked `.crew/.gitignore` of this repository (#159).
