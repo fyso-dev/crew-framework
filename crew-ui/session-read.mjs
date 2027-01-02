@@ -363,8 +363,9 @@ export async function readSession({workspace, state, ticket, sessionId, tail, in
   let processAlive = false
   if (final && !final.closed && !final.live) {
     const live = await processesForSession(sessionId)
-    processAlive = (await alivePid(launch)) || live.length > 0
-    if (live.length) evidence.push(`${live.length} live process(es) mention this session id`)
+    processAlive = (await alivePid(launch)) || Boolean(live?.length)
+    if (!live) evidence.push('live processes could not be listed')
+    else if (live.length) evidence.push(`${live.length} live process(es) mention this session id`)
   }
   const outcome = final ? runOutcome(final, {processAlive}) : {state:'unknown', exitCode:null, cause:'no run of this session was found in the ticket log'}
   if (final?.live) evidence.push('fresh run heartbeat')

@@ -46,6 +46,8 @@ async function endLeftovers(group,sessionId,{graceMs,pollMs,kill,identity}) {
     const {state} = await stopRecordedProcess({pid,started,sessionId},{graceMs,pollMs,kill,identity})
       .catch(() => ({state:'still_running'}))
     if (state === 'still_running') return 'Process group ' + group + ' is still running after SIGKILL'
+    if (state === 'unverified') return 'Crew could not check process ' + pid + ' of process group ' + group +
+      '. The stop completes once it can be checked.'
   }
   const left = await groupProcesses(group)
   if (!left.length) return ''
@@ -60,7 +62,7 @@ async function endLeftovers(group,sessionId,{graceMs,pollMs,kill,identity}) {
  * group of the recorded launch is signalled, and only after its leader is shown to be that launch.
  */
 export async function endAgent(state, run, {graceMs = 10000, killMs = 5000, pollMs = 100, kill = process.kill,
-  identity = processIdentity} = {}) {
+  identity = processIdentity, sessionProcesses = processesForSession} = {}) {
   const {session, sessionId} = run
   if (!session || !sessionId) return ''
   const launch = await readLaunchRecord(state,session,sessionId)
@@ -92,7 +94,9 @@ export async function endAgent(state, run, {graceMs = 10000, killMs = 5000, poll
   // Without a launch record, or outside its group, something may still work on the conversation. Never signalled.
   const lock = await classifyLock(state,run.adapter === 'etendo' ? session : 'session-' + session)
   if (lock && lock.state !== 'stale' && lock.sessionId === sessionId) return 'The session lock of the agent is still held'
-  const others = await processesForSession(sessionId)
+  const others = await sessionProcesses(sessionId)
+  if (!others) return 'Crew could not check whether another process still uses the agent conversation. ' +
+    'The stop completes once it can be checked.'
   if (others.length) return 'Another process still uses the agent conversation (pid ' +
     others.map(item => item.pid).join(', ') + ') and Crew cannot prove it belongs to this flow'
   return ''

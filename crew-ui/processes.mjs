@@ -14,7 +14,7 @@ const ps = (args, maxBuffer) => run('ps', args, {env:psEnv, maxBuffer, timeout:3
 // it is compared with what launch records and claims already hold.
 const identityLine = /^\s*(\S+\s+\S+\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(\S[\s\S]*?)\s*$/
 
-/** {started, command} of a live process, or null when it does not exist. */
+/** {started, command} of a live process, or null when it does not exist or ps could not read it. */
 export async function processIdentity(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null
   try {
@@ -51,15 +51,18 @@ export function processSnapshot({ttlMs = 1000} = {}) {
 export const sameProcess = (record, identity) => Boolean(record?.started && identity &&
   record.started === identity.started && typeof record.sessionId === 'string' && identity.command.includes(record.sessionId))
 
-/** Live processes whose command line mentions the session id (excluding this process). Used to refuse, never to kill. */
+/**
+ * Live processes whose command line mentions the session id (excluding this process), or null when they cannot be listed.
+ * Used to refuse, never to kill.
+ */
 export async function processesForSession(sessionId, own = process.pid) {
   try {
-    const {stdout} = await run('ps', ['-axo', 'pid=,command='], {env:psEnv, maxBuffer:8 << 20})
+    const stdout = await ps(['-axo', 'pid=,command='], 8 << 20)
     return stdout.split('\n').flatMap(line => {
       const match = /^\s*(\d+)\s+(.*)$/.exec(line)
       return match && Number(match[1]) !== own && match[2].includes(sessionId) ? [{pid:Number(match[1]), command:match[2].slice(0, 200)}] : []
     })
-  } catch { return [] }
+  } catch { return null }
 }
 
 /** The live processes of a process group, as {pid, started, command}. Empty when they cannot be listed. */
@@ -74,26 +77,46 @@ export async function groupProcesses(group) {
 }
 
 /**
+ * 'live', 'gone' or 'unverified' for a recorded process. A failed ps reads like a missing process, so without an
+ * identity only signal 0 may prove that the process is gone.
+ */
+export async function recordedProcessState(record, {identity = processIdentity, kill = process.kill} = {}) {
+  const {pid} = record
+  if (!Number.isSafeInteger(pid) || pid <= 1) return 'gone' // Never pass such a pid to kill.
+  const found = await identity(pid)
+  if (found) return sameProcess(record, found) ? 'live' : 'gone'
+  try { kill(pid, 0); return 'unverified' }
+  catch (error) { return error.code === 'ESRCH' ? 'gone' : 'unverified' }
+}
+
+/**
  * Stops exactly the recorded process: SIGTERM, then SIGKILL after a grace period. The identity is re-verified before
  * every signal, so a process that exited (and a pid that was reused) in between is never signalled.
- * Returns {state:'not_running'|'stopped'|'still_running', signals}.
+ * Returns {state:'not_running'|'stopped'|'still_running'|'unverified', signals}. 'unverified' means the process could not
+ * be checked: it may or may not be running, and `signals` lists what was already sent to it.
  */
 export async function stopRecordedProcess(record, {graceMs = 10000, pollMs = 100, kill = process.kill, identity = processIdentity} = {}) {
   const signals = []
-  const owned = async () => sameProcess(record, await identity(record.pid))
-  if (!(await owned())) return {state:'not_running', signals}
+  const check = () => recordedProcessState(record, {identity, kill})
+  let state = await check()
+  if (state !== 'live') return {state:state === 'gone' ? 'not_running' : state, signals}
   for (const [signal, limit] of [['SIGTERM', graceMs], ['SIGKILL', 5000]]) {
-    if (!(await owned())) return {state:'stopped', signals}
+    state = await check()
+    if (state === 'gone') return {state:'stopped', signals}
+    if (state === 'unverified') return {state, signals}
     try { kill(record.pid, signal); signals.push(signal) } catch (error) {
       if (error.code === 'ESRCH') return {state:'stopped', signals}
       throw error
     }
-    for (let waited = 0; waited < limit; waited += pollMs) {
+    // A wall-clock limit, not a poll count: each failing ps can take its whole timeout.
+    const deadline = Date.now() + limit
+    do {
       await wait(pollMs)
-      if (!(await owned())) return {state:'stopped', signals}
-    }
+      state = await check()
+      if (state === 'gone') return {state:'stopped', signals}
+    } while (Date.now() < deadline)
   }
-  return {state:'still_running', signals}
+  return {state:state === 'live' ? 'still_running' : state, signals}
 }
 
 /** True only when the recorded runner and every process of its group are proven gone. Signals nothing. */
