@@ -389,6 +389,8 @@ for (const moment of ['before the launch','after the launch and before its recor
       const value = await record()
       return value.park.state === 'dispatched' && value
     },'the launch to be recorded')
+    // The record says the core was spawned, not that its worker started: a kill before that would leave none.
+    await p.until(async () => (await p.agents()).some(agent => agent.role === 'worker'),'the worker')
     // The record as a stage leaves it when it dies right after it spawned.
     const park = {...run.park,state:'reserved'}
     delete park.child
