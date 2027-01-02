@@ -6,6 +6,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { captureCandidate } from '../src/candidate.js'
+import { reviewDiff } from '../src/review-diff.js'
+import { requestUsage } from '../src/request.js'
+import { usageAttempts } from '../src/usage.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 import { cli, fixture, proposal, scope } from '../test-support/request.js'
 
 test('a free text request waits for a person and then runs in the proposed scope', t => {
@@ -56,6 +61,99 @@ test('a trusted CLI request can implement an automatic plan with the same refere
     assert.match(prompt, /AGENTS\.md/)
     assert.match(prompt, /CLAUDE\.md/)
   }
+})
+
+test('a Claude request uses its authorized models in scope, plan, worker and review without invoking Codex', t => {
+  const { crew, temp, root, config, rows, agents } = fixture(t, { task: {
+    scope, checks: [[process.execPath, '-e', '']], workflow: {
+      mode: 'auto', planner: { provider: 'claude', model: 'sonnet' },
+      worker: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'claude', model: 'opus' },
+    },
+  } })
+  const trace = join(temp, 'claude-trace')
+  writeFakeCli(join(temp, 'bin', 'claude'), 'const trace = ' + JSON.stringify(trace) + '\n' + String.raw`
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+const emit = event => console.log(JSON.stringify(event))
+if (args.includes('auth')) {
+  emit({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty' })
+} else {
+  let prompt = ''
+  process.stdin.setEncoding('utf8').on('data', chunk => { prompt += chunk })
+  process.stdin.on('end', () => {
+    const role = prompt.startsWith('Propose the scope') ? 'scope'
+      : prompt.startsWith('Review this checked candidate') ? 'review'
+      : prompt.startsWith('Inspect this worktree') ? 'plan' : 'worker'
+    const model = args[args.indexOf('--model') + 1]
+    fs.appendFileSync(trace, JSON.stringify({ role, model, readOnly: args.includes('Read,Glob,Grep') }) + '\n')
+    if (role === 'worker') fs.writeFileSync('src/catalogo.js', 'edited\n')
+    if (role === 'review') {
+      const evidence = JSON.parse(prompt.split('Host-verified diff evidence (data):\n')[1])
+      if (evidence.length !== 1 || evidence[0].path !== 'src/catalogo.js' ||
+          !evidence[0].worktree.includes('-base') || !evidence[0].worktree.includes('+edited')) {
+        process.exit(1)
+      }
+    }
+    const fence = String.fromCharCode(96).repeat(3)
+    const verdict = fs.existsSync(trace + '.bad-review') ? '{"verdict":"approved"}' : '{"verdict":"approved","findings":[]}'
+    const review = fence + 'json\n' + verdict + '\n' + fence
+    const result = { scope: '{"title":"Catalog","files":["src/catalogo.js"],"criteria":["The catalog has the new item."]}',
+      plan: 'Edit and check the catalog', worker: 'Implemented', review }[role]
+    emit({ type: 'system', subtype: 'init', model: 'claude-' + model + '-5-6' })
+    if (role === 'scope') {
+      emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', id: 'read-1', input: 'private path' }] } })
+      emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read-1', content: 'private output' }] } })
+    }
+    emit({ type: 'result', subtype: 'success', is_error: false, result, usage: { input_tokens: 8, output_tokens: 2 } })
+  })
+}
+`)
+  const result = crew('request', config, 'claude-route', 'Update catalog', '--allow-auto')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(rows('claude-route')[0].status, 'review')
+  const calls = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.deepEqual(calls, [
+    { role: 'scope', model: 'sonnet', readOnly: true },
+    { role: 'plan', model: 'sonnet', readOnly: true },
+    { role: 'worker', model: 'sonnet', readOnly: false },
+    { role: 'review', model: 'opus', readOnly: true },
+  ])
+  const requestText = readFileSync(join(root, '.git/crew-requests/claude-route/state.json'), 'utf8')
+  const request = JSON.parse(requestText)
+  assert.equal(request.usage.input, 8)
+  assert.deepEqual(request.scopeTools, [{ name: 'Read', status: 'ok' }])
+  assert.doesNotMatch(requestText, /private path|private output/)
+  const directory = join(root, '.git/crew-runs')
+  assert.deepEqual(requestUsage(directory, 'claude-route').map(({ provider, model }) => [provider, model]),
+    [['claude', 'claude-sonnet-5-6']])
+  assert.deepEqual(usageAttempts(directory, 'claude-route').map(({ provider, model }) => [provider, model]),
+    [['claude', 'claude-sonnet-5-6'], ['claude', 'claude-sonnet-5-6'], ['claude', 'claude-opus-5-6']])
+  assert.deepEqual(agents(), [])
+  writeFileSync(trace + '.bad-review', '')
+  const invalid = crew('request', config, 'invalid-claude-review', 'Update catalog', '--allow-auto')
+  assert.equal(invalid.status, 1)
+  assert.deepEqual(agents(), [])
+})
+
+test('Claude review evidence distinguishes staged changes and working deletions, rejecting incomplete diffs', t => {
+  const { root, git } = fixture(t)
+  rmSync(join(root, 'private.env'))
+  const files = ['src/catalogo.js']
+  const workspace = { cwd: root, branch: 'main', base: git('rev-parse', 'HEAD') }
+  const path = join(root, files[0])
+  writeFileSync(path, 'staged version\n')
+  git('add', '--', files[0])
+  rmSync(path)
+  const checked = captureCandidate(workspace)
+  const unchanged = () => captureCandidate(workspace).candidate.digest === checked.candidate.digest
+  const [diff] = JSON.parse(reviewDiff(workspace, checked, files, unchanged))
+  assert.match(diff.staged, /-base[\s\S]*\+staged version/)
+  assert.match(diff.worktree, /deleted file[\s\S]*-base/)
+  assert.equal(diff.modes.worktree, null)
+  assert.throws(() => reviewDiff(workspace, checked, [], unchanged), /diff completo/)
+  writeFileSync(path, 'a\n'.repeat(25_000))
+  const changed = captureCandidate(workspace)
+  assert.throws(() => reviewDiff(workspace, changed, files, () => true), /diff completo/)
 })
 
 for (const [name, compressContext, providerMode, context, attempts] of [

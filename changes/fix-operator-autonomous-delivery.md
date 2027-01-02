@@ -1,0 +1,6 @@
+- The [operator](docs/operator-chat.md#following-a-delivery) follows an authorized development request through a durable flow, waits for the same run and verifies the delivery, including an authorized local commit.
+- Owners of single-repository projects can opt into automatic plan approval for [Factory development stages](docs/flows.md#running-a-stage-with-crew-factory). Manual approval remains the default. Review and publication controls still apply.
+- Factory can use a local Claude.ai subscription for read-only scope, planning and review. Each role defaults to Codex. Pull request review still requires Codex.
+- Single-repository owners can [restrict Global to Factory delivery](docs/flows.md#restricted-factory-delivery). The operator can inspect the project, follow an authorized flow and request a verified local commit without direct edits, shell access or push.
+- The [restricted operator](docs/operator-chat.md#restricted-factory-delivery) sees the available stages, roles and prompt size limit. The commit receipt records the Factory review and count of passed checks for the delivered tree.
+- [Factory](factory/README.md) guides planners and developers to check that changes and reversals leave records with similar keys untouched.

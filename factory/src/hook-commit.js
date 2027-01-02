@@ -75,8 +75,11 @@ function createRepository(root, cwd, directory, head) {
   if (setting(cwd, 'core.hooksPath') === undefined) config('core.hooksPath', join(common, 'hooks'))
 }
 
-function hasHook(cwd) {
-  return ['pre-commit', 'commit-msg'].some(name => {
+function hasHook(cwd, localDelivery) {
+  // Publication still requires a hook that enforces its existing approval contract.
+  const hooks = ['pre-commit', 'commit-msg']
+  if (localDelivery === true) hooks.push('prepare-commit-msg', 'post-commit')
+  return hooks.some(name => {
     try {
       accessSync(git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/' + name]), constants.X_OK)
       return true
@@ -146,9 +149,10 @@ function restoreHint(at, cwd, tree) {
 // Commits the reviewed tree on the validated head in a repository of its own, so that
 // no branch, index or configuration of the person moves. The files are the ones of the
 // run, where the checks left their dependencies.
-export async function commitWithHooks({ root, workspace, expected, head, title, run, control, limit = hookLimit }) {
+export async function commitWithHooks({ root, workspace, expected, head, title, run, control, limit = hookLimit, localDelivery = false }) {
   const { cwd } = workspace
-  if (!hasHook(cwd)) {
+  if (!hasHook(cwd, localDelivery)) {
+    if (localDelivery === true) throw new Error('No hay hooks de commit ejecutables para la entrega local.')
     throw new Error('commitHooks está activo y no hay hooks pre-commit ni commit-msg ejecutables. ' +
       'No se publicó nada: configura los hooks del repositorio (core.hooksPath).')
   }

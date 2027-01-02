@@ -15,9 +15,9 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 }
 ```
 
-Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Do not repeat role or Crew rules in an instruction: every stage already gets them, and a copy is paid for again on every attempt. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
+Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Valid roles come from `.crew/agents/` (with Crew's supplied `designer` role available when an extended template uses it); a status must be configured in the project's workflow. Instructions are worker context, never shell commands interpreted by the flow engine. Do not repeat role or Crew rules in an instruction: every stage already gets them, and a copy is paid for again on every attempt. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
 
-Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (see [model and effort](#model-and-effort)). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 UTF-8 bytes and optional `model` (see [model and effort](#model-and-effort)). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
 
 ## Model and effort
 
@@ -75,7 +75,7 @@ A returned review that starts a new conversation on a normal advance, such as af
 
 The worker receives the task, its stage instruction, the plan of a [plan stage](#a-plan-stage) that ran before it and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
 
-Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
+Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state. The valid flow states are `starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked` and `completed`. `status` in a saved stage is a configured workflow status; `agent` is a configured project development role. The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
@@ -217,7 +217,7 @@ A code stage can hand its work to [Crew Factory](../factory/README.md), the deve
 
 `engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and it runs through the generic adapter or a validated Etendo ticket checkout. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
 
-The project needs Git, with the workspace as the root of the repository, the `codex` command signed in, and `.crew/factory.json` with the files Factory may change and the checks it must pass:
+The project needs Git, with the workspace as the root of the repository, and signed-in CLIs for the configured providers. Codex is the default. Put the files Factory may change and the checks it must pass in `.crew/factory.json`.
 
 ```json
 {
@@ -228,6 +228,10 @@ The project needs Git, with the workspace as the root of the repository, the `co
   }
 }
 ```
+
+For a generic single-repository development stage, the owner can add `"planApproval":"automatic"` beside `task` in this private file. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch. This setting applies only to the plan. Scope, checks, review, later approvals and publication authority stay in force. Repository-specific stages and pull request checks do not inherit it. A prompt or MCP request cannot set it.
+
+To use a local Claude.ai subscription for read-only work, set `task.workflow.planner` or `task.workflow.reviewer` to `{"provider":"claude","model":"sonnet"}`. The other accepted aliases are `opus` and `haiku`. The planner also proposes the scope. Each omitted role keeps Codex. A pull request still requires a Codex reviewer to inspect the full Git diff. Configure the worker independently.
 
 The checks run as normal processes, with network and the person's environment, including their package registry credentials. Factory works in a fresh worktree without `node_modules`, so a project with dependencies needs an install check before the ones that use them, such as `["npm","ci","--prefer-offline"]`. A check with `--offline` blocks the stage before any agent runs: it fails as soon as a needed package version is missing from the cache. A check that fails with npm's own dependency, network or authentication error pauses the stage without another worker attempt: fix the environment and press **Reanudar** to repeat the checks on the same change. See [environment failures](../factory/README.md#fallos-del-entorno).
 
@@ -241,7 +245,7 @@ request starts. The Factory rules and the approved task scope still apply.
 
 Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
 in `.crew/factory.json`. The override applies to new attempts of that ticket.
-Other requests still require a person to approve the plan. The task shows the
+Other tickets still require a person to approve the plan. The task shows the
 plan in Markdown in both modes.
 
 Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
@@ -306,6 +310,16 @@ Factory starts from the workspace as it is, including uncommitted changes to tra
 Limits: with a strict policy, the stage supplies only the `summary` and `tests` evidence, and a stage that requires more blocks before any agent runs. A stage process that stops while it works, such as after a restart, blocks the flow, and its retry starts a new request. The Factory branch and worktree of each request remain in the repository. **Costos** does not include Factory usage, which the card shows.
 
 The Factory CLI, tests and documentation live in [`factory/`](../factory/README.md). The Framework release packages the CLI directly from this repository. Run `npm run test:factory` for Factory tests or `npm --prefix factory run package -- <directory>` from a clean checkout to build the standalone Factory CLI.
+
+### Restricted Factory delivery
+
+To require Factory for direct requests to the [global operator](operator-chat.md#restricted-factory-delivery), add `"operatorDelivery":{"engine":"factory","commit":"local"}` beside `task` in the project's private `.crew/factory.json`. This grants permission for a verified local commit. It leaves plan approval and all other project gates in place. The operator cannot grant itself this permission. Omit the field to keep the default operator.
+
+Use a single-repository development policy with checks. Keep `.crew` and the policy file owned by the current user and protected from group and other writes. Crew rejects linked files and invalid options. Only a direct Global turn can select this delivery route. Factory checks still run with their configured process permissions.
+
+The operator can reuse a compatible template or create one with `crew_save_flow` in `create` mode. The first stage must use `engine:"factory"`. Each stage accepts `status`, `agent`, `engine` and an optional `instruction`. A later `local` stage must have an owner-configured `localStages` command identical to an entry in `task.checks`. Existing templates must explicitly disable completion roles with `"after":[]`. Creation through this restricted tool defaults to that empty list.
+
+The operator starts the selected version once, waits for its run ID, then calls `crew_commit_flow` with that same task and run ID. A blocked flow, a missing review or failed checks prevent delivery. The local commit receipt verifies the owner opt-in, completed Dagu run, Factory review approval, recorded successful checks and the exact applied candidate. It uses those recorded checks, so the operator does not ask the user to run them again. The operator has no command for bypassing the gate or pushing the result.
 
 ### Validating an existing pull request
 
@@ -548,7 +562,7 @@ The route has the same same-origin check as a manual retry, so it keeps out agen
 
 ## Etendo operator recovery
 
-Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project contains only legacy runs. An authorized new task uses `crew_start_flow` once. Follow the returned ID through the same view. Leave scheduler activation and approval decisions to the owner.
+Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project contains only legacy runs. An authorized new task uses `crew_start_flow` once. Follow its `runId` with [`crew_wait_flow`](operator-chat.md#mcp-tools) and inspect the same view when intervention is needed. Leave scheduler activation and approval decisions to the owner.
 
 Etendo operator turns expose the installed project CLI as `crew` when its entry and directories can be verified. This is scoped to the turn. Use the Crew MCP tools for flow operations. The server and runner revisions are available under `runnerVersion`.
 

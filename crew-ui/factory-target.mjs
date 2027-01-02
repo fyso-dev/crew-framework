@@ -48,8 +48,11 @@ export async function factoryPolicy(state, repository, ticket, {pullRequest = fa
   if (Object.hasOwn(policy.task,'delivery'))
     throw Error('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
   requireOnlineChecks(policy.task,repository)
-  const approval = repository === undefined || !ticket || !Object.hasOwn(config.ticketOverrides ?? {},ticket)
-    ? undefined : config.ticketOverrides[ticket]?.planApproval
+  // Only the owner's top-level development policy can preauthorize a generic plan.
+  // Never inherit that choice for a pull request or a repository-specific task.
+  const projectApproval = repository === undefined && !pullRequest ? config.planApproval : undefined
+  const approval = repository !== undefined && ticket && Object.hasOwn(config.ticketOverrides ?? {},ticket)
+    ? config.ticketOverrides[ticket]?.planApproval : projectApproval
   if (approval !== undefined && !['automatic','manual'].includes(approval))
     throw Error('planApproval debe ser automatic o manual en .crew/factory.json.')
   policy.task.workflow = {...policy.task.workflow,mode:approval === 'automatic' ? 'auto' : 'supervised'}

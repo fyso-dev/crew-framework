@@ -525,6 +525,34 @@ test('with commitHooks nothing is published when the hooks fail, change the comm
   }
 })
 
+for (const name of ['prepare-commit-msg', 'post-commit']) {
+  test('a lone ' + name + ' hook runs for local delivery and cannot authorize publication', async t => {
+    const f = hooked(t, { [name]: 'echo ran > "$FLOW_TEST/' + name + '"\n' })
+    const { workspace } = f.state()
+    f.git('config', 'user.name', 'Test')
+    f.git('config', 'user.email', 'test@example.test')
+    writeFileSync(join(workspace.cwd, 'app.txt'), 'fixed')
+    const previous = process.env.FLOW_TEST
+    process.env.FLOW_TEST = f.temp
+    t.after(() => {
+      if (previous === undefined) delete process.env.FLOW_TEST
+      else process.env.FLOW_TEST = previous
+    })
+    const options = {
+      root: f.root, workspace, expected: captureDeliveryCandidate(f.root, workspace), head: workspace.base,
+      title: 'Local delivery', run: 'pr', control: { signal: new AbortController().signal, setGroup() {} },
+    }
+    await assert.rejects(commitWithHooks(options), /no hay hooks/)
+    assert.equal(f.exists(name), false)
+    const { sha } = await commitWithHooks({ ...options, localDelivery: true })
+    assert.equal(readFileSync(join(f.temp, name), 'utf8'), 'ran\n')
+    assert.equal(f.git('rev-parse', sha + '^{tree}'), options.expected.candidate.tree)
+    assert.equal(f.git('rev-parse', sha + '^'), workspace.base)
+    assert.equal(f.pushes(), 0)
+    assert.deepEqual(privateRepositories(f), [])
+  })
+}
+
 // Waits forever the first time, in a child of its own as a test runner would.
 const stuck = { 'pre-commit': '[ -f "$FLOW_TEST/sleeper" ] && exit 0\nsleep 300 &\necho $! > "$FLOW_TEST/sleeper"\nwait\n' }
 

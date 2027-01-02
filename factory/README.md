@@ -93,11 +93,22 @@ Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar e
 }
 ```
 
-`criteria` debe contener al menos un criterio de aceptación no vacío. Podés elegir el proveedor y el modelo en `workflow.worker`. El worker usa Codex con `gpt-6-luna` por defecto, o `sonnet` si elegís Claude. Podés seleccionar explícitamente un modelo admitido de la tabla. El workflow fija Codex con `gpt-6.2-sol` y solo lectura para planificación y revisión.
+`criteria` debe contener al menos un criterio de aceptación no vacío. Podés elegir el proveedor y el modelo en `workflow.worker`. El worker usa Codex con `gpt-6-luna` por defecto, o `sonnet` si elegís Claude. Podés seleccionar explícitamente un modelo admitido de la tabla. Por defecto, la propuesta de alcance, la planificación y la revisión usan Codex con `gpt-6.2-sol` en solo lectura.
+
+Podés configurar `"planner": { "provider": "claude", "model": "sonnet" }` y
+`"reviewer": { "provider": "claude", "model": "opus" }` dentro de `workflow`.
+Cada campo acepta solo `provider` y un alias explícito (`sonnet`, `opus`
+o `haiku`). `planner` también selecciona el proveedor de la propuesta de
+alcance en `crew request`. Ambos roles de Claude usan la suscripción local
+y tienen acceso a `Read`, `Glob` y `Grep`. Un fallo de Claude queda
+registrado en el rol elegido y se retoma con ese proveedor. La revisión de
+pull requests requiere el revisor predeterminado con acceso al diff Git.
 
 Crew pide elegir los tests por riesgo. El plan indica qué comportamientos probar y qué falla detectaría cada test. El worker prioriza los flujos completos y quita los tests propios que ya cubre uno más amplio. El revisor puede pedir cambios si falta probar algo importante o si un test nuevo es claramente redundante. Las reglas más estrictas del repositorio y los criterios de aceptación tienen prioridad.
 
-Después de que pasan todos los controles, Crew abre una sesión nueva de Sol en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
+Cuando una operación modifica registros según una clave, el planificador y el worker reciben una guía para probar el aislamiento. Usan valores distintos en registros que difieren en un único componente de la clave. Después del cambio y de su reversión, si corresponde, comprueban el resultado esperado y que los demás registros conserven sus valores.
+
+Después de que pasan todos los controles, Crew abre una sesión nueva del revisor configurado en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
 
 Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew inicia otro turno con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
 
@@ -109,7 +120,7 @@ Si la salida de un control que falla en un workflow trae la línea de error de n
 
 Corregí el entorno (red, credenciales o caché de npm) y usá `crew resume <id>`. Si el candidato no cambió, Crew repite los controles sin lanzar el worker, incluso con `maxAttempts` agotado. Si cambió, retoma como cualquier otra pausa y necesita un intento disponible. Con bloques, repite el control del bloque afectado. En una reparación de CI usá `crew repair <id>`, que repite los controles solo si el candidato no cambió. Si el fallo aparece al verificar una entrega, la publicación queda en `blocked` con el mismo diagnóstico y se reintenta con `crew publish <id>`.
 
-La planificación, la propuesta de alcance y la revisión corren en solo lectura, así que Crew puede repetirlas cuando el proveedor termina el turno sin respuesta. `codex exec --json` solo entrega el mensaje del error, sin un código: ante un mensaje de conexión, tiempo agotado, capacidad o un estado 5xx, Crew repite el turno hasta completar tres intentos, con esperas de 5 y 10 segundos (`CREW_PROVIDER_RETRY_MS` cambia la primera). Ante cualquier otro, como autenticación, cuota, un pedido inválido o un corte por el filtro de contenido, no lo repite. En ambos casos la ejecución queda en pausa con `provider-error` y muestra el mensaje del proveedor, sin credenciales y recortado. `crew resume <id>`, o **Reanudar** en el panel, repite esa etapa: una revisión usa el mismo candidato, sin repetir los controles ni lanzar un worker, y si el candidato cambió vuelven a correr primero los controles. En una reparación de CI usá `crew repair <id>`. Los turnos de implementación no cambian.
+La planificación, la propuesta de alcance y la revisión corren en solo lectura, así que Crew puede repetirlas cuando el proveedor termina el turno sin respuesta. `codex exec --json` solo entrega el mensaje del error, sin un código: ante un mensaje de conexión, tiempo agotado, capacidad o un estado 5xx, Crew repite el turno hasta completar tres intentos, con esperas de 5 y 10 segundos (`CREW_PROVIDER_RETRY_MS` cambia la primera). Ante cualquier otro, como autenticación, cuota, un pedido inválido o un corte por el filtro de contenido, no lo repite. Cuando no se obtiene una respuesta, la ejecución queda en pausa con `provider-error` y muestra el mensaje del proveedor, sin credenciales y recortado. `crew resume <id>`, o **Reanudar** en el panel, repite esa etapa: una revisión usa el mismo candidato, sin repetir los controles ni lanzar un worker, y si el candidato cambió vuelven a correr primero los controles. En una reparación de CI usá `crew repair <id>`. Los turnos de implementación no cambian.
 
 Los controles que instalan dependencias no deben usar `--offline`: cuando falta un paquete en la caché local, por ejemplo después de subir una versión, `npm ci --offline` falla con `ENOTCACHED`. Usá `npm ci --prefer-offline`.
 
@@ -802,8 +813,9 @@ de verificación siguen llegando íntegros a cada rol que los usa.
 
 Un pedido fallido o interrumpido antes de crear la tarea se puede repetir
 con el mismo ID. Puede haber hasta tres
-pedidos en curso o esperando aprobación. La propuesta usa Codex y su consumo queda
-guardado con el pedido: lo muestra `crew requests <id>`, pero `crew usage` todavía no lo suma.
+pedidos en curso o esperando aprobación. El consumo de la propuesta queda
+guardado con el pedido y su proveedor. `crew requests <id>` muestra ese consumo.
+`crew usage` resume el plan, la implementación y la revisión.
 
 ### Desde otra interfaz
 

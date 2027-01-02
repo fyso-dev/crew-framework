@@ -1,5 +1,6 @@
 import { isClaudeReportedModel, recordUsage } from './usage.js'
 import { runAgentProcess, taskPrompt } from './agent-process.js'
+import { ProviderError } from './provider-error.js'
 
 import { spawnGroup } from './process-group.js'
 
@@ -55,6 +56,95 @@ async function requireSubscription(cwd, env, control) {
   }
 }
 
+function readOnlyEnvironment() {
+  const env = subscriptionEnvironment()
+  for (const key of Object.keys(env)) {
+    if (key === 'CLAUDE_CONFIG_DIR' || key.startsWith('CREW_') ||
+        /(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|ACCESS[_-]?KEY)/i.test(key)) delete env[key]
+  }
+  return env
+}
+
+const readOnlyTools = new Set(['Read', 'Glob', 'Grep', 'Edit', 'Write'])
+
+function toolTracker(log, role) {
+  const calls = new Map()
+  function flush(id, status) {
+    const name = calls.get(id)
+    if (!name) return
+    calls.delete(id)
+    log({ type: 'tool', provider: 'claude', role, name, status })
+  }
+  return {
+    event(event) {
+      const content = Array.isArray(event.message?.content) ? event.message.content : []
+      if (event.type === 'assistant') for (const item of content) {
+        if (item?.type === 'tool_use' && typeof item.id === 'string' && readOnlyTools.has(item.name) && calls.size < 1000) {
+          calls.set(item.id, item.name)
+        }
+      }
+      if (event.type === 'user') for (const item of content) {
+        if (item?.type === 'tool_result' && typeof item.tool_use_id === 'string') {
+          flush(item.tool_use_id, item.is_error === true ? 'error' : 'ok')
+        }
+      }
+    },
+    finish() {
+      for (const id of calls.keys()) flush(id, 'unknown')
+    },
+  }
+}
+
+export async function claudeReadOnly({ cwd, model, prompt, control, log, role }) {
+  const roles = new Set(['scope', 'proposal', 'plan', 'review'])
+  if (typeof cwd !== 'string' || !cwd || typeof prompt !== 'string' || !prompt.trim() ||
+      prompt.length > 128_000 || !['sonnet', 'opus', 'haiku'].includes(model) || !roles.has(role) || typeof log !== 'function') {
+    throw new Error('Solicitud de lectura de Claude inválida')
+  }
+  const env = readOnlyEnvironment()
+  await requireSubscription(cwd, env, control)
+  const args = [
+    ...restrictions, '--print', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', 'plan', '--permission-prompts', 'none',
+    '--no-session-persistence', '--no-chrome', '--tools', 'Read,Glob,Grep',
+    '--disallowed-tools', 'mcp__*', '--model', model,
+  ]
+  const tools = toolTracker(log, role)
+  let completed = false
+  let response = ''
+  try {
+    await runAgentProcess({
+      command: 'claude', name: 'Claude', args, cwd, env, control, prompt,
+      onEvent(event) {
+        tools.event(event)
+        if (event.type === 'system' && event.subtype === 'init') {
+          const reportedModel = isClaudeReportedModel(event.model) ? event.model : undefined
+          log({ type: 'activity', role, provider: 'claude', message: 'Claude inició el turno' + (reportedModel ? ' · ' + reportedModel : ''), reportedModel })
+        }
+        if (event.type !== 'result') return
+        if (completed) throw new ProviderError('Claude informó resultados finales contradictorios')
+        recordUsage(log, 'claude', event)
+        if (event.subtype !== 'success' || event.is_error !== false) {
+          throw new ProviderError('Claude informó que falló el turno')
+        }
+        if (typeof event.result !== 'string' || !event.result.trim()) {
+          throw new ProviderError('Claude finalizó sin entregar una respuesta')
+        }
+        response = event.result.trim()
+        completed = true
+      },
+    })
+  } catch (error) {
+    if (error instanceof ProviderError) throw error
+    if (error?.exited) throw new ProviderError('No se pudo completar el turno de Claude')
+    throw error
+  } finally {
+    tools.finish()
+  }
+  if (!completed || !response) throw new ProviderError('Claude finalizó sin entregar una respuesta')
+  return response
+}
+
 export async function claude({ cwd, task, log, control, reservation }) {
   const env = subscriptionEnvironment()
   await requireSubscription(cwd, env, control)
@@ -65,30 +155,36 @@ export async function claude({ cwd, task, log, control, reservation }) {
     '--disallowed-tools', 'mcp__*', '--model', task.model,
   ]
   let completed = false
-  await runAgentProcess({
-    command: 'claude', name: 'Claude', args, cwd, env, control, reservation, prompt: taskPrompt(task),
-    onEvent(event) {
-      if (event.type === 'system' && event.subtype === 'init') {
-        const reportedModel = isClaudeReportedModel(event.model) ? event.model : undefined
-        log({
-          type: 'activity',
-          message: 'Claude inició la tarea' + (reportedModel ? ' · ' + reportedModel : ''),
-          reportedModel,
-        })
-      }
-      if (event.type === 'assistant' && Array.isArray(event.message?.content) &&
-          event.message.content.some(item => item.type === 'tool_use' && ['Edit', 'Write'].includes(item.name))) {
-        log({ type: 'activity', message: 'Claude está editando archivos' })
-      }
-      if (event.type === 'result') {
-        if (!completed) recordUsage(log, 'claude', event)
-        if (event.subtype !== 'success' || event.is_error !== false) {
-          throw new Error('Claude informó que falló la tarea')
+  const tools = toolTracker(log, 'worker')
+  try {
+    await runAgentProcess({
+      command: 'claude', name: 'Claude', args, cwd, env, control, reservation, prompt: taskPrompt(task),
+      onEvent(event) {
+        tools.event(event)
+        if (event.type === 'system' && event.subtype === 'init') {
+          const reportedModel = isClaudeReportedModel(event.model) ? event.model : undefined
+          log({
+            type: 'activity',
+            message: 'Claude inició la tarea' + (reportedModel ? ' · ' + reportedModel : ''),
+            reportedModel,
+          })
         }
-        completed = true
-      }
-    },
-  })
+        if (event.type === 'assistant' && Array.isArray(event.message?.content) &&
+            event.message.content.some(item => item.type === 'tool_use' && ['Edit', 'Write'].includes(item.name))) {
+          log({ type: 'activity', message: 'Claude está editando archivos' })
+        }
+        if (event.type === 'result') {
+          if (!completed) recordUsage(log, 'claude', event)
+          if (event.subtype !== 'success' || event.is_error !== false) {
+            throw new Error('Claude informó que falló la tarea')
+          }
+          completed = true
+        }
+      },
+    })
+  } finally {
+    tools.finish()
+  }
   if (!completed) throw new Error('Claude finalizó sin confirmar la tarea')
   log({ type: 'activity', message: 'Claude terminó la tarea' })
 }

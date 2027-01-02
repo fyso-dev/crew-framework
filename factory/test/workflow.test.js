@@ -253,6 +253,14 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.equal(readFileSync(app, 'utf8'), 'implemented')
   const [planner, worker, reviewer] = calls()
   for (const { prompt } of [planner, worker, reviewer]) assert.match(prompt, /Choose tests by risk/)
+  const keyCoverage = /use distinguishable values for the target and nearby records that differ in only one key dimension at a time/
+  const mutationCoverage = /After a mutation and any applicable reversal, verify the target outcome and that out-of-scope records stay unchanged/
+  for (const { prompt } of [planner, worker]) {
+    assert.match(prompt, keyCoverage)
+    assert.match(prompt, mutationCoverage)
+  }
+  assert.doesNotMatch(reviewer.prompt, keyCoverage)
+  assert.doesNotMatch(reviewer.prompt, mutationCoverage)
   assert.match(reviewer.prompt, /Name the test that already covers it/)
   assert.equal(worker.cwd, cwd)
   assert.ok(worker.args.includes('workspace-write'))
@@ -530,7 +538,9 @@ test('rejects invalid workflow contracts before preparing the worktree', t => {
     [{ worker: { provider: 'astra' } }, /Proveedor inválido/],
     [{ worker: { model: 'gpt-6-astra' } }, /Modelo de Codex inválido/],
     [{ worker: { network: 'yes' } }, /workflow\.worker\.network debe ser booleano/],
-    [{ planner: { model: 'gpt-6-luna' } }, /Configuración inválida en workflow/],
+    [{ planner: { model: 'gpt-6-luna' } }, /workflow\.planner requiere provider claude/],
+    [{ reviewer: { provider: 'claude', model: 'opus', network: true } }, /Configuración inválida en workflow\.reviewer/],
+    [{ reviewer: { provider: 'claude', model: 'latest' } }, /Modelo de Claude inválido/],
     [{ maxAttempts: 0 }, /workflow\.maxAttempts/],
     [{ maxAttempts: 6 }, /workflow\.maxAttempts/],
   ]

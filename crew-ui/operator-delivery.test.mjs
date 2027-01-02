@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {chmod,mkdir,mkdtemp,readFile,realpath,rename,rm,symlink,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {createHandler} from './mcp-crew.mjs'
+import {area,runOperatorJobTurn,writeJson} from './operator.mjs'
+import {checkDeliveryFlow,operatorDelivery} from './operator-delivery.mjs'
+import {deliveryChoices} from './flows.mjs'
+import {workflow} from './task-status.mjs'
+
+const mandate = {engine:'factory',commit:'local'}
+const policy = {operatorDelivery:mandate,task:{
+  scope:{allow:['src/**'],protected:['tests/**']},checks:[['node','verify.mjs']],
+}}
+const dev = {agent:'developer',status:'dev',engine:'factory'}
+
+async function project(t) {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-delivery-')))
+  t.after(()=>rm(workspace,{recursive:true,force:true}))
+  const state = join(workspace,'.crew')
+  await mkdir(area(state),{recursive:true})
+  return {workspace,state,path:join(state,'factory.json')}
+}
+
+test('local delivery is an exact owner opt-in and fails closed for unsafe files',async t=>{
+  const {state,path} = await project(t)
+  assert.equal(await operatorDelivery(state),null)
+  await writeJson(path,{task:policy.task})
+  assert.equal(await operatorDelivery(state),null)
+  for (const opt of [null,true,{...mandate,commit:'push'},{...mandate,bypass:true}]) {
+    await writeJson(path,{operatorDelivery:opt})
+    await assert.rejects(operatorDelivery(state),/operatorDelivery/)
+  }
+  await writeJson(path,policy)
+  assert.deepEqual(await operatorDelivery(state),mandate)
+  await chmod(path,0o666)
+  await assert.rejects(operatorDelivery(state),/operatorDelivery/)
+  await chmod(path,0o600)
+  await rename(path,path+'.real')
+  await symlink(path+'.real',path)
+  await assert.rejects(operatorDelivery(state),/operatorDelivery/)
+})
+
+test('only owner-configured Factory checks may follow the Factory stage',async t=>{
+  const {state,path} = await project(t)
+  await writeJson(path,policy)
+  const local = {status:'qa',agent:'qa',engine:'local'}
+  const check = steps => checkDeliveryFlow(state,{steps,after:[]})
+  const command = argv => writeJson(join(state,'workflow.json'),{localStages:{qa:argv}})
+  await command(['node','different.mjs'])
+  await assert.rejects(check([dev,local]),/configured/)
+  await command(policy.task.checks[0])
+  await check([dev,local])
+  const saved = {steps:[dev,local],after:[]}
+  await checkDeliveryFlow(state,saved,{qa:policy.task.checks[0]})
+  await assert.rejects(checkDeliveryFlow(state,saved,{qa:['node','other.mjs']}),/configured/)
+  await assert.rejects(checkDeliveryFlow(state,saved,{}),/configured/)
+  await assert.rejects(check([local,dev]),/first/)
+  await assert.rejects(check([dev,{...local,plan:true}]),/only/)
+  await assert.rejects(check([dev,{...local,fallback:true}]),/only/)
+  await assert.rejects(check([dev,{...dev,engine:undefined}]),/configured/)
+  await assert.rejects(checkDeliveryFlow(state,{steps:[dev],after:['token-saver']}),/after/)
+  await writeJson(path,{operatorDelivery:mandate,task:{files:['src/app.js'],checks:policy.task.checks}})
+  await assert.rejects(check([dev]),/task\.scope/)
+})
+
+test('a launch marker alone never grants delivery to other MCP roles or an unproven PID',async t=>{
+  const {workspace,state,path} = await project(t)
+  await writeJson(path,policy)
+  for (const extra of [{},{etendo:true},{mode:'steward'},{mode:'flow',ticket:'job'},{scope:'thread'}]) {
+    const env = {CREW_MCP_OPERATOR_DELIVERY:'factory',CREW_MCP_OPERATOR_SCOPE:extra.scope ?? 'global'}
+    const handle = createHandler({workspace,state,env,...extra})
+    assert.deepEqual((await handle({id:1,method:'tools/list'})).result.tools,[])
+    for (const name of ['crew_commit_flow','crew_save_flow','crew_ask_thread'])
+      assert.equal((await handle({id:2,method:'tools/call',params:{name}})).result.isError,true)
+  }
+})
+
+test('delivery stage choices reflect the current workflow and installed roles',async t=>{
+  const {workspace,state} = await project(t)
+  for (const role of ['developer','reviewer','supervisor','operator']) await writeJson(join(state,'agents',role+'.md'),{})
+  const {stages} = await deliveryChoices(workspace,workflow({
+    labels:{dev:'Build',review:'Review',missing:'Missing role',merge:'Merge',blocked:'Blocked',done:'Done'},
+    roles:{review:'reviewer',missing:'unavailable'},flowPolicy:{strict:true},
+  }))
+  assert.deepEqual(stages,{dev:['developer','reviewer'],review:['reviewer']})
+})
+
+test('the native global CLI receives only reads and calls the real restricted MCP over stdio',async t=>{
+  const {workspace,state,path} = await project(t)
+  const cli = join(workspace,'provider.cjs')
+  const job = {id:randomUUID(),scope:'global',sessionId:randomUUID(),thread:randomUUID(),text:'Deliver'}
+  const env = {PATH:process.env.PATH,HOME:workspace,CREW_CLAUDE_BIN:cli}
+  const context = []
+  await writeJson(path,policy)
+  for (const role of ['developer','tester','supervisor']) await writeJson(join(state,'agents',role+'.md'),{})
+  await writeJson(join(state,'workflow.json'),{
+    labels:{build:'Develop',proof:'Verify',unused:'Other',done:'Finished'},
+    roles:{build:'developer',proof:'tester'},transitions:{unset:['build'],build:['proof']},
+    localStages:{proof:policy.task.checks[0]},flowPolicy:{allowedPaths:[['build','proof']]},
+  })
+  // No scheduler, Dagu service, model or external call. Only persist the pending launch.
+  await writeJson(join(state,'scheduler','engine.json'),{kind:'external'})
+  await writeJson(join(state,'flows.json'),{unsafe:[dev]})
+  const save = {flow:'delivery',mode:'create',steps:[
+    {...dev,status:'build'},{agent:'tester',status:'proof',engine:'local'},
+  ]}
+  const start = {flow:'delivery',task:'test-work',prompt:'Deliver'}
+  const probes = [
+    ['crew_ask_thread'],['crew_start_project_session'],['human_action_propose'],['crew_schedule_new'],
+    ['crew_commit_flow',{task:start.task,runId:randomUUID(),files:['extra']}],
+    ['crew_save_flow',{...save,mode:'update'}],['crew_save_flow',{...save,after:['token-saver']}],
+    ['crew_save_flow',{...save,steps:[{status:'dev',agent:'developer'}]}],
+    ['crew_start_flow',{...start,flow:'unsafe'}],['crew_start_flow',{...start,model:'different'}],
+    ['crew_save_flow',{...save,steps:[dev]}],['crew_save_flow',save],
+    ['crew_start_flow',{...start,prompt:'é'.repeat(917)+'x'}],['crew_start_flow',start],
+    ['ui_snapshot',{view:'flows'}],['ui_snapshot',{task:start.task}],['ui_snapshot',{}],
+  ]
+  await writeJson(join(workspace,'calls.json'),probes)
+  await writeFile(cli,`#!${process.execPath}
+const fs = require('node:fs'), args = process.argv
+const flag = key => args[args.indexOf(key)+1]
+const crew = JSON.parse(fs.readFileSync(flag('--mcp-config'))).mcpServers.crew
+const calls = require('./calls.json').map(([name,params],i)=>({id:i+1,method:'tools/call',params:{name,arguments:params}}))
+const lines = [{id:0,method:'tools/list'},...calls].map(row=>JSON.stringify(row)).join('\\n')+'\\n'
+const probe = () => require('node:child_process').execFileSync(crew.command,crew.args,
+  {input:lines,env:{...process.env,...crew.env},encoding:'utf8'}).trim().split('\\n').map(row=>JSON.parse(row).result)
+const results = probe()
+fs.unlinkSync('.crew/factory.json')
+const revoked = probe()
+fs.writeFileSync('seen.json',JSON.stringify({args,results,revoked,search:process.env.ENABLE_TOOL_SEARCH}))
+console.log(JSON.stringify({type:'result',session_id:flag('--session-id'),result:'done'}))
+`,{mode:0o700})
+  const onSpawn = (child,started)=>writeJson(join(area(state),'jobs.json'),{workspace,sessions:[job.sessionId],jobs:[
+    {...job,pid:child.pid,started,status:'running',spawned:true,at:Date.now(),tools:[]},
+  ]})
+  const run = extra => runOperatorJobTurn({workspace,state,job:{...job,...extra},env,context,onSpawn})
+  await assert.rejects(run({scheduled:true}),/direct global/)
+  await run()
+  const {args,results,revoked,search} = JSON.parse(await readFile(join(workspace,'seen.json')))
+  const flag = name => args[args.indexOf(name)+1]
+  assert.equal(flag('--tools'),'Read,Glob,Grep')
+  assert.equal(flag('--permission-mode'),'dontAsk')
+  assert.equal(flag('--permission-prompts'),'none')
+  assert.ok(args.includes('--strict-mcp-config') && args.includes('--restricted'))
+  assert.ok(!args.includes('--dangerously-skip-permissions'))
+  assert.equal(search,'false')
+  assert.match(flag('--append-system-prompt'),/Only Read, Glob, Grep.*crew_commit_flow/s)
+  const names = ['crew_status','ui_snapshot','crew_save_flow','crew_start_flow','crew_wait_flow','crew_commit_flow']
+  assert.deepEqual(flag('--allowedTools').split(','),['Read','Glob','Grep',...names.map(name=>'mcp__crew__'+name)])
+  assert.deepEqual(results[0].tools.map(tool=>tool.name).sort(),names.sort())
+  const tool = name => results[0].tools.find(item=>item.name===name)
+  const step = tool('crew_save_flow').inputSchema.properties.steps.items.properties
+  assert.deepEqual(step.status.enum,['build','proof'])
+  assert.deepEqual(step.agent.enum,['developer','tester'])
+  assert.equal(Object.hasOwn(step,'fallback'),false)
+  assert.match(tool('crew_start_flow').inputSchema.properties.prompt.description,/1800 UTF-8 bytes/)
+  assert.ok(results.slice(1,-6).every(row=>row.isError))
+  const [saved,oversize,started,compact,byTask,full] = results.slice(-6).map(row =>
+    row.isError ? row.content[0].text : JSON.parse(row.content[0].text))
+  assert.deepEqual(saved.after,[])
+  assert.match(oversize,/1835.*1800 UTF-8 bytes/)
+  assert.doesNotMatch(oversize,/é/)
+  assert.equal(started.task,start.task)
+  assert.ok(started.runId)
+  assert.deepEqual(compact.delivery,{stages:{build:['developer'],proof:['tester']},
+    allowedPaths:[['build','proof']],promptMaxBytes:1800})
+  assert.deepEqual(full.delivery,compact.delivery)
+  assert.deepEqual(byTask,compact)
+  assert.deepEqual(byTask.flows.map(flow=>flow.runId),[started.runId])
+  assert.deepEqual(revoked[0].tools,[])
+  assert.ok(revoked.slice(1).every(row=>row.isError))
+})

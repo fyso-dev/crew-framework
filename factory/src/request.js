@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { proposalRole, proposeWithCodex } from './codex.js'
+import { proposeReadOnly } from './codex.js'
 import { hasEvents, ownerIsLive, runIds } from './events.js'
 import { taskPolicy } from './inbox.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
-import { resolveWorkflow } from './workflow.js'
+import { isClaudeReportedModel } from './usage.js'
+import { readOnlyRole, resolveWorkflow } from './workflow.js'
 import { describeFlow } from './flow.js'
 import { stopOrphan } from './process-group.js'
 import { ProviderError } from './provider-error.js'
@@ -92,8 +93,9 @@ function ownRun(directory, id, request) {
 export const requestedRun = (directory, id) => ownRun(directory, id, runState(requestDirectory(directory), id).read())
 
 export function requestUsage(directory, id) {
-  const { usage } = runState(requestDirectory(directory), id).read() ?? {}
-  return usage ? [{ ...usage, ...proposalRole, kind: 'scope', attempt: 1, status: 'completed' }] : []
+  const { usage, scopeAgent } = runState(requestDirectory(directory), id).read() ?? {}
+  const { provider, model } = scopeAgent ?? readOnlyRole
+  return usage ? [{ ...usage, provider, model, kind: 'scope', attempt: 1, status: 'completed' }] : []
 }
 
 async function requestStatus(directory, id) {
@@ -188,7 +190,9 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
     await claimRequest(directory, root, id, store)
     const base = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
     const cwd = join(realpathSync(tmpdir()), 'crew-request-' + id + '-' + randomUUID())
-    const state = { id, goal, base, cwd, phase: 'scoping', time: new Date().toISOString(), group: null }
+    const { provider, model } = policy.workflow.planner ?? readOnlyRole
+    const state = { id, goal, base, cwd, phase: 'scoping', time: new Date().toISOString(), group: null,
+      scopeAgent: { provider, model } }
     const abort = new AbortController()
     const stop = () => abort.abort(new Error('Pedido: se interrumpió la propuesta de alcance'))
     const signals = ['SIGINT', 'SIGTERM']
@@ -202,11 +206,19 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       // A clean worktree keeps private untracked files away from the proposal.
       git(root, 'worktree', 'add', '--detach', cwd, base)
       const { scope, ...fixed } = policy
-      const { title, files, criteria } = parseProposal(await proposeWithCodex({
+      const { title, files, criteria } = parseProposal(await proposeReadOnly({
+        planner: policy.workflow.planner,
         cwd, goal, scope, context: policy.context, instructions: policy.rolePrompts?.scope,
         persistCodexSessions: policy.persistCodexSessions,
         log(event) {
           if (event.type === 'usage') state.usage = event
+          if (event.type === 'activity' && provider === 'claude' && event.role === 'scope' &&
+              isClaudeReportedModel(event.reportedModel)) state.scopeAgent.model = event.reportedModel
+          if (event.type === 'tool' && provider === 'claude' && event.role === 'scope' &&
+              ['Read', 'Glob', 'Grep'].includes(event.name) && ['ok', 'error', 'unknown'].includes(event.status)) {
+            state.scopeTools ??= []
+            if (state.scopeTools.length < 300) state.scopeTools.push({ name: event.name, status: event.status })
+          }
           if (event.type === 'agent-session') {
             state.session = event
             store.save(state)

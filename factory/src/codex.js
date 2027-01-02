@@ -1,8 +1,10 @@
 import { ProviderError, retryProvider } from './provider-error.js'
+import { reviewDiff } from './review-diff.js'
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
+import { claudeReadOnly } from './claude.js'
 import { readOnlyRole } from './workflow.js'
-import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
+import { architectureContext, authorTestStrategy, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt } from './agent-process.js'
 
 export const validSessionId = id => typeof id === 'string' &&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
@@ -109,7 +111,7 @@ export function planningPrompt(task) {
     repositoryInstructions,
     'Include the objective, criteria, approach, intended files, checks and attempt budget.',
     'Propose edits only to the listed files. Do not edit, delegate, or run the checks. Keep secrets and tool output out of the plan.',
-    ...testStrategy,
+    ...authorTestStrategy,
     'In the plan, list the few behaviors to test, the failure each test would detect and its level.',
     'Worker attempt budget: ' + task.workflow.maxAttempts,
     ...(blocks ? blockInstructions(blocks) : []),
@@ -124,10 +126,22 @@ export function planningPrompt(task) {
     taskBrief(task),
   ].join('\n')
 }
-export async function planWithCodex({ cwd, task, control, log }) {
+function checkedPlan(response, name) {
+  const plan = typeof response === 'string' ? response.trim() : ''
+  if (!plan) throw new Error(name + ' finalizó sin entregar un plan breve')
+  if (plan.length > maxPlanChars) {
+    throw new Error('El plan de ' + name + ' tiene ' + plan.length + ' caracteres y supera el límite de ' + maxPlanChars + '.')
+  }
+  return plan
+}
+
+export async function planReadOnly({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
-  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
   const prompt = planningPrompt(task)
+  if (provider === 'claude') {
+    return checkedPlan(await claudeReadOnly({ cwd, model, prompt, control, log, role: 'plan' }), 'Claude')
+  }
+  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
   return retryProvider(async () => {
     let completed = false
     let plan
@@ -147,15 +161,9 @@ export async function planWithCodex({ cwd, task, control, log }) {
         }
       },
     })
-    if (!completed || !plan) throw new Error('Codex finalizó sin entregar un plan breve')
-    if (plan.length > maxPlanChars) {
-      throw new Error('El plan de Codex tiene ' + plan.length + ' caracteres y supera el límite de ' + maxPlanChars + '.')
-    }
-    return plan
+    return checkedPlan(completed ? plan : undefined, 'Codex')
   }, { control, log })
 }
-
-export const proposalRole = { provider: readOnlyRole.provider, model: readOnlyRole.model }
 
 export function scopePrompt({ goal, scope, context, instructions }) {
   return [
@@ -170,10 +178,12 @@ export function scopePrompt({ goal, scope, context, instructions }) {
     JSON.stringify({ request: goal }),
   ].join('\n')
 }
-export async function proposeWithCodex({ cwd, goal, scope, context, instructions, persistCodexSessions, control, log }) {
-  const { provider, model, sandbox } = readOnlyRole
-  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(persistCodexSessions), '--json', '--model=' + model, '-']
+export async function proposeReadOnly({ cwd, goal, scope, context, instructions, persistCodexSessions,
+  planner = readOnlyRole, control, log }) {
+  const { provider, model, sandbox } = planner
   const prompt = scopePrompt({ goal, scope, context, instructions })
+  if (provider === 'claude') return claudeReadOnly({ cwd, model, prompt, control, log, role: 'scope' })
+  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(persistCodexSessions), '--json', '--model=' + model, '-']
   return retryProvider(async () => {
     let completed = false
     let response
@@ -197,15 +207,26 @@ export async function proposeWithCodex({ cwd, goal, scope, context, instructions
   }, { control, log })
 }
 
-export async function reviewWithCodex({ cwd, task, checked, control, log, unchanged }) {
+export async function reviewReadOnly({ workspace, task, checked, control, log, unchanged }) {
   const { provider, model, sandbox } = task.workflow.reviewer
+  const { cwd } = workspace
+  // With a pull request, a finding can name any file that it changed.
+  const files = task.pullRequest?.source.files ?? task.files
+  if (provider === 'claude') {
+    control.signal.throwIfAborted()
+    const diff = reviewDiff(workspace, checked, files, unchanged)
+    const prompt = reviewPrompt(task, checked, diff)
+    const response = await claudeReadOnly({ cwd, model, prompt, control, log, role: 'review' })
+    return parseReview(response.replace(/^```(?:json)?\r?\n([^]*)\r?\n```$/, '$1'), files)
+  }
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
+  const prompt = reviewPrompt(task, checked)
   return retryProvider(async () => {
     let completed = false
     let response
     await readOnlyTurn({
       failure: 'Codex informó que falló la revisión',
-      command: provider, name: 'Codex', args, cwd, control, prompt: reviewPrompt(task, checked),
+      command: provider, name: 'Codex', args, cwd, control, prompt,
       onEvent(event) {
         sessionEvent(event, log, cwd, 'review', task.persistCodexSessions)
         if (event.type === 'turn.completed' && !completed) {
@@ -219,7 +240,6 @@ export async function reviewWithCodex({ cwd, task, checked, control, log, unchan
       },
     })
     if (!completed) throw new Error('Codex finalizó sin confirmar la revisión')
-    // With a pull request, a finding can name any file that it changed.
-    return parseReview(response, task.pullRequest?.source.files ?? task.files)
+    return parseReview(response, files)
   }, { control, log, unchanged })
 }
