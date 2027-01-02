@@ -216,6 +216,19 @@ test('a process outside the group that uses the conversation is reported and lef
   assert.equal((await p.stop()).status,'stopped')
 })
 
+test('#209 a session list that cannot be read does not complete the stop', async t => {
+  const p = await project(t)
+  await p.start()
+  const agent = await p.work()
+  const result = await p.stop({limits:{...quick,sessionProcesses:async () => null}})
+  assert.equal(await agent.ended,'SIGTERM')
+  assert.equal(result.status,'stopping')
+  assert.match(result.reason,/could not check whether another process/)
+  assert.match(flowReason(result.reason),/Crew no pudo comprobar/)
+  await advanceFlows(p.state)
+  assert.equal((await p.run()).status,'stopped')
+})
+
 test('a server that restarts halfway through a stop finishes it, agent included', async t => {
   const p = await project(t)
   await p.start()
