@@ -61,7 +61,7 @@ ronda. Sirve para ver si las rondas terminan dentro de `maxReturns`.
 gh pr view 233 --json title,body > /tmp/pr-233.json
 npm --prefix factory run evals:pull-request -- --number 233 \
   --base <sha> --head <sha> --branch <rama> --repository <propietario/repo> \
-  --metadata /tmp/pr-233.json --check factory/test/check-output.test.js --json /tmp/resultado.json
+  --metadata /tmp/pr-233.json --check factory/test/engine.test.js --json /tmp/resultado.json
 ```
 
 Las rutas de `--metadata`, `--json` y `--repo` se leen desde el directorio en el
@@ -69,7 +69,9 @@ que corre el script (`factory/` con `npm --prefix factory`), así que conviene
 usarlas absolutas. `--check` es relativa al repositorio validado.
 
 El worker puede corregir los archivos que cambia el PR, menos `.github/`. Con
-`--allow <patrón>` (repetible) se restringe más.
+`--allow <patrón>` (repetible) se restringe más. Los archivos de `--check` no se
+pueden editar: conviene elegir un test que el PR no cambie, para que el worker
+pueda agregar tests en los que sí cambia.
 
 Consume tokens: hasta tres revisiones, un plan y dos correcciones, con un límite
 de 60 minutos (`--timeout`). El revisor y el planificador son siempre Codex.
