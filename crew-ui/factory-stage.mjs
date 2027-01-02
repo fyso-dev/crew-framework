@@ -22,6 +22,8 @@ import {resultsSection} from './result-schema.mjs'
 import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
 import {fallback} from './log-once.mjs'
 import {redact} from './redact.mjs'
+import {readWorkflow} from './task-status.mjs'
+import {envMinFreeGb, requireDiskSpace} from '../factory/src/disk-space.js'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
 const maxGoal = 4000, poll = 1000
@@ -283,6 +285,11 @@ process.on('SIGINT',interrupt)
 try {
   const run = await readRun()
   requireEvidence(run)
+  // The core reads the project's limit from the environment. Without one, what this process inherited stays.
+  const minFreeGb = (await readWorkflow(state)).taskLimits?.minFreeGb
+  if (minFreeGb !== undefined) process.env.CREW_MIN_FREE_GB = String(minFreeGb)
+  try { requireDiskSpace(envMinFreeGb(),[cwd,tmpdir()]) }
+  catch (error) { blocked(error.message) }
   let policy, plan = run.plan
   try {
     policy = await factoryPolicy(state,run.factoryRepository,task,{pullRequest:Boolean(run.pullRequest)})

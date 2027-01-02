@@ -38,7 +38,7 @@ A pass checks these settings before it reads GitHub and fails if `flow` does not
 - `repository` is a name in `.crew/factory.json` with a `task` policy. Its GitHub repository and base branch come from `.crew/repositories.json`, or from `.crew/tools/pr-batch.repos.json` without it, as in [repository preparation](launch-adapters.md#repository-preparation-preview).
 - `brief` is a file you write inside `.crew`, of up to 1800 bytes and without links. It is the only requirement text the feed passes, as with `crew start --prompt`; the text of the GitHub issue is never passed. It is not the only text Factory sees: it also reads `.crew-ticket/issue.md`, `brief.md` and `context.md` from the ticket worktree, when present, as reference data. Keep the brief while the ticket is listed: every pass checks it.
 - `flow` needs exactly one Factory stage.
-- `minFreeGb` is optional. With less free space (in GiB) on the volume of `worktrees/`, nothing starts, pull request validations included, and you are told once.
+- `minFreeGb` is optional. With less free space (in GiB) on the volume of `worktrees/`, nothing starts, pull request validations included, and you are told once. It is separate from the project's [`limits.minFreeGb`](flows.md#free-disk-space), which also refuses a start: with both, each one applies.
 
 The queue comes after every pull request, except one [whose start failed](#when-a-start-does-not-happen). A ticket starts only if one card that names it is assigned to you, in a configured column, open and without an open pull request; a card with an open one is followed as a pull request. The card is the one whose title names the ticket, or else the one whose body names only it. A ticket is also skipped, with the reason:
 

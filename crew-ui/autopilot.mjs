@@ -13,7 +13,7 @@ import {checkOutputView,ownSnapshot,readSnapshot} from './factory-state.mjs'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.mjs'
-import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,retryFlow,startFlow} from './flows.mjs'
+import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,requireStartSpace,retryFlow,startFlow} from './flows.mjs'
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {authorizationMissing} from './authorizations.mjs'
@@ -1093,11 +1093,12 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       else if (outcome.success && stoppedBy(config,memory,current.cards)) note(memory,current.key + ': está en Blocked, no se reintenta',now)
       else if (outcome.success && !forPerson) {
         for (const id of pending.proposals ?? []) memory.resolved[id] = {key:current.key,at:now}
-        note(memory,current.key + ': causa resuelta, se reintenta la etapa',now)
+        // Said already when this same retry is waiting for disk space.
+        if (!memory.lowDisk) note(memory,current.key + ': causa resuelta, se reintenta la etapa',now)
         const trial = diagnosis && {task:run.task,createdAt:run.createdAt ?? '',stage:run.steps[run.step - 1].status,
           blockCode:pending.data?.blockCode ?? '',attemptId:run.jobId,seen:run.timeline?.length ?? 0,diagnosis}
         actions.push({type:'retry',key:current.key,task:run.task,attemptId:run.jobId,head:headOf(current,pulls),
-          ...(trial ? {trial} : {})})
+          job:pending,...(trial ? {trial} : {})})
         view.now = {task:current.key,stage:run.steps[run.step - 1].status}
       } else if (forPerson || outcome.reason === applyReasons.needsPerson) {
         const why = forPerson ? causes[diagnosis.cause] + ' ' : ''
@@ -1691,6 +1692,23 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     // A flow that waited for CI may have gone on since the decision.
     const later = () => { cache.at = 0; log('otro flujo volvió a trabajar, se espera'); memory.view.now = null }
     if ((await readFlows(state)).some(agentAtWork)) return later()
+    // Said once while it lasts: every pass comes back to the same action until there is room.
+    const short = error => {
+      if (!memory.lowDisk) log(error.message)
+      memory.lowDisk = true
+      // The unblock job's answer is read again on a later pass: its retry is still owed.
+      if (action.job) memory.current = {...memory.current,key,job:action.job}
+      memory.failed = {message:plain(key + ': ' + error.message,320),pass:memory.passes + 1}
+      memory.view.now = null
+    }
+    // Before anything: a restart discards the flow first. Too little disk is not an attempt.
+    if (action.type === 'start' || action.type === 'restart') {
+      try { await requireStartSpace(state) }
+      catch (error) {
+        if (error.code !== 'low_disk') throw error
+        return short(error)
+      }
+    }
     const count = (by = 1) => {
       const id = key + '@' + action.head
       memory.attempts[id] = (memory.attempts[id] ?? 0) + by
@@ -1729,6 +1747,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         log('un agente intenta destrabarla')
       }
       memory.started = {task:action.task,pass:memory.passes + 1}
+      delete memory.lowDisk
       if (action.type !== 'unblock') {
         delete memory.rework[key]
         await started(memory,config,cards,key)
@@ -1739,6 +1758,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       if (action.type === 'unblock') memory.current.job = null
       // Something else took the turn: not an attempt, and it is tried again.
       if (error.turn) { count(-1); return later() }
+      if (error.code === 'low_disk') { count(-1); return short(error) }
       const text = 'no se pudo ' + ({start:'iniciar',retry:'reintentar',restart:'reiniciar',unblock:'destrabar'})[action.type] + ': ' + error.message
       log(text)
       memory.failed = {message:plain(key + ': ' + text,240),pass:memory.passes + 1}

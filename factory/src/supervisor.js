@@ -6,6 +6,7 @@ import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { contextCompressionThreshold, summarizeContext } from './context-compression.js'
 import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
+import { requireFactorySpace } from './disk-space.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
@@ -21,7 +22,9 @@ import { ProviderError } from './provider-error.js'
 import { BusyError, runState } from './run-state.js'
 import { scopeBaselineChanged, startScopeMonitor } from './scope-monitor.js'
 
-export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false }) {
+export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false, spaceChecked = false }) {
+  // The queue checks before it reserves the run.
+  if (!spaceChecked) requireFactorySpace(root)
   const store = runState(directory, task.id)
   return store.withOwner(async () => {
     if (store.read() || hasEvents(directory, task.id)) {
@@ -286,6 +289,7 @@ export async function resumeRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
   const requested = await store.readForResume()
   if (!requested) throw new Error('No hay estado de supervisión para esa ejecución')
+  requireFactorySpace(root)
   return store.withOwner(async () => {
     const state = knownState(store)
     // Status can record a crash without advancing the supervisor attempt.
@@ -460,6 +464,7 @@ function requireCleanWorkspace(workspace) {
 export async function approveRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
   knownState(store)
+  requireFactorySpace(root)
   return store.withOwner(async () => {
     const state = knownState(store)
     if (state.phase !== 'awaiting-approval' || !state.plan) {

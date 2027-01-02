@@ -4,6 +4,8 @@ import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { requireDiskSpace } from '../factory/src/disk-space.js'
 import { dirname, join, posix, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { daguServiceProblem, daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
@@ -864,6 +866,12 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   return view(run)
 }
 
+/** Refuses a start with less free disk space than `limits.minFreeGb`, before anything is written. */
+export async function requireStartSpace(state) {
+  const {taskLimits} = await readWorkflow(state)
+  requireDiskSpace(taskLimits?.minFreeGb,[dirname(state),tmpdir()])
+}
+
 // Flows that agents Crew did not launch may leave unfinished in one project, through `crew mcp`.
 export const outsideSource = 'outside-agent'
 export const outsideLimit = 3
@@ -1033,6 +1041,7 @@ export async function checkStart({workspace, state, flow, task, prompt, model, e
   board, expectedVersion, factoryRepository, pullRequest, replaceCompleted = false}) {
   const input = {flow, task, prompt, model, etendo, issue, expectedVersion, pullRequest}
   const launch = await launchable(workspace, state, input)
+  await requireStartSpace(state)
   if (replaceCompleted && pullRequest !== undefined) await completedRun(state,task)
   const policy = await launchPolicy(state, launch.steps, board)
   if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
@@ -1056,6 +1065,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
   alone = false, guard}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
+  await requireStartSpace(state)
   const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
   if (nativeFactory) {
     if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
@@ -1170,6 +1180,8 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
     // Only a person accepts spending over a limit: never the autopilot or an unnamed caller.
     const overLimit = limitReasons.includes(run.reason)
     if (overLimit && !person) throw Error(run.reason)
+    // Recovering a verified exit launches nothing.
+    if (!recovery) await requireStartSpace(state)
     if (change) return relaunchBlocked(state,run,change,{current,taskTransitions,taskRequireEvidence,source,alone,attended})
     await validate(dirname(state), state, run.flow, run.steps)
     await requireIdle(state,run)
@@ -2849,6 +2861,7 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
     if (run.status !== 'stopped') refuse('Only a stopped flow can be relaunched')
     if (run.engine !== 'dagu') refuse('Only a Dagu flow can be relaunched')
     if (run.timeline.length >= 3500) refuse('Flow history limit reached')
+    await requireStartSpace(state)
     requireService(state,run)
     await requireStopped(state,run)
     if (!Number.isSafeInteger(from) || from < 1 || from > run.step) refuse('A relaunch starts from a stage the flow had reached')
@@ -3392,8 +3405,10 @@ async function resumeAuthorized(state, task) {
     else await withTaskClaim(state,':reserve',async () => { if (!await agentBusy(state,task)) await retry() })
     resumeErrors.delete(key)
   } catch (error) {
-    if (['busy','queue-full'].includes(error.code) || resumeErrors.get(key) === error.message) return
-    resumeErrors.set(key,error.message)
+    // The message of too little disk names the free space, which changes: it is said once while it lasts.
+    const said = error.code === 'low_disk' ? error.code : error.message
+    if (['busy','queue-full'].includes(error.code) || resumeErrors.get(key) === said) return
+    resumeErrors.set(key,said)
     logError('could not resume the authorized stage of ' + task,error)
   }
 }
