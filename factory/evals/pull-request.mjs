@@ -10,14 +10,12 @@ import { parseArgs } from 'node:util'
 import { events } from '../src/events.js'
 import { readOnlyRole, resolveAgent } from '../src/workflow.js'
 import { children, execute, killTree, positive, readJson, tokensByRole, UsageError } from './lib/harness.mjs'
+import { judge } from './lib/replay-verdict.mjs'
 import { removeSockets } from './lib/sockets.mjs'
 
 const checkout = fileURLToPath(new URL('..', import.meta.url))
 const crew = join(checkout, 'bin', 'crew.js')
 const TASK_ID = 'validacion'
-// Pausas que no dicen nada sobre las rondas de revisión.
-const unjudged = new Set(['operator', 'provider-error', 'setup-failed', 'check-environment',
-  'worker-launch-unconfirmed', 'candidate-changed', 'pr-worktree-changed', 'pr-changed'])
 
 const help = `Validación de un PR de la historia, con proveedores reales
 
@@ -27,6 +25,7 @@ Uso: node evals/pull-request.mjs --number <n> --base <sha> --head <sha> --branch
   --check <archivo>      Control, corre con node --test (se puede repetir)
   --provider <p>         codex (predeterminado) o claude, para el worker
   --model <m>            Modelo del worker
+  --allow <patrón>       Qué archivos del PR puede corregir (se puede repetir, predeterminado **)
   --timeout <segundos>   Límite de la ejecución (predeterminado 3600)
   --json <archivo>       Guardar el registro
   --keep                 Conservar el directorio temporal
@@ -84,7 +83,7 @@ function options(args) {
     const flag = { type: 'boolean' }
     values = parseArgs({ args, options: {
       number: text, base: text, head: text, branch: text, repository: text, metadata: text,
-      check: { ...text, multiple: true }, provider: text, model: text, timeout: text, json: text, repo: text,
+      check: { ...text, multiple: true }, allow: { ...text, multiple: true }, provider: text, model: text, timeout: text, json: text, repo: text,
       keep: flag, help: { ...flag, short: 'h' },
     } }).values
   } catch (error) {
@@ -143,7 +142,8 @@ function prepare(config, directory) {
 
   const policy = join(directory, 'policy.json')
   writeFileSync(policy, JSON.stringify({ task: {
-    scope: { allow: ['factory/**', 'crew-ui/**', 'docs/**', 'changes/**'], protected: ['.github/**'] },
+    // Crew ya limita las correcciones a los archivos que cambia el PR.
+    scope: { allow: config.allow ?? ['**'], protected: ['.github/**'] },
     checks: config.check.map(file => [process.execPath, '--test', '--test-concurrency=2', file]),
     pullRequest: {
       repository, push: false,
@@ -166,18 +166,6 @@ function prepare(config, directory) {
     remote, repo, policy, pushes,
     env: environment({ ...env, TMPDIR: temp, PATH: bin + delimiter + process.env.PATH }),
   }
-}
-
-function judge(run, state, record) {
-  if (run.timedOut) return [2, 'Se agotó el tiempo de la ejecución']
-  if (!state) return [2, run.output.trim().split('\n').at(-1) || 'Crew no registró la ejecución']
-  const requested = record.rounds.some(round => round.verdict === 'changes-requested')
-  if (state.phase === 'review') {
-    return requested && record.workerLaunches ? [0, null] : [2, 'Aprobado sin correcciones de la revisión']
-  }
-  // El mensaje completo: es lo único que queda de la causa al borrar el temporal.
-  const reason = state.outcome?.message ?? 'Crew quedó en la fase ' + state.phase
-  return [state.phase === 'paused' && requested && !unjudged.has(record.pauseReason) ? 1 : 2, reason]
 }
 
 function crewVersion() {

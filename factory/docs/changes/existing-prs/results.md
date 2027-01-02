@@ -14,6 +14,7 @@ terminó en `review`, y tampoco agotó `maxReturns: 2`.
 | Commit de Crew | `86f86faaad5252918b9d77db55aafd0a41d902ef`, sin cambios locales |
 | PR repetido | #233, base `1d2de49`, head `64be28a` (antes de sus dos commits de corrección) |
 | Control | `node --test factory/test/check-output.test.js` |
+| Alcance permitido | `factory/**`, `crew-ui/**`, `docs/**` y `changes/**` (ahora el predeterminado es `**`) |
 | Revisor y planificador | Codex, `gpt-6.2-sol` |
 | Worker | Codex, `gpt-6-luna`, sin red |
 | Lanzamientos de worker | 1 |

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { judge } from '../evals/lib/replay-verdict.mjs'
 import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const script = fileURLToPath(new URL('../evals/pull-request.mjs', import.meta.url))
@@ -21,7 +22,7 @@ process.stdin.on('end', () => {
   const review = prompt.startsWith('Review this checked candidate')
   const readOnly = args.includes('read-only')
   if (!args.includes('--ephemeral')) emit({ type: 'thread.started', thread_id: '00000001-0000-4000-8000-000000000000' })
-  if (!readOnly) fs.appendFileSync('factory/app.txt', 'fixed\n')
+  if (!readOnly) fs.appendFileSync('src/app.txt', 'fixed\n')
   if (readOnly) {
     let text = 'Correct the finding.'
     if (review) {
@@ -35,7 +36,7 @@ process.stdin.on('end', () => {
         process.exitCode = 1
         return
       }
-      const findings = verdict === 'approved' ? [] : [{ path: 'factory/app.txt', line: 1, message: 'Finding ' + (visit + 1) }]
+      const findings = verdict === 'approved' ? [] : [{ path: 'src/app.txt',line: 1, message: 'Finding ' + (visit + 1) }]
       text = JSON.stringify({ verdict, findings })
     }
     emit({ type: 'item.completed', item: { type: 'agent_message', text } })
@@ -49,18 +50,19 @@ function replay(t, verdicts) {
   t.after(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }))
   const source = join(temp, 'source')
   const bin = join(temp, 'bin')
-  mkdirSync(join(source, 'factory'), { recursive: true })
+  // Un proyecto cualquiera: sus fuentes no están en las carpetas de Crew.
+  mkdirSync(join(source, 'src'), { recursive: true })
   mkdirSync(bin)
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test',
     '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: source, encoding: 'utf8' }).trim()
   const commit = content => {
-    writeFileSync(join(source, 'factory', 'app.txt'), content)
+    writeFileSync(join(source, 'src', 'app.txt'), content)
     git('add', '-A')
     git('commit', '-qm', 'Change')
     return git('rev-parse', 'HEAD')
   }
   git('init', '-q', '-b', 'main')
-  writeFileSync(join(source, 'factory', 'check.mjs'), '')
+  writeFileSync(join(source, 'src', 'check.mjs'), '')
   const base = commit('base\n')
   const head = commit('feature\n')
   commit('the later fix\n')
@@ -71,7 +73,7 @@ function replay(t, verdicts) {
   delete env.NODE_TEST_CONTEXT
   const run = spawnSync(process.execPath, [script, '--number', '7', '--base', base, '--head', head,
     '--branch', 'feat/item', '--repository', 'owner/repo', '--metadata', join(temp, 'pr.json'),
-    '--check', 'factory/check.mjs', '--repo', source, '--json', json], { env, encoding: 'utf8', timeout: 90_000 })
+    '--check', 'src/check.mjs', '--repo', source, '--json', json], { env, encoding: 'utf8', timeout: 90_000 })
   const output = run.stdout + run.stderr
   assert.ok(existsSync(json), output)
   return { code: run.status, output, head, record: JSON.parse(readFileSync(json, 'utf8')) }
@@ -108,6 +110,13 @@ test('an approval without corrections or a failed provider is not judged', t => 
     assert.equal(record.converged, false)
     assert.ok(record.reason)
   }
+})
+
+test('an infrastructure pause after requested changes is not a failure to converge', () => {
+  const record = pauseReason => ({ rounds: [{ verdict: 'changes-requested' }], workerLaunches: 0, pauseReason })
+  const code = pauseReason => judge({}, { phase: 'paused' }, record(pauseReason))[0]
+  for (const reason of ['worker-spawn-failed', 'worker-launch-interrupted', 'workspace']) assert.equal(code(reason), 2, reason)
+  assert.equal(code('flow-returns-exhausted'), 1)
 })
 
 test('wrong usage ends with 3', () => {

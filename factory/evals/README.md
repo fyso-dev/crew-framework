@@ -68,6 +68,9 @@ Las rutas de `--metadata`, `--json` y `--repo` se leen desde el directorio en el
 que corre el script (`factory/` con `npm --prefix factory`), así que conviene
 usarlas absolutas. `--check` es relativa al repositorio validado.
 
+El worker puede corregir los archivos que cambia el PR, menos `.github/`. Con
+`--allow <patrón>` (repetible) se restringe más.
+
 Consume tokens: hasta tres revisiones, un plan y dos correcciones, con un límite
 de 60 minutos (`--timeout`). El revisor y el planificador son siempre Codex.
 
