@@ -45,6 +45,7 @@ import { endAgent, halted, instructionProblem, instructionSection, instructionTe
 import { factoryDirectory, factoryView, factoryWait, readSnapshot, saveDecision } from './factory-state.mjs'
 import { agentAtWork, holdsSlot, launching, validPark } from './factory-park.mjs'
 import { requestGroupsAlive } from '../factory/src/request.js'
+import { liveGroups } from '../factory/src/process-group.js'
 import {fallback} from './log-once.mjs'
 import { acceptLimit, limitBreach, limitReasons, proposeSplit, sessionCapReason, ticketBudgetReason } from './token-limits.mjs'
 import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
@@ -744,11 +745,17 @@ export async function dispatchedFactory(state,{task,attemptId,dispatchId,pid}) {
     Object.assign(park,{state:'dispatched',child:{pid,started},dispatchedAt:new Date().toISOString()}) : null)
 }
 
+/** Whether nothing of a runner's process group can run again. Zombies, which an idle parent may never reap, cannot. */
+export async function runnerGone(launch,identity = processIdentity) {
+  if (await processGone(launch,{identity})) return true
+  return Number.isSafeInteger(launch.pid) && launch.pid > 1 && !liveGroups([launch.pid])
+}
+
 // A dead Factory stage frees the slot only once nothing of it can still run: its process group and the core's.
 async function factoryGone(state,run,launch,identity) {
   if (run.steps[run.step-1].engine !== 'factory') return true
   try {
-    if (!await processGone(launch,{identity})) return false
+    if (!await runnerGone(launch,identity)) return false
     const snapshot = await readSnapshot(state,run.task)
     // The stage publishes before it starts the core.
     if (snapshot?.attemptId !== run.jobId) return true

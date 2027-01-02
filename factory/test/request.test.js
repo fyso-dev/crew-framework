@@ -61,6 +61,10 @@ test('a pause has a settled receipt only while nothing of it can run', async t =
   await store.withOwner(async () => assert.equal(settled(), null, 'a live owner'), { execution: true })
 
   const state = store.read()
+  store.save({ ...state, phase: 'interrupted' })
+  assert.equal(settled()?.phase, 'interrupted', 'an interrupted run offers Reanudar')
+  store.save(state)
+
   const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
   t.after(() => sleeper.kill('SIGKILL'))
   await once(sleeper, 'spawn')

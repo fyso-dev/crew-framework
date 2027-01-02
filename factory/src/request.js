@@ -352,7 +352,8 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 
 // The receipt of a pause that holds no process: nothing executes it until a person answers. Any doubt gives null.
 async function settledReceipt(directory, id, request, run, status) {
-  if (status !== 'paused' && status !== 'awaiting-approval') return null
+  // An interrupted request waits for a person too: it offers Reanudar.
+  if (!['paused', 'interrupted', 'awaiting-approval'].includes(status)) return null
   try {
     const requests = requestDirectory(directory)
     if (await ownerIsLive(requests, id) || (run && await ownerIsLive(directory, id))) return null

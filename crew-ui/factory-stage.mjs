@@ -211,7 +211,7 @@ async function follow(run,id,applied,policy,plan,automatic,unsettled,ciFailure) 
         continue
       }
       parked = record ?? undefined
-    } else if (parked && !running && !['paused','awaiting-approval'].includes(row.status)) {
+    } else if (parked && !running && !['paused','interrupted','awaiting-approval'].includes(row.status)) {
       if (await unlessBusy(unparkFactory(state,attempt),false) !== false) parked = undefined
     }
     if (!running && parked) fields.generation = parked.generation

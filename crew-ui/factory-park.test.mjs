@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import {execFile} from 'node:child_process'
+import {execFile, spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {setTimeout as delay} from 'node:timers/promises'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -53,6 +55,24 @@ for (;;) {
     const ids = (await Promise.all(['app-1','app-2'].map(child))).map(({stdout}) => JSON.parse(stdout))
     assert.equal(ids.filter(Boolean).length,1,JSON.stringify(ids))
   }
+})
+
+test('a runner group that holds only a zombie is gone, and one with a process is not',async t => {
+  const {runnerGone} = await import('./flows.mjs')
+  // A parent that never reaps: it prints the pid of its group leader child and stands still.
+  const holder = script => {
+    const parent = spawn(process.execPath,['-e',`const {spawn} = require('node:child_process')
+const child = spawn(process.execPath,['-e',${JSON.stringify(script)}],{detached:true,stdio:'ignore'})
+require('node:fs').writeSync(1,String(child.pid))
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60000)`],{stdio:['ignore','pipe','ignore']})
+    t.after(() => parent.kill('SIGKILL'))
+    return once(parent.stdout,'data').then(([data]) => Number(data))
+  }
+  const dead = await holder(''), living = await holder('setTimeout(() => {},30000)')
+  t.after(() => process.kill(-living,'SIGKILL'))
+  await delay(2000)
+  assert.equal(await runnerGone({pid:dead}),true)
+  assert.equal(await runnerGone({pid:living}),false)
 })
 
 test('two equal pauses of one request need two decisions',() => {
