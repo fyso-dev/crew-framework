@@ -227,6 +227,52 @@ function succeeded(result) {
   return result.stdout
 }
 
+const nodeCommand = script => [process.execPath, '-e', script]
+const install = nodeCommand(`
+const fs = require('node:fs')
+fs.appendFileSync(process.env.CREW_TEST_TRACE, JSON.stringify({ name: 'setup' }) + '\\n')
+fs.mkdirSync('node_modules', { recursive: true })
+fs.writeFileSync('node_modules/dep', '')`)
+const needsInstall = "if (!require('node:fs').existsSync('node_modules/dep')) process.exit(1);" + verifyImplementation
+const ignoreInstall = repo => writeFileSync(join(repo, '.git', 'info', 'exclude'), 'node_modules/\n')
+
+test('the setup runs after the plan and before the first worker, and its install is there for the checks', t => {
+  const { repo, run, calls, state } = fixture(t)
+  ignoreInstall(repo)
+  succeeded(run({ mode: 'auto' }, 'flow', needsInstall, ['app.txt'], { setup: [install] }))
+  assert.equal(state().phase, 'review')
+  assert.deepEqual(calls().map(call => call.name), ['codex', 'setup', 'codex', 'codex'])
+  assert.match(calls()[2].prompt, /setup commands already ran/)
+})
+
+test('a failed setup launches no worker and resuming runs it again', t => {
+  const { repo, run, crew, calls, state } = fixture(t)
+  ignoreInstall(repo)
+  const flag = join(repo, '.git', 'service-up')
+  const setup = [install, nodeCommand(`if (!require('node:fs').existsSync(${JSON.stringify(flag)})) { console.error('service down'); process.exit(3) }`)]
+  assert.equal(run({ mode: 'auto' }, 'flow', needsInstall, ['app.txt'], { setup }).status, 1)
+  const { outcome, workerAttempts } = state()
+  assert.equal(outcome.reason, 'setup-failed')
+  assert.equal(outcome.commandNumber, 2)
+  assert.equal(outcome.exitCode, 3)
+  assert.match(outcome.outputTail, /service down/)
+  assert.equal(workerAttempts, undefined)
+  assert.deepEqual(calls().map(call => call.name), ['codex', 'setup'])
+  writeFileSync(flag, '')
+  succeeded(crew('resume', 'flow'))
+  assert.equal(state().phase, 'review')
+  assert.deepEqual(calls().map(call => call.name), ['codex', 'setup', 'setup', 'codex', 'codex'])
+})
+
+test('a setup that changes a versioned file pauses and names it', t => {
+  const { run, state, calls } = fixture(t)
+  const setup = [nodeCommand("require('node:fs').writeFileSync('protected.txt', 'rewritten')")]
+  assert.equal(run({ mode: 'auto' }, 'flow', verifyImplementation, ['app.txt'], { setup }).status, 1)
+  assert.equal(state().outcome.reason, 'setup-failed')
+  assert.match(state().outcome.message, /protected\.txt/)
+  assert.equal(calls().length, 1)
+})
+
 test('supervised workflow persists a clean plan and starts the worker only after approval', t => {
   const { crew, run, state, calls, events } = fixture(t)
   succeeded(run())
@@ -874,6 +920,7 @@ for (const legacy of [false, true]) {
     const threadId = 'f5cb502a-7a40-4f03-9e90-21de2aa79a65'
     for (const { args } of [planner, initial, reviewer]) assert.ok(!args.includes('resume'))
     assert.deepEqual(repair.args.slice(-3), ['resume', threadId, '-'])
+    assert.ok(repair.args.includes('allow_login_shell=false'))
     assert.ok(repair.args.includes('workspace-write'))
     // A resumed session keeps no policy of its own here: every launch states it.
     for (const { args } of [initial, repair]) {

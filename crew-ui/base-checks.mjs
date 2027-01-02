@@ -26,7 +26,9 @@ export const recordName = name => '.crew/base-checks/' + fileName(name)
 const keyOf = (name, commit, checks) => createHash('sha256').update(JSON.stringify([name,commit,checks])).digest('hex')
 
 /** The checks the gate runs for this policy, or null when there are none or the project turned the gate off. */
-export const baseChecksOf = policy => policy.baseChecks === 'off' || !policy.task.checks?.length ? null : policy.task.checks
+// The setup runs first, so the unchanged base is checked the way a run checks its worktree.
+export const baseChecksOf = policy => policy.baseChecks === 'off' || !policy.task.checks?.length ? null
+  : [...policy.task.setup ?? [], ...policy.task.checks]
 
 async function refuseLink(path, directory = false) {
   const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })

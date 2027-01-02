@@ -5,6 +5,7 @@ export const pauseReasons = {
   'worker-spawn-failed': 'No se pudo iniciar el worker',
   'provider-error': 'El proveedor terminó un turno sin respuesta',
   'check-environment': 'El entorno impidió completar un control',
+  'setup-failed': 'Falló la preparación del worktree',
   'worker-no-changes': 'El worker no cambió nada después del control fallido',
   'flow-returns-exhausted': 'El flujo alcanzó el límite de rechazos de una etapa',
   'flow-rejected': 'Una etapa rechazó el cambio y el flujo no define cómo seguir',

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { example, flowFixture, stage } from '../test-support/flow.js'
 
@@ -30,6 +32,20 @@ test('a supervised flow runs its stages in order and an approval at first never 
     ['controles', 1, 'ok'], ['revision', 1, 'ok']])
   assert.match(f.crew('status').stdout, /codigo-y-docs.*revision/)
   assert.match(f.crew('watch', 'flow').stdout, /stage-started.*codigo-y-docs.*docs/)
+})
+
+test('a flow runs the setup once, after the approval, for all its work stages', t => {
+  const f = flowFixture(t)
+  f.script({ work: { codigo: ['implemented'], docs: [['docs.txt', 'documented']] } })
+  const setup = [[process.execPath, '-e', "require('node:fs').appendFileSync(process.env.FLOW_TEST + '/setups', 'x')"]]
+  const ran = () => existsSync(join(f.temp, 'setups')) ? readFileSync(join(f.temp, 'setups'), 'utf8') : ''
+  const started = f.crew('run', f.contract(example(), { workflow: { mode: 'supervised' }, setup }))
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  assert.equal(ran(), '')
+  const approved = f.crew('approve', 'flow')
+  assert.equal(approved.status, 0, approved.stdout + approved.stderr)
+  assert.equal(f.state().phase, 'review')
+  assert.equal(ran(), 'x')
 })
 
 test('rejections return to their target, feed only the first work and repeat checks and review', t => {

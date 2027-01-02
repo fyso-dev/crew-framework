@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { checkOutput } from './check-output.js'
-import { environmentMessage, idleWorkerMessage, runChecks, runWorker, scopeGuard, snapshot, workerExplanation } from './engine.js'
+import { ensureSetup, environmentMessage, idleWorkerMessage, runChecks, runWorker, scopeGuard, snapshot, workerExplanation } from './engine.js'
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
 import { initialPublication } from './publication.js'
@@ -474,6 +474,17 @@ export async function runFlow(context) {
       if (workflow.mode === 'supervised' && gated && !context.operatorApproved) {
         if (!state.plan) throw new Error('No hay un plan para aprobar antes de la etapa "' + stage.id + '"')
         return context.awaitApproval()
+      }
+      // Before the monitor: a setup that writes is reported as such, not as a scope violation.
+      const failure = await ensureSetup({
+        state, store: context.store, log, control: context.control, checkInterruption, scope: run.scope,
+      })
+      if (failure) {
+        context.logOutcome(state, context.store, log, {
+          type: 'paused', reason: 'setup-failed', ...failure, cwd: workspace.cwd,
+          message: failure.message + ' Usa crew resume ' + task.id + ' para repetirlo.',
+        })
+        return 1
       }
       context.watchScope()
     }

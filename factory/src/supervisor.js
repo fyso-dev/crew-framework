@@ -9,7 +9,7 @@ import { planReadOnly, reviewReadOnly, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { environmentMessage, idleWorkerMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { ensureSetup, environmentMessage, idleWorkerMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
 import { enterStage, flowStage, initialFlowState, pauseIfTouched, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
@@ -355,6 +355,11 @@ export async function resumeRun({ directory, root, id, agent }) {
       }
       const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
       if (outside.length) throw new ScopeError(outside)
+      // What a failed setup left behind must not become part of the candidate.
+      if (state.outcome?.reason === 'setup-failed' && !state.workerAttempts && !state.task.pullRequest &&
+          changedFiles(state.workspace).length) {
+        throw new Error('El worktree tiene cambios que dejó el setup. Restáuralos antes de retomar.')
+      }
     }
     // A review only judges what passed the checks. Any other content in scope goes
     // back to them, with no worker.
@@ -741,6 +746,16 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     if (workflow?.mode === 'supervised' && !operatorApproved) return awaitApproval()
     const layout = remoteRepair ? undefined : blockLayout(task, state.plan)
     const parallel = layout?.mode === 'parallel'
+    // Before the monitor: a setup that writes is reported as such, not as a scope violation.
+    const failure = await ensureSetup({ state, store, log, control, checkInterruption, runCheck: block?.runCheck })
+    if (failure) {
+      logOutcome(state, store, log, {
+        type: 'paused', reason: 'setup-failed', ...failure, cwd: workspace.cwd,
+        message: failure.message + (block ? ' Retoma la ejecución para repetirlo.'
+          : ' Usa crew ' + (remoteRepair ? 'repair ' : 'resume ') + task.id + ' para repetirlo.'),
+      })
+      return 1
+    }
     watchScope()
     while (true) {
       checkInterruption()

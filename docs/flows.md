@@ -231,9 +231,11 @@ The project needs Git, with the workspace as the root of the repository, and sig
 
 For a generic single-repository development stage, the owner can add `"planApproval":"automatic"` beside `task` in this private file. Omitting it or setting `"manual"` keeps the plan approval gate even if `task.workflow.mode` is `"auto"`. Any other value blocks launch. This setting applies only to the plan. Scope, checks, review, later approvals and publication authority stay in force. Repository-specific stages and pull request checks do not inherit it. A prompt or MCP request cannot set it.
 
+`task.setup` is an optional list of commands, such as `[["npm","ci","--prefer-offline"]]`, that Factory runs once in each new worktree before the first worker or check. It cannot write versioned or unignored files, and a failure pauses the run with `setup-failed` without launching a worker. See [the Factory reference](../factory/README.md).
+
 ### Checks on the unchanged base
 
-Before a stage asks any model, Crew runs `task.checks` once on the unchanged base commit, in a fresh worktree like the one Factory works in, for at most 60 minutes. If they fail, the stage ends `BLOCKED` with the command, how it ended and its last lines. A result is reused for the same repository, commit and check list; a failure runs again when a task that got it is retried. A stage is not checked when it validates a pull request, or when its directory already holds a change of an earlier attempt or of yours.
+Before a stage asks any model, Crew runs `task.setup` and `task.checks` once on the unchanged base commit, in a fresh worktree like the one Factory works in, for at most 60 minutes. If they fail, the stage ends `BLOCKED` with the command, how it ended and its last lines. A result is reused for the same repository, commit and check list; a failure runs again when a task that got it is retried. A stage is not checked when it validates a pull request, or when its directory already holds a change of an earlier attempt or of yours.
 
 The check is on by default. A project whose checks can only pass with the change in place turns it off with `"baseChecks":"off"` beside `task` (or in a `repositories` entry) in `.crew/factory.json`. No other value is accepted, and a prompt or MCP request cannot set it.
 

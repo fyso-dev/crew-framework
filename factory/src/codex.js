@@ -36,6 +36,12 @@ function activity(event) {
   }
 }
 
+// The worker's shell gets the PATH of the checks: a login shell would let the user's profile replace it.
+// These values are visible in the process arguments, so nothing else is ever added.
+const shellVariables = ['PATH', 'CREW_SESSION', 'CREW_STATE_ROOT', 'CREW_CLI']
+const shellArgs = env => ['-c', 'allow_login_shell=false', ...shellVariables.filter(name => env[name] !== undefined)
+  .flatMap(name => ['-c', 'shell_environment_policy.set.' + name + '=' + JSON.stringify(env[name])])]
+
 export async function codex({ cwd, task, log, control, reservation }) {
   const { resumeWorkerSession } = task
   if (resumeWorkerSession !== undefined && (!task.persistCodexSessions || !validSessionId(resumeWorkerSession))) {
@@ -46,7 +52,7 @@ export async function codex({ cwd, task, log, control, reservation }) {
   const network = (task.workflow ? task.workflow.worker?.network : task.network) === true
   const args = [
     'exec', '--json', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=' + network,
-    ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model,
+    ...shellArgs(process.env), ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model,
   ]
   if (resumeWorkerSession) args.push('resume', resumeWorkerSession)
   args.push('-')

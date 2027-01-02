@@ -6,7 +6,7 @@ import { captureCandidate } from './candidate.js'
 import { inputCommit, integrateOutputs, retainOutput, saveOutput } from './block-git.js'
 import { checkOutput } from './check-output.js'
 import { parseBlockPlan, resolveBlockPlan } from './block-plan.js'
-import { environmentMessage, linksOutside, logPlan, runAttempt, ScopeError } from './engine.js'
+import { ensureSetup, environmentMessage, linksOutside, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, runIds } from './events.js'
 import { changedFiles, verifyWorkspace } from './git.js'
 import { authorizeWorkerLaunch, dispatchWorker, runState } from './run-state.js'
@@ -106,6 +106,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
     return {
       id: childId, title: block.goal, files: block.files,
       checks: block.checks.map(name => workflow.blocks.checks[name]),
+      ...(task.setup && { setup: task.setup }),
       provider: workflow.worker.provider, model: workflow.worker.model,
       workflow: {
         criteria: block.criteria.length ? block.criteria.map(number => workflow.criteria[number - 1]) : [block.goal],
@@ -145,10 +146,17 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
 
   async function checkWithoutLaunch(childStore, child, childLog, label) {
     verifyWorkspace(root, child.workspace)
+    const control = { signal: abort.signal, setGroup(group) { child.group = group; childStore.save(child) } }
+    const checkInterruption = () => abort.signal.throwIfAborted()
+    const setup = await ensureSetup({
+      state: child, store: childStore, log: childLog, control, checkInterruption, runCheck,
+    })
+    if (setup) {
+      throw new BlockStop('setup-failed', 'Bloque ' + label + ': ' + setup.message + ' Retoma la ejecución para repetirlo.')
+    }
     const checked = await runAttempt({
       task: child.task, workspace: child.workspace, agent: async () => {}, log: childLog,
-      control: { signal: abort.signal, setGroup(group) { child.group = group; childStore.save(child) } },
-      repairChecks: true, runCheck, checkInterruption: () => abort.signal.throwIfAborted(),
+      control, repairChecks: true, runCheck, checkInterruption,
     })
     delete child.environmentCheck
     childStore.save(child)

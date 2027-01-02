@@ -9,6 +9,7 @@ import { templateVersion } from './flows.mjs'
 import { buildCommit, captureDeliveryCandidate, originalChecks, verifyCommit } from '../factory/src/delivery.js'
 import { git } from '../factory/src/github.js'
 import { commitWithHooks } from '../factory/src/hook-commit.js'
+import { controlCommands } from '../factory/src/engine.js'
 import { resolveFiles } from '../factory/src/issue-scope.js'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -110,7 +111,7 @@ function assertCurrentTaskPolicy(root, policy, run, expected) {
   if (!current || !Array.isArray(current.checks) || !isDeepStrictEqual(current.checks, run.task.checks)) {
     throw new Error('Factory checks changed since the approved run')
   }
-  resolveFiles({ root, base: expected.candidate.base, scope: current.scope, checks: current.checks, files: expected.files })
+  resolveFiles({ root, base: expected.candidate.base, scope: current.scope, checks: controlCommands(current), files: expected.files })
 }
 
 function assertRequestIdentity(request, run, snapshot, expected) {

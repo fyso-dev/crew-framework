@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -61,6 +62,16 @@ test('a trusted CLI request can implement an automatic plan with the same refere
     assert.match(prompt, /AGENTS\.md/)
     assert.match(prompt, /CLAUDE\.md/)
   }
+})
+
+test('the setup of the policy reaches the requested run', t => {
+  const marker = join(tmpdir(), 'crew-setup-' + randomUUID())
+  t.after(() => rmSync(marker, { force: true }))
+  const setup = [[process.execPath, '-e', 'require("node:fs").appendFileSync(' + JSON.stringify(marker) + ', "x")']]
+  const f = fixture(t, { task: { scope, setup, checks: [[process.execPath, '-e', '']], workflow: { mode: 'auto' } } })
+  const result = f.crew('request', f.config, 'setup-1', 'Update catalog', '--allow-auto')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(readFileSync(marker, 'utf8'), 'x')
 })
 
 test('a Claude request uses its authorized models in scope, plan, worker and review without invoking Codex', t => {

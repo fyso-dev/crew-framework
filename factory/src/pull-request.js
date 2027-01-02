@@ -7,6 +7,7 @@ import {
   assertUnchanged, buildCommit, captureDeliveryCandidate, hasOperatorApproval, hasReservation, recheckDelivery,
   requireOriginalMode, reserveCommit, verifyCommit,
 } from './delivery.js'
+import { controlCommands } from './engine.js'
 import { events } from './events.js'
 import { api, git, networkEnv, PushHookError, PushHookTimeout, pushCandidate, pushOrigin } from './github.js'
 import { commitWithHooks, removeCommitRepository } from './hook-commit.js'
@@ -202,7 +203,7 @@ export function pullRequestContract({ root, policy, id, title, source }) {
   // Only the files of the pull request that the policy allows can be edited.
   const files = source.files.filter(file => {
     try {
-      resolveFiles({ root, base: source.head, scope, checks: fixed.checks, files: [file] })
+      resolveFiles({ root, base: source.head, scope, checks: controlCommands(fixed), files: [file] })
       return true
     } catch (error) {
       if (error instanceof IssueScopeError) return false
