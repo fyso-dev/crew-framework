@@ -218,7 +218,7 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
           if (event.type === 'usage') state.usage = event
           if (event.type === 'activity' && provider === 'claude' && event.role === 'scope' &&
               isClaudeReportedModel(event.reportedModel)) state.scopeAgent.model = event.reportedModel
-          if (event.type === 'tool' && provider === 'claude' && event.role === 'scope' &&
+          if (event.type === 'tool' && ['claude', 'opencode-go'].includes(provider) && event.role === 'scope' &&
               ['Read', 'Glob', 'Grep'].includes(event.name) && ['ok', 'error', 'unknown'].includes(event.status)) {
             state.scopeTools ??= []
             if (state.scopeTools.length < 300) state.scopeTools.push({ name: event.name, status: event.status })

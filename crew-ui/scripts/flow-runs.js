@@ -1,9 +1,14 @@
 // ticket-notice:start
 function ticketInput(key,flow) {
   return {flow, locks:taskLocks.filter(lock => lock.ticket === key), queue:reviewQueue.find(item => item.ticket === key),
+    chainPosition:flow ? 0 : queuedChainTasks().indexOf(key) + 1,
     autopilot:typeof autopilotTicket === 'function' ? autopilotTicket(key) : undefined,
     taskStatus:taskStatus(key), taskLabel:taskStatusLabels[taskStatus(key)],
     steps:progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)};
+}
+function queuedChainTasks() {
+  return typeof schedulePreview !== 'undefined' && Array.isArray(schedulePreview)
+    ? schedulePreview.filter(job => job.kind === 'flow-chain').map(job => job.session) : [];
 }
 /** The latest execution with a conversation to read: the flow's own stage runs come first. */
 function latestExecution(ticket) {

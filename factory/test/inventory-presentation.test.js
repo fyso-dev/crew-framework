@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { ticket } from '../evals/lab/inventory/case.mjs'
-import { exportSuite, suiteSummary } from '../evals/lab/inventory/presentation.mjs'
+import { exportSuite, presentLocalPR, suiteSummary } from '../evals/lab/inventory/presentation.mjs'
 
 function sample() {
   const runs = []
@@ -181,6 +181,16 @@ test('operator export isolates T01 and counts only recorded tool calls per role'
     { role: 'review', name: 'Grep', calls: 2, ok: 1, errors: 1 },
     { role: 'developer', name: 'private-marker', calls: 5, ok: 5, errors: 0 },
   ]
+  run.evidence.taskChain = {
+    status: 'confirmed', minTasks: 2, contributingTasks: 2, reason: null,
+    tasks: [
+      { task: 'inventory-01', runId: '11111111-1111-4111-8111-111111111111', commit: 'c'.repeat(40),
+        base: 'd'.repeat(40), tree: 'e'.repeat(40), checksPassed: 2, passed: 12, total: 12, gained: ['products'] },
+      { task: 'inventory-02', runId: '22222222-2222-4222-8222-222222222222', commit: 'f'.repeat(40),
+        base: 'a'.repeat(40), tree: 'b'.repeat(40), checksPassed: 3, passed: 15, total: 16,
+        gained: ['reservation-availability'] },
+    ],
+  }
   const [html, markdown] = render(t, report)
   for (const text of [html, markdown]) {
     assert.match(text, /Operador de Crew · Claude Code/)
@@ -195,6 +205,17 @@ test('operator export isolates T01 and counts only recorded tool calls per role'
     assert.match(text, /Factory · Revisión · 2 llamadas/)
     assert.match(text, /Bash/)
     assert.match(text, /Revalidación independiente/)
+    assert.match(text, /Cadena de tareas · Confirmada/)
+    assert.match(text, /2 tareas · 2 con aportes · mínimo 2/)
+    assert.match(text, /Tarea inventory-01/)
+    assert.match(text, /cccccccc/)
+    assert.match(text, /12\/12/)
+    assert.match(text, /Tarea inventory-02/)
+    assert.match(text, /ffffffff/)
+    assert.match(text, /15\/16/)
+    assert.match(text, /Controles de Factory verificados|controles de Factory verificados/)
+    assert.match(text, /Los productos se pueden crear y consultar/)
+    assert.match(text, /Una reserva descuenta solo el saldo/)
     assert.doesNotMatch(text, /private-marker|T04|6 sesiones|memoria|solo texto|Aprobada/)
   }
   assert.match(html, /Bash<\/code><\/th><td>3<\/td><td>2<\/td><td>1<\/td><td>0/)
@@ -206,12 +227,141 @@ test('operator export isolates T01 and counts only recorded tool calls per role'
   assert.match(html, /HEAD del proyecto/)
   assert.match(html, /cambios sin commit/)
 
+  const withoutChain = structuredClone(report)
+  delete withoutChain.runs[0].evidence.taskChain
+  const [legacyHtml, legacyMarkdown] = render(t, withoutChain)
+  assert.doesNotMatch(legacyHtml + legacyMarkdown, /Cadena de tareas/)
+
+  const unsafeChain = structuredClone(report)
+  unsafeChain.runs[0].evidence.taskChain.tasks[0].task = '<script>foreign()</script>'
+  unsafeChain.runs[0].evidence.taskChain.reason = 'private-marker'
+  const [withoutUnsafeChain] = render(t, unsafeChain)
+  assert.doesNotMatch(withoutUnsafeChain, /Cadena de tareas|<script>foreign|private-marker/)
+
   report.complete = false
   Object.assign(run, { accepted: null, reason: 'operator-timeout', checks: null, candidate: null })
-  Object.assign(run.evidence, { files: null, validations: [] })
+  Object.assign(run.evidence, { files: null, validations: [], taskChain: undefined })
   run.evidence.agentTools = run.evidence.agentTools.filter(item => item.role === 'developer')
   const [partial] = render(t, report)
   assert.match(partial, /Se agotó la espera/)
   assert.match(partial, /Desarrollo · 5 llamadas/)
-  assert.doesNotMatch(partial, /Código generado|node verify|Revalidación independiente|T04|Revisión ·|Planificación ·|Operador ·/)
+  assert.doesNotMatch(partial, /Código generado|node verify|Revalidación independiente|Cadena de tareas|T04|Revisión ·|Planificación ·|Operador ·/)
+})
+
+test('flow PRs display each verified fast-forward and hide foreign links or unproven merges', t => {
+  const report = withSources()
+  const seed = 'b'.repeat(40), name = 'inventario-123456abcdef', url = 'http://127.0.0.1:43123/crew-lab/' + name
+  report.config = { provider: 'operator', requirement: 'inventario/completo', seed, minTasks: 2, repository: { seed, name, url } }
+  const run = report.runs[5]
+  report.runs = [run]
+  const tasks = [1, 2].map(index => {
+    const head = String(index).repeat(40), base = index === 1 ? seed : '1'.repeat(40), tree = String(index + 2).repeat(40)
+    return { index, total: 2, number: index, task: 'ticket-' + index, head, base, tree, passed: ['products'], gained: ['products'],
+      state: 'merged', url: url + '/pulls/' + index, proof: { commit: head, tree, parents: [base] } }
+  })
+  run.commit = tasks[1].head
+  run.evidence.taskChain = { status: 'confirmed', minTasks: 2, contributingTasks: 2,
+    tasks: tasks.map(({ task, head, base, tree }) => ({ task, commit: head, base, tree })) }
+  const dir = mkdtempSync(join(tmpdir(), 'inventory-flow-report-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'out')
+  exportSuite(report, target)
+  const result = { mode: 'per-task', state: 'merged', tasks }
+  presentLocalPR(report, target, result)
+  for (const ext of ['html', 'md']) {
+    const text = readFileSync(join(target, 'report.' + ext), 'utf8')
+    assert.match(text, /PR por tarea/)
+    assert.match(text, /Auditoría final aprobada/)
+    assert.equal(text.match(/Merge verificado/g)?.length, 2)
+    for (const row of tasks) assert.ok(text.includes(row.url) && text.includes(row.head))
+  }
+  tasks[0].proof.parents = ['f'.repeat(40)]
+  tasks[1].url = 'http://127.0.0.1:43123/crew-lab/inventario-abcdefabcdef/pulls/2'
+  presentLocalPR(report, target, result)
+  const html = readFileSync(join(target, 'report.html'), 'utf8')
+  assert.doesNotMatch(html, /Merge verificado|inventario-abcdefabcdef|Auditoría final aprobada/)
+  assert.match(html, /Auditoría final sin confirmar/)
+})
+
+test('local PR presentation separates acceptance, task minimum and verified merge evidence', t => {
+  const report = withSources()
+  report.config = { provider: 'operator', requirement: 'inventario/completo', seed: 'b'.repeat(40), minTasks: 3 }
+  report.runs = [report.runs[5]]
+  report.runs[0].ticket = 'T05'
+  report.runs[0].accepted = true
+  report.runs[0].candidate = { tree: 'c'.repeat(40) }
+  report.runs[0].evidence.taskChain = { status: 'indeterminate', minTasks: 3, contributingTasks: 2,
+    reason: '/private/task state', tasks: [] }
+  const dir = mkdtempSync(join(tmpdir(), 'inventory-report-pr-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'out')
+  exportSuite(report, target)
+
+  presentLocalPR(report, target, {
+    state: 'merged', url: 'http://127.0.0.1:43123/crew-lab/delivery/pulls/7', number: 7,
+    head: 'a'.repeat(40), seed: 'b'.repeat(40), tree: 'c'.repeat(40),
+    proof: { commit: 'd'.repeat(40), tree: 'c'.repeat(40), parents: ['b'.repeat(40), 'a'.repeat(40)] },
+  })
+  const htmlPath = join(target, 'report.html')
+  const html = readFileSync(htmlPath, 'utf8')
+  const markdown = readFileSync(join(target, 'report.md'), 'utf8')
+  for (const text of [html, markdown]) {
+    assert.match(text, /Aceptación funcional/)
+    assert.match(text, /Mínimo de tareas(?: · |<\/strong> · )No confirmado/)
+    assert.match(text, /PR integrado/)
+    assert.match(text, /dddddddd/)
+  }
+  assert.match(html, /href="http:\/\/127\.0\.0\.1:43123\/crew-lab\/delivery\/pulls\/7"/)
+  assert.equal(statSync(htmlPath).mode & 0o777, 0o600)
+
+  const prepared = structuredClone(report)
+  const name = 'inventario-123456abcdef'
+  const url = 'http://127.0.0.1:43123/crew-lab/' + name
+  prepared.config.repository = { name, url, seed: report.config.seed }
+  prepared.config.chained = true
+  presentLocalPR(prepared, target, { state: 'validated', url: url + '/pulls/7', number: 7 })
+  const linked = readFileSync(htmlPath, 'utf8')
+  assert.ok(linked.includes('href="' + url + '"'))
+  assert.ok(linked.includes('href="' + url + '/pulls/7"'))
+  assert.match(linked, /Envío único de tareas/)
+  presentLocalPR(prepared, target, { state: 'validated', url: url.replace(name, 'inventario-000000000000') + '/pulls/7', number: 7 })
+  assert.doesNotMatch(readFileSync(htmlPath, 'utf8'), /Abrir PR local/)
+  prepared.config.repository.url = url + '?token=private'
+  presentLocalPR(prepared, target, { state: 'error' })
+  assert.doesNotMatch(readFileSync(htmlPath, 'utf8'), /Abrir repositorio local|token=private/)
+
+  const missingChain = structuredClone(report)
+  delete missingChain.runs[0].evidence.taskChain
+  presentLocalPR(missingChain, target, { state: 'validated' })
+  const missingChainOutput = readFileSync(htmlPath, 'utf8') + readFileSync(join(target, 'report.md'), 'utf8')
+  assert.match(missingChainOutput, /Mínimo de tareas(?: · |<\/strong> · )No confirmado · mínimo 3/)
+
+  presentLocalPR(report, target, {
+    state: 'rejected', reason: '/private/path with provider text',
+    url: 'http://localhost:43123/crew-lab/delivery/pulls/7', number: 7,
+    head: 'a'.repeat(40), seed: 'b'.repeat(40), tree: 'c'.repeat(40),
+    proof: { commit: 'e'.repeat(40), tree: 'x'.repeat(40), parents: ['b'.repeat(40), 'a'.repeat(40)] },
+  })
+  const rejectedHTML = readFileSync(htmlPath, 'utf8')
+  const rejectedMarkdown = readFileSync(join(target, 'report.md'), 'utf8')
+  for (const text of [rejectedHTML, rejectedMarkdown]) {
+    assert.match(text, /Aceptación funcional/)
+    assert.match(text, /PR rechazado/)
+    assert.doesNotMatch(text, /private\/path|provider text|href="http:\/\/localhost|eeeeeeee/)
+    assert.doesNotMatch(text, /PR integrado/)
+  }
+
+  presentLocalPR(report, target, { state: 'error', reason: 'provider text /private/path' })
+  const errorOutput = readFileSync(htmlPath, 'utf8') + readFileSync(join(target, 'report.md'), 'utf8')
+  assert.match(errorOutput, /Error al verificar el PR/)
+  assert.match(errorOutput, /Mínimo de tareas(?: · |<\/strong> · )No confirmado/)
+  assert.doesNotMatch(errorOutput, /provider text|private\/path/)
+
+  presentLocalPR(report, target, {
+    state: 'merged', head: 'a'.repeat(40), seed: 'b'.repeat(40), tree: 'c'.repeat(40),
+    proof: { commit: 'f'.repeat(40), tree: 'e'.repeat(40), parents: ['b'.repeat(40), 'a'.repeat(40)] },
+  })
+  const unverifiedMerge = readFileSync(htmlPath, 'utf8') + readFileSync(join(target, 'report.md'), 'utf8')
+  assert.match(unverifiedMerge, /Integración no confirmada/)
+  assert.doesNotMatch(unverifiedMerge, /ffffffff/)
 })

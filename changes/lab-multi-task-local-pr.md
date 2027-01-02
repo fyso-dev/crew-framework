@@ -1,0 +1,7 @@
+- The [global operator](docs/flows.md#restricted-factory-delivery) can submit dependent Factory tasks together and advance after each reviewed local commit. Crew shows queued tasks and their dependencies in the task list and **Flujos**.
+- Crew Lab verifies what each task added in a [separate Gitea repository per run](factory/evals/lab/inventory/README.md#varias-tareas-y-pr-local). With `--pr-per-task` each flow opens, validates and merges its own pull request before the next task starts.
+- The live Lab browser follows the Chrome window when you resize it.
+- Crew checks the queue as soon as a flow starts a stage or a local command exits. This reduces the delay between consecutive local stages.
+- Crew Lab can [run a block of variants](factory/evals/lab/README.md#ejecutar-variantes-en-bloque), then evaluate completed executions and write one report.
+- The [inventory order extension](factory/evals/lab/inventory/order-extension.md) specifies a harder memory experiment with migration, lot allocation, and durable retries.
+- Factory can run with [OpenCode Go](factory/README.md), using the supported GLM and DeepSeek models.

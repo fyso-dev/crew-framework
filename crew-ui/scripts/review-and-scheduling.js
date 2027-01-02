@@ -424,6 +424,13 @@ function renderScheduledWork() {
     group.append(element('h3',title),list);
     for (const job of entries) {
       const row = element('li');
+      if (job.kind === 'flow-chain') {
+        const dependency = job.after ? 'Después de ' + job.after : 'Primera tarea';
+        row.append(element('strong',job.session + ' · En cola'),element('small',
+          [job.blocked && 'Cadena detenida',dependency,job.flow].filter(Boolean).join(' · ')));
+        list.append(row);
+        continue;
+      }
       const meta = [job.kind === 'flow-stage' && !activeAttempts.has(job.id) ? 'Sin reserva activa' : '',
         job.status === 'dispatching' ? 'En despacho' : '',job.agent && roleLabel(job.agent),
         job.recurrence && (job.recurrence.frequency === 'weekly' ? 'Semanal' : 'Diaria') + ' hasta ' + job.recurrence.until,

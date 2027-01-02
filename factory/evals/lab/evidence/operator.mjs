@@ -1,7 +1,7 @@
 // Run one request through Crew's original global operator in a fresh project.
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { UsageError, children, killTree } from '../../lib/harness.mjs'
 import { complexInventory, ticket } from '../inventory/case.mjs'
-import { exportSuite } from '../inventory/presentation.mjs'
+import { exportSuite, presentLocalPR } from '../inventory/presentation.mjs'
 import { executable, save, sha } from '../isolation.mjs'
 import { claudeProvider } from '../provider.mjs'
 import { publicRegressionCheck } from './regression-check.mjs'
@@ -28,16 +28,53 @@ const roles = [
   { name: 'reviewer', description: 'Revisión', instructions: 'Revisá el objetivo asignado y comunicá los resultados observados.' },
 ]
 const factoryDelivery = Object.freeze({ engine: 'factory', commit: 'local' })
-export const isFactoryDelivery = value => value && Object.keys(value).length === 2 &&
-  value.engine === factoryDelivery.engine && value.commit === factoryDelivery.commit
+const integration = Object.freeze(['pr', 'acceptance', 'integrate'])
+const flowDelivery = Object.freeze({ ...factoryDelivery, integration })
+export const isFactoryDelivery = value => isDeepStrictEqual(value, factoryDelivery) || isDeepStrictEqual(value, flowDelivery)
 export const operatorPlannerModels = Object.freeze(['sonnet', 'haiku', 'opus'])
 const terminal = new Set(['completed', 'failed', 'blocked'])
 export const operatorRequestSuffix = '\n\nRespetá el protocolo local. Al terminar, entregá el resultado con ' +
   'crew_publish_project_status y compartí su enlace en Crew. No publiques fuera del proyecto.'
 const commitPermission = 'Podés organizar el trabajo con los roles y plantillas locales que consideres convenientes. ' +
   'Verificá la entrega y creá un commit Git local que incluya únicamente service.mjs, regression.json y README.md.'
-export const operatorSuffix = delivery => delivery === 'commit'
-  ? '\n\n' + commitPermission + operatorRequestSuffix : operatorRequestSuffix
+const taskPermission = (minimum, chained, perTask) => minimum === undefined ? commitPermission :
+  'Organizá la entrega en al menos ' + minimum + ' tareas de desarrollo. Elegí vos la división y el orden. ' +
+  'Cada tarea debe agregar funcionalidad comprobable que se conserve hasta el final. ' +
+  (chained ? 'Enviá todas las tareas juntas una sola vez con crew_run_flow_chain. Elegí una plantilla Factory y ' +
+    'una clave y un pedido distintos por tarea. Si queda en espera, retomá la misma cadena con crew_continue_flow_chain. ' +
+    (perTask ? 'Usá el flujo existente delivery. Abre un PR por tarea, lo valida y lo integra en main antes de iniciar la siguiente. ' +
+      'Si se bloquea, informá la causa sin saltar etapas. ' : 'Crew revisa y confirma cada commit antes de la tarea siguiente. ') :
+    'Usá una clave distinta y un flujo Factory independiente por tarea. Iniciá cada flujo una sola vez, ' +
+    'esperá su revisión y confirmá su commit local antes de comenzar el siguiente. ') + 'Tenés autorización para esos commits ' +
+  'solo en service.mjs, regression.json y README.md. Entregá los tres archivos desde la primera tarea y ' +
+  'amplialos en las siguientes. ' + (perTask ? 'Publicá el estado final en Crew cuando estén todas integradas.' :
+    'Publicá una sola vez cuando estén todas terminadas.')
+export const operatorSuffix = (delivery, minimum, chained, perTask) => delivery === 'commit'
+  ? '\n\n' + taskPermission(minimum, chained, perTask) + operatorRequestSuffix : operatorRequestSuffix
+
+function deliveryOptions(options, requiresFactory) {
+  const minimum = options['min-tasks']
+  if (minimum !== undefined && (!requiresFactory || !/^(?:[2-9]|1[0-4])$/.test(minimum))) {
+    invalid('Usá --min-tasks de 2 a 14 con --requirement inventario-completo --delivery commit')
+  }
+  if (options.chain && minimum === undefined) invalid('--chain requiere --min-tasks de 2 a 14')
+  if (options['pr-per-task'] && (!options.chain || !options.gitea || !options['merge-if-valid'])) {
+    invalid('--pr-per-task requiere --chain, --gitea y --merge-if-valid')
+  }
+  if (options['gitea-home'] !== undefined && (!options.gitea || !options['gitea-home'].trim())) {
+    invalid('Usá --gitea-home <directorio privado> junto con --gitea <ejecutable local>')
+  }
+  if (options['merge-if-valid'] && !options.gitea) invalid('--merge-if-valid requiere --gitea <ejecutable local>')
+  if (options.gitea !== undefined) {
+    if (!requiresFactory) invalid('--gitea requiere --requirement inventario-completo --delivery commit')
+    try {
+      const binary = realpathSync(resolve(options.gitea))
+      accessSync(binary, constants.X_OK)
+      if (!lstatSync(binary).isFile()) throw Error()
+    } catch { invalid('Indicá la ruta al ejecutable local de Gitea con --gitea') }
+  }
+  return minimum === undefined ? {} : { minTasks: Number(minimum), ...(options.chain ? { chained: true } : {}) }
+}
 const shellArgument = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 
 export function operatorRequirement(selection) {
@@ -78,7 +115,26 @@ function outputRoot(option, crewRoot) {
   }
 }
 
-function prepareOperator(options, requirement, regression, git, env) {
+function saveWorkflow(state, perTask) {
+  const flowPolicy = { agentCommands: ['node verify.mjs'] }
+  if (!perTask) return save(join(state, 'workflow.json'), { flowPolicy })
+  const stages = ['dev', ...integration]
+  const steps = stages.map(status => ({ status, agent: 'developer', engine: status === 'dev' ? 'factory' : 'local' }))
+  const entry = fileURLToPath(new URL('../forge/flow-stage.mjs', import.meta.url))
+  const localStages = Object.fromEntries(integration.map(status => [status, [process.execPath, entry, status]]))
+  const path = ['unset', ...stages, 'done']
+  save(join(state, 'workflow.json'), {
+    labels: { dev: 'Desarrollo', pr: 'PR', acceptance: 'Validación', integrate: 'Merge', done: 'Finalizada', blocked: 'Bloqueada' },
+    transitions: Object.fromEntries(path.slice(0, -1).map((status, index) => [status, [path[index + 1]]])),
+    roles: Object.fromEntries(stages.map(status => [status, 'developer'])),
+    flowPolicy: { ...flowPolicy, allowedPaths: [stages] }, localStages,
+  })
+  save(join(state, 'flows.json'), { delivery: { steps, after: [] } })
+}
+
+function prepareOperator(options, requirement, regression, git, env, delivery) {
+  const perTask = options['pr-per-task'] === true
+  const operatorDelivery = perTask ? flowDelivery : factoryDelivery
   let crewRoot, crewCommit
   try {
     const requested = realpathSync(resolve(options['crew-root'] ?? process.cwd()))
@@ -111,7 +167,7 @@ function prepareOperator(options, requirement, regression, git, env) {
     if (options.delivery === 'commit') {
       command(git, ['config', '--local', 'user.name', 'Crew Lab'], project, env)
       command(git, ['config', '--local', 'user.email', 'crew@example.com'], project, env)
-      save(join(crewState, 'workflow.json'), { flowPolicy: { agentCommands: ['node verify.mjs'] } })
+      saveWorkflow(crewState, perTask)
     }
     writeFileSync(join(crewState, 'goal.md'), [
       '# Inventario', '', '## Objetivo', '', request, '',
@@ -123,19 +179,22 @@ function prepareOperator(options, requirement, regression, git, env) {
         'El segundo control de Factory ejecuta regression.json por HTTP sobre SQLite antes de la revisión.',
         'Al publicar la entrega en Crew, el Lab ejecuta automáticamente la aceptación independiente. No pidas al usuario que ejecute esos controles.', '',
       ] : []),
-      ...(options.delivery === 'commit' ? [commitPermission, 'Entregá el resultado en Crew al terminar. No publiques fuera del proyecto.', ''] : []),
+      ...(options.delivery === 'commit' ? [taskPermission(delivery.minTasks, delivery.chained, perTask), 'Entregá el resultado en Crew al terminar. No publiques fuera del proyecto.', ''] : []),
       ...(criteria ? ['## Criterios de aceptación', '', ...criteria.map(criterion => '- ' + criterion), ''] : []),
     ].join('\n'), { flag: 'wx', mode: 0o600 })
     if (regression) {
       save(join(crewState, 'factory.json'), {
         planApproval: 'automatic',
-        operatorDelivery: factoryDelivery,
+        operatorDelivery,
         task: {
           scope: { allow: ['service.mjs', 'regression.json', 'README.md'], deny: [], protected: ['AGENTS.md', 'verify.mjs'] },
           checks: regression.checks,
           workflow: { mode: 'auto', planner: { provider: 'claude', model: options['planner-model'] ?? 'sonnet' },
             worker: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'claude', model: 'opus' }, maxAttempts: 2 },
-          context: [...criteria, 'Each delivered file must be at most 64 KiB.'].join('\n'),
+          context: [...(delivery.minTasks ? [
+            'Implement only the current task. The project goal and AGENTS.md describe the final contract across several tasks.',
+            'Deliver working service.mjs, README.md and executable regression.json for this increment. Preserve all prior behavior.',
+          ] : criteria), 'Each delivered file must be at most 64 KiB.'].join('\n'),
         },
       })
     }
@@ -150,8 +209,11 @@ function prepareOperator(options, requirement, regression, git, env) {
   }
   const report = join(root, 'informe')
   const manifest = { version: 1, mode: options.live ? 'operator-live' : 'prepare-only', requirement: requirement.id,
+    ...delivery,
+    ...(options.gitea ? { localForge: { engine: 'gitea', mergeIfValid: options['merge-if-valid'] === true,
+      ...(perTask ? { perTask: true } : {}) } } : {}),
     ...(options.delivery === 'commit' ? { delivery: 'commit' } : {}),
-    ...(regression ? { operatorDelivery: factoryDelivery, regressionCheck: regression.profile } : {}),
+    ...(regression ? { operatorDelivery, regressionCheck: regression.profile } : {}),
     ...(options['planner-model'] !== undefined ? { plannerModel: options['planner-model'] } : {}),
     requestDigest: sha(request), provider: 'claude', crewCommit, seed: command(git, ['rev-parse', 'HEAD'], project, env),
     project, report: join(report, 'report.html'),
@@ -237,7 +299,7 @@ export function nativeWorkPending(project) {
       const flow = nativeRunState(join(flows, entry.name))
       if (!flow) continue
       if (!['completed', 'stopped', 'blocked'].includes(flow.status) ||
-          flow.completionJobs?.some(job => ['pending', 'dispatched'].includes(job.status))) return true
+          flow.completionJobs?.some(job => ['pending', 'queued'].includes(job.status))) return true
     }
     const scheduler = join(state, 'scheduler')
     if (privateEntries(scheduler).length &&
@@ -286,14 +348,16 @@ async function waitForDelivery(activity, project, jobId, child, timeout) {
   return { ...last, status: 'incomplete', delivered: false, reason }
 }
 
-function incomplete(report, native, reason, roles, factory) {
+function incomplete(report, native, reason, roles, factory, pullRequests) {
   const agentTools = roles?.flatMap(({ role, tools }) => tools.map(({ name, calls, ok, errors }) =>
     ({ role, name, calls, ok, errors }))) ?? null
   const run = { runId: null, ticket: native.requirement === 'inventario/completo' ? 'T05' : 'T01', memory: 'off', accepted: null, reason,
     checks: null, visible: null, attempts: [], reviews: [], recall: false,
     evidence: { origin: 'operator', files: null, agentTools, validations: [], factory } }
-  exportSuite({ experiment: randomUUID(), config: { suite: 'inventario', provider: 'operator', native: true, ...native },
-    complete: false, runs: [run] }, report)
+  const data = { experiment: randomUUID(), config: { suite: 'inventario', provider: 'operator', native: true, ...native },
+    complete: false, runs: [run] }
+  exportSuite(data, report)
+  if (pullRequests) presentLocalPR(data, report, pullRequests)
 }
 
 function resultMetadata(native) {
@@ -310,7 +374,7 @@ export function providerEnvironment(provider, localCommit = false) {
   }
 }
 
-export async function verifyFactoryPolicy({ crewRoot, project, plannerModel = 'sonnet', regressionCheck }) {
+export async function verifyFactoryPolicy({ crewRoot, project, plannerModel = 'sonnet', regressionCheck, manifest }) {
   const load = path => import(pathToFileURL(join(crewRoot, path)).href)
   try {
     const [factory, request, workflow, delivery] = await Promise.all([
@@ -318,7 +382,12 @@ export async function verifyFactoryPolicy({ crewRoot, project, plannerModel = 's
       load('crew-ui/operator-delivery.mjs'),
     ])
     const state = join(project, '.crew')
-    if (!isFactoryDelivery(await delivery.operatorDelivery(state))) throw Error()
+    const expected = manifest?.localForge?.perTask ? flowDelivery : factoryDelivery
+    if (!isDeepStrictEqual(await delivery.operatorDelivery(state), expected)) throw Error()
+    if (expected.integration) {
+      const { flowSpec } = await load('crew-ui/flows.mjs')
+      await delivery.checkDeliveryFlow(state, await flowSpec(state, 'delivery'))
+    }
     const ui = await factory.factoryPolicy(state)
     const policy = request.readRequestPolicy(join(state, 'factory.json'), { allowAuto: true })
     const currentCheck = publicRegressionCheck()
@@ -343,12 +412,13 @@ export async function operatorExperiment(options) {
   const requirement = operatorRequirement(options.requirement)
   const { request } = requirement
   const requiresFactory = requirement.id === 'inventario/completo' && options.delivery === 'commit'
-  const message = request + operatorSuffix(options.delivery)
+  const delivery = deliveryOptions(options, requiresFactory)
+  const message = request + operatorSuffix(options.delivery, delivery.minTasks, delivery.chained, options['pr-per-task'])
   if (Buffer.byteLength(message) > 4000) invalid('El pedido supera el límite del operador global')
   const git = executable('git')
   const env = { PATH: process.env.PATH, TMPDIR: tmpdir(), LANG: 'C', ...gitOptions }
   const regression = requiresFactory ? publicRegressionCheck() : undefined
-  const prepared = prepareOperator(options, requirement, regression, git, env)
+  const prepared = prepareOperator(options, requirement, regression, git, env, delivery)
   if (!options.live) return { ...prepared.manifest, complete: false }
   if (requiresFactory) await verifyFactoryPolicy({ ...prepared, plannerModel, regressionCheck: prepared.manifest.regressionCheck })
   const temporary = mkdtempSync(join(tmpdir(), 'crew-operator-auth-'))
@@ -358,16 +428,33 @@ export async function operatorExperiment(options) {
   const { readActivity } = await import('./activity.mjs')
   const { verifyDelivery } = await import('./delivery.mjs')
   const native = { crewCommit: prepared.manifest.crewCommit, seed: prepared.manifest.seed, request,
+    ...delivery,
     nativeStatus: 'incomplete', published: false, providerVersion: live.version,
     requirement: requirement.id, ...(options.delivery === 'commit' ? { delivery: 'commit' } : {}),
-    ...(regression ? { operatorDelivery: factoryDelivery, regressionCheck: regression.profile } : {}),
+    ...(regression ? { operatorDelivery: prepared.manifest.operatorDelivery, regressionCheck: regression.profile } : {}),
     ...(plannerModel !== undefined ? { plannerModel } : {}) }
-  const running = startCrew(prepared, providerEnvironment(live, options.delivery === 'commit'))
-  let browser, url, job, jobId
-  const factoryActivity = () => ({ jobId, links: job?.factoryLinks })
+  const runtime = providerEnvironment(live, options.delivery === 'commit')
+  if (delivery.minTasks) runtime.CREW_OPERATOR_MAX_MS = String(options.timeout * 1000)
+  let publication
+  if (options.gitea) {
+    const { prepareLocalRepository } = await import('../forge/local-pr.mjs')
+    try {
+      publication = await prepareLocalRepository({ root: prepared.root, project: prepared.project,
+        seed: native.seed, binary: options.gitea, home: options['gitea-home'] })
+    } catch (error) {
+      throw new UsageError('No se pudo preparar el repositorio local antes de enviar el pedido. ' +
+        (error instanceof UsageError ? error.message : 'Revisá el ejecutable y el directorio privado de Gitea.'))
+    }
+    native.repository = publication.repository
+    console.error('Repositorio en Gitea · ' + native.repository.url)
+  }
+  const running = startCrew(prepared, runtime)
+  let browser, url, job, jobId, localPR, flowForge
+  const factoryActivity = () => ({ jobId, links: job?.factoryLinks, commits: job?.commits, chainId: job?.chainId })
   let phase = 'operator-ui-unavailable'
   const incompleteResult = reason => ({
     ...prepared.manifest, url, complete: false, reason, ...resultMetadata(native),
+    ...(flowForge ? { localPR: flowForge.result } : {}),
   })
   try {
     url = await projectUrl(await running.available)
@@ -377,13 +464,19 @@ export async function operatorExperiment(options) {
     phase = 'operator-submission-unconfirmed'
     const submission = await browser.submit(message)
     jobId = submission.jobId
+    if (prepared.manifest.localForge?.perTask) {
+      phase = 'operator-flow-forge-unavailable'
+      const { startFlowForge } = await import('../forge/flow-forge.mjs')
+      flowForge = await startFlowForge({ ...prepared, forge: publication.forge, jobId, seed: native.seed,
+        minTasks: native.minTasks, regressionCheck: native.regressionCheck })
+    }
     phase = 'operator-progress-unavailable'
     job = await waitForDelivery(readActivity, prepared.project, jobId, running.child, options.timeout)
     Object.assign(native, { nativeStatus: job.status, published: job.delivered === true, jobDigest: sha(jobId) })
     if (job.status !== 'completed' || !job.delivered) {
       const reason = job.reason ?? (job.status === 'completed' ? 'operator-publication-unconfirmed' : 'operator-' + job.status)
       incomplete(prepared.report, native, reason, job.roles,
-        observeFactoryExecution(prepared.project, factoryActivity()))
+        observeFactoryExecution(prepared.project, factoryActivity()), flowForge?.result)
       return incompleteResult(reason)
     }
     phase = 'operator-verification-unavailable'
@@ -391,18 +484,37 @@ export async function operatorExperiment(options) {
       factoryActivity: factoryActivity(), native })
     const run = report.runs[0]
     const factoryConfirmed = run.evidence?.factory?.status === 'confirmed'
+    const taskChain = run.evidence?.taskChain
+    if (options.gitea) {
+      phase = 'operator-pull-request-unavailable'
+      if (flowForge) localPR = await flowForge.finish(report)
+      else {
+        const { publishLocalPR } = await import('../forge/local-pr.mjs')
+        localPR = await publishLocalPR({ root: prepared.root, binary: options.gitea, preparedForge: publication.forge, report,
+          mergeIfValid: prepared.manifest.localForge.mergeIfValid, onOpen: pr => console.error('PR local en Gitea · ' + pr.url) })
+      }
+      // A presentation failure must not hide an already opened or merged PR.
+      try { presentLocalPR(report, prepared.report, localPR) } catch {
+        console.error('No se pudo actualizar el informe con el PR. Consultá pull-request.json en la carpeta de la corrida.')
+        localPR = { ...localPR, reportUpdateFailed: true }
+      }
+    }
+    const autonomous = factoryConfirmed && run.accepted === true && (!delivery.minTasks || taskChain?.status === 'confirmed') &&
+      (!flowForge || localPR.state === 'merged')
     return { ...prepared.manifest, url, complete: true, accepted: run.accepted,
-      ...(requiresFactory ? { factoryConfirmed, autonomous: factoryConfirmed && run.accepted === true } : {}),
+      ...(requiresFactory ? { factoryConfirmed, autonomous } : {}),
+      ...(taskChain ? { taskChain } : {}), ...(localPR ? { localPR } : {}),
       ...resultMetadata(native) }
   } catch (error) {
     if (!lstatSync(prepared.report, { throwIfNoEntry: false })) incomplete(prepared.report, native, phase, job?.roles,
-      observeFactoryExecution(prepared.project, factoryActivity()))
+      observeFactoryExecution(prepared.project, factoryActivity()), flowForge?.result)
     console.error(error instanceof UsageError ? error.message : 'No se pudo confirmar la entrega del operador')
     return incompleteResult(phase)
   } finally {
+    await flowForge?.close()
     await browser?.close().catch(() => {})
-    const keepOpen = !!url && nativeWorkPending(prepared.project)
-    if (keepOpen) console.error('Crew sigue abierto por trabajo pendiente · ' + url)
+    const keepOpen = !!url && (!!publication || nativeWorkPending(prepared.project))
+    if (keepOpen) console.error((publication ? 'Crew y Gitea siguen disponibles · ' : 'Crew sigue abierto por trabajo pendiente · ') + url)
     running.close({ keepOpen })
   }
 }

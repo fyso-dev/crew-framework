@@ -4,8 +4,14 @@ import { reviewDiff } from './review-diff.js'
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { claudeReadOnly } from './claude.js'
+import { openCodeGoReadOnly } from './opencode-go.js'
 import { readOnlyRole } from './workflow.js'
 import { architectureContext, authorTestStrategy, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt } from './agent-process.js'
+
+const restrictedReaders = new Map([
+  ['claude', { run: claudeReadOnly, name: 'Claude' }],
+  ['opencode-go', { run: openCodeGoReadOnly, name: 'OpenCode Go' }],
+])
 
 export const validSessionId = id => typeof id === 'string' &&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
@@ -156,8 +162,9 @@ function checkedPlan(response, name) {
 export async function planReadOnly({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
   const prompt = planningPrompt(task)
-  if (provider === 'claude') {
-    return checkedPlan(await claudeReadOnly({ cwd, model, prompt, control, log, role: 'plan' }), 'Claude')
+  const reader = restrictedReaders.get(provider)
+  if (reader) {
+    return checkedPlan(await reader.run({ cwd, model, prompt, control, log, role: 'plan' }), reader.name)
   }
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
   return retryProvider(async () => {
@@ -200,7 +207,8 @@ export async function proposeReadOnly({ cwd, goal, scope, context, instructions,
   planner = readOnlyRole, control, log }) {
   const { provider, model, sandbox } = planner
   const prompt = scopePrompt({ goal, scope, context, instructions })
-  if (provider === 'claude') return claudeReadOnly({ cwd, model, prompt, control, log, role: 'scope' })
+  const reader = restrictedReaders.get(provider)
+  if (reader) return reader.run({ cwd, model, prompt, control, log, role: 'scope' })
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(persistCodexSessions), '--json', '--model=' + model, '-']
   return retryProvider(async () => {
     let completed = false
@@ -230,11 +238,12 @@ export async function reviewReadOnly({ workspace, task, checked, control, log, u
   const { cwd } = workspace
   // With a pull request, a finding can name any file that it changed.
   const files = task.pullRequest?.source.files ?? task.files
-  if (provider === 'claude') {
+  const reader = restrictedReaders.get(provider)
+  if (reader) {
     control.signal.throwIfAborted()
     const diff = reviewDiff(workspace, checked, files, unchanged)
     const prompt = reviewPrompt(task, checked, diff)
-    const response = await claudeReadOnly({ cwd, model, prompt, control, log, role: 'review' })
+    const response = await reader.run({ cwd, model, prompt, control, log, role: 'review' })
     return parseReview(response.replace(/^```(?:json)?\r?\n([^]*)\r?\n```$/, '$1'), files)
   }
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']

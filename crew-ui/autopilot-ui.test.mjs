@@ -382,14 +382,15 @@ test('the status of a ticket: «En cola» with its place until it starts, then i
 test('the ticket list and the ticket view take the queued and merged status from what the server saved', async () => {
   const inlined = readFileSync(new URL('./ticket-status.mjs',import.meta.url),'utf8').replace(/^(?:import .*\n|export )/gm,'')
   const server = {...queueState, merged:['app-7'], queued:queueState.queued}
-  const scope = enabled => {
+  const scope = (enabled,schedulePreview = []) => {
     const node = new FakeNode('node')
     const ctx = {document:{hidden:false,querySelector:() => node}, Node:FakeNode, JSON, Date, Error, Promise, Set, Map, URLSearchParams,
       location:{hash:''}, element:(tag,text,css) => Object.assign(new FakeNode(tag,text ?? ''),css ? {className:css} : {}),
       flowDate:value => value, setTimeout() {}, setInterval() {}, renderHumanActionsNav() {}, humanActionView:() => false, humanActions:null,
       renderStartControl() {},
-      taskLocks:[], reviewQueue:[], progressData:[], taskStatus:() => 'unset', taskStatusLabels:{}, taskKey:value => value,
-      flowStageName:value => value, flowReason:value => value, taskFilter:{hidden:true}, etendo:false, selected:'',
+      schedulePreview,taskLocks:[], reviewQueue:[], progressData:[], taskStatus:() => 'unset',
+      taskStatusLabels:schedulePreview.length ? {unset:'Sin estado'} : {}, taskKey:value => value,
+      flowStageName:value => value, flowReason:value => value, taskFilter:{hidden:!schedulePreview.length}, etendo:false, selected:'',
       hasLoaded:false, fetch:async () => ({ok:true,json:async () => structuredClone({...server,enabled})})}
     for (const view of ['projectStatusView','boardView','flowsView','improvementView','progressView','optimizationView','costsView','catalogView'])
       ctx[view] = () => false
@@ -412,6 +413,12 @@ test('the ticket list and the ticket view take the queued and merged status from
   assert.deepEqual([...off.queued()],[])
   assert.equal(off.status('app-3').label,'')
   assert.equal(off.status('app-7').label,'Mergeada')
+  const chain = scope(false,[{kind:'flow-chain',session:'stock'},{kind:'flow-chain',session:'orders'}])
+  await chain.load()
+  assert.equal(chain.row('stock').label,'En cola · 1')
+  assert.equal(chain.row('stock').stage,'')
+  assert.equal(chain.row('orders').label,'En cola · 2')
+  assert.equal(chain.row('stock',{task:'stock',status:'running',step:1,flow:'delivery',steps:[{status:'dev'}]}).label,'En curso')
 })
 
 const pulled = (repo,number,state) => ({repo,number,state,url:'https://github.com/acme/' + repo + '/pull/' + number})

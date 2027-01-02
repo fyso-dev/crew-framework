@@ -35,7 +35,8 @@ export async function openOperator({ url, headless = false, playwrightPath, chan
   const browser = await chromium.launch({ headless, channel }).catch(() => fail('No se pudo abrir Chromium con Playwright.'))
   const close = () => browser.close()
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' })
+    // A fixed viewport clips Crew or leaves unused space when the user resizes Chrome.
+    const context = await browser.newContext({ viewport: headless ? { width: 1440, height: 960 } : null, serviceWorkers: 'block' })
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
     let used = false

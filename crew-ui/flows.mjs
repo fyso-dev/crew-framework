@@ -40,7 +40,7 @@ import { defaultPlan, interactiveProblem, isExtension, planFor, planStageProblem
 import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, planStageInstruction,
   pointedStagePlan, restoreStagePlan, saveStagePlan, splitStagePlan, stagePlanIntact, unsavedStagePlan } from './stage-plan.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
-import { processGone, processIdentity } from './processes.mjs'
+import { processGone, processIdentity, sameProcess } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, readSnapshot, saveDecision, waitsForPerson } from './factory-state.mjs'
 import {fallback} from './log-once.mjs'
@@ -1073,7 +1073,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 
 export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
-  alone = false, besideQuestions = false, guard}) {
+  alone = false, besideQuestions = false, guard, onReserve}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   await requireStartSpace(state)
@@ -1111,6 +1111,8 @@ export async function startFlow({workspace, state, flow, task, prompt, model, bo
       checkPrompts(state, run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting',undefined,run.source)
+      // Let a delivery chain bind this exact identity before Dagu or another observer can see it.
+      await onReserve?.(run.dagu.runId)
       // Only now that nothing can refuse the new run. The write below takes the old one's place.
       if (replaced) await archiveCompleted(state,replaced)
       if (run.planPattern) await writeJson(pinnedMark(state,task),{})
@@ -1629,6 +1631,13 @@ async function check(state, run, identity = processIdentity) {
       !await readLaunchRecord(state,run.session,run.sessionId,{strict:true}))
     return stop(state,run,staleHead,true)
   let receipt = await stageReceipt(state,run,job)
+  if (receipt.beforeStart) {
+    const launch = receipt.beforeStart
+    const matches = found => typeof found?.command === 'string' && sameProcess(launch,found)
+    if (matches(await identity(launch.pid,matches))) return
+    // The runner may have logged its entire execution and exited during the process lookup.
+    receipt = await stageReceipt(state,run,job)
+  }
   if (receipt.error) return stop(state,run,receipt.error)
   const {launch,id,exit} = receipt
   run.sessionId = id
@@ -1686,7 +1695,12 @@ async function stageReceipt(state,run,job) {
       (resume && (launch.flowJobId !== jobId || !offset(launch.outputOffset) || !offset(launch.liveLogOffset))))
     return {error:'Unconfirmed launch identity'}
   const live = resume ? await readLiveSince(state,launch) : await readLiveText(state)
-  if (live === null) return {error:'Unconfirmed launch identity'}
+  if (live === null) {
+    // A fresh runner can be dispatched before it creates the project's first live log.
+    const first = !resume && run.status === 'queued' && launch.flowJobId === jobId && job.nativeId === id &&
+      launch.liveLogOffset === 0 && !Object.hasOwn(launch,'liveLogFile')
+    return {error:'Unconfirmed launch identity',beforeStart:first ? launch : null}
+  }
   const events = live.split(/\r?\n/)
     .map(line => line.split('  '))
     .filter(([,key,owner,label]) => key === session && owner === 'requested_by=' + agent && matchesRunLabel(launch.label,label))

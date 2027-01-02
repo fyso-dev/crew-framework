@@ -155,6 +155,54 @@ test('respects Git branch names with Unicode and plus signs without accepting de
   assert.equal(receipt.tree, f.candidate.tree)
 })
 
+test('a delivery cannot advance the branch after the operator loses authorization during a hook', async t => {
+  const f = fixture(t)
+  const marker = join(f.workspace, '.git', 'ran-commit-hook')
+  f.hook('echo ran > ' + shellPath(marker) + '\n')
+  const authorize = async () => !existsSync(marker)
+  await assert.rejects(commitFactoryFlow({ ...f.args, authorize }), /authorized/)
+  assert.ok(existsSync(marker))
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base)
+  assert.equal(f.git('diff', '--cached', '--name-only'), '')
+  assert.equal(existsSync(join(f.workspace, '.git', 'crew-commit-receipts')), false)
+})
+
+test('only the reserved first local integration step can commit the exact reviewed candidate', async t => {
+  const f = fixture(t)
+  const integration = ['pr', 'integrate']
+  const localStages = { pr: ['node', 'open.mjs'], integrate: ['node', 'merge.mjs'] }
+  const stages = [...steps, ...integration.map(status => ({ status, engine: 'local', agent: 'developer' }))]
+  const path = join(f.state, 'flows', task + '.json')
+  const policy = join(f.state, 'factory.json')
+  const jobId = randomUUID()
+  const event = { event: 'running', step: 2, status: 'pr', agent: 'developer', session: task, sessionId: randomUUID(),
+    attemptId: jobId, jobId, at: new Date().toISOString() }
+  const flow = { ...f.flow, steps: stages, localStages, version: templateVersion(stages, []), status: 'running',
+    step: 2, session: task, sessionId: event.sessionId, jobId, timeline: [...f.flow.timeline.slice(0, -1), event],
+    dagu: { ...f.flow.dagu, stepId: 'stage_2', status: 'waiting' } }
+  const args = { ...f.args, stage: true, authorize: async () => true }
+  await assert.rejects(commitFactoryFlow(args))
+  f.write(policy, { ...f.factoryPolicy, operatorDelivery: { ...mandate, integration } })
+  f.write(join(f.state, 'workflow.json'), { labels: { dev: 'Build', pr: 'Open', integrate: 'Integrate' }, localStages })
+  await assert.rejects(commitFactoryFlow(f.args))
+  for (const patch of [{ step: 3 }, { jobId: randomUUID() }, { sessionId: randomUUID() }, { status: 'blocked' },
+    { dagu: { ...flow.dagu, stepId: 'stage_3' } }, { dagu: { ...flow.dagu, pending: { kind: 'complete' } } },
+    { timeline: [event] }, { status: 'queued', timeline: [...flow.timeline.slice(0, -1), { ...event, event: 'queued' }] },
+    { localStages: { ...localStages, pr: ['node', 'other.mjs'] } }]) {
+    f.write(path, { ...flow, ...patch })
+    await assert.rejects(commitFactoryFlow(args))
+  }
+  f.write(path, flow)
+  await assert.rejects(commitFactoryFlow({ ...args, authorize: undefined }))
+  await assert.rejects(commitFactoryFlow({ ...args, authorize: async () => false }))
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base)
+  const receipt = await commitFactoryFlow(args)
+  assert.equal(receipt.alreadyCommitted, false)
+  assert.equal(receipt.tree, f.candidate.tree)
+  assert.equal((await commitFactoryFlow(args)).alreadyCommitted, true)
+  assert.equal(f.git('rev-list', '--count', f.base + '..HEAD'), '1')
+})
+
 test('refuses changed delivery bytes and preserves an unrelated staged change', async t => {
   const f = fixture(t)
   const file = join(f.workspace, 'service.mjs')

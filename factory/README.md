@@ -46,8 +46,15 @@ Cada ejecución necesita un ID nuevo. El evento `plan` muestra los valores de `p
 | --- | --- | --- |
 | `codex` (predeterminado) | `gpt-6.2-sol` | `gpt-6-luna` |
 | `claude` | `sonnet` | `opus`, `haiku` |
+| `opencode-go` | `deepseek-v4.1-flash` | `glm-5.3-flash`, `deepseek-v4-pro` |
 
 Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional. Requiere una sesión local de Claude.ai iniciada con `claude auth login` y una versión con los flags de ejecución restringida que usa Crew, comprobados con Claude Code 2.1.358. La disponibilidad de los alias depende de la cuenta. Crew ejecuta Claude en el worktree con herramientas de lectura y edición de archivos. Crew registra la falla si el proveedor no completa la tarea.
+
+Para usar OpenCode Go configurá `"provider": "opencode-go"` y elegí uno de
+los modelos de la tabla. El CLI `opencode` usa las credenciales locales de
+OpenCode Go. Usá un checkout sin configuración de proyecto de OpenCode.
+La integración de Factory está probada con un CLI simulado. El acceso real
+depende de que la suscripción tenga una credencial vigente.
 
 La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código y los comandos antes de correrlos.
 
@@ -633,6 +640,13 @@ En este modo el operador solo puede leer y usar herramientas de Crew.
 Factory ejecuta los controles en tu equipo y Crew registra el commit local.
 La [guía de inventario](evals/lab/inventory/README.md) detalla los requisitos,
 los 16 controles externos y el informe privado con código, cambios y actividad.
+Con `--min-tasks 2 --chain` el operador elige cómo dividir el trabajo y envía
+todas las tareas juntas. El Lab comprueba qué agrega cada una. Con
+`--gitea /ruta/a/gitea` crea un repositorio por prueba y abre un PR al recibir la entrega.
+Usá `--gitea-home /ruta/privada` para compartir la instancia local entre pruebas.
+Agregá `--merge-if-valid` para [integrarlo tras la revalidación](evals/lab/inventory/README.md#varias-tareas-y-pr-local).
+Con `--pr-per-task`, cada flujo ejecuta las etapas **Desarrollo → PR → Validación → Merge**.
+La tarea siguiente parte del commit que Gitea confirmó en `main`.
 
 Para comparar el uso de una lección en seis sesiones independientes, usá
 la [suite de inventario](evals/lab/inventory/README.md#suite-de-seis-sesiones).

@@ -4,9 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { runInboxPass } from './intake.js'
 import { codex } from './codex.js'
 import { claude } from './claude.js'
+import { openCodeGo } from './opencode-go.js'
 import { verifyWebhookProject, webhookConfig } from './webhook.js'
 
-const agents = {codex,claude}
+const agents = {codex,claude,'opencode-go':openCodeGo}
 
 export async function dispatchWebhookInbox({root,directory,config,number} = {},signal,pass = runInboxPass) {
   try {

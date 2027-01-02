@@ -77,7 +77,10 @@ function safeNotFoundProbe(ticketId, method, path) {
   const root = '/' + resource
   if (parts.length === 1) {
     if (contractPath(ticketId, root)) return true
-    if (method !== 'GET' || !/^[a-z][a-z0-9_-]{0,31}$/i.test(resource)) return false
+    // The complete API has no future ticket routes to reserve. A negative POST
+    // still needs an exact not_found response and cannot count as route coverage.
+    if (method !== 'GET' && !(ticketId === 'T05' && method === 'POST')) return false
+    if (!/^[a-z][a-z0-9_-]{0,31}$/i.test(resource)) return false
     const normalized = root.toLowerCase()
     return resourceNames.includes(normalized) ? contractPath(ticketId, normalized) : true
   }

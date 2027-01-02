@@ -4,22 +4,23 @@ import { resolveFlow } from './flow.js'
 const modelsByProvider = new Map([
   ['codex', ['gpt-6.2-sol', 'gpt-6-luna']],
   ['claude', ['sonnet', 'opus', 'haiku']],
+  ['opencode-go', ['deepseek-v4.1-flash', 'glm-5.3-flash', 'deepseek-v4-pro']],
 ])
 
 export const readOnlyRole = Object.freeze({ provider: 'codex', model: 'gpt-6.2-sol', sandbox: 'read-only' })
 
 export function resolveAgent({ provider = 'codex', model }, workflow = false) {
   const models = modelsByProvider.get(provider)
-  if (!models) throw new Error('Proveedor inválido. Usá codex o claude.')
+  if (!models) throw new Error('Proveedor inválido. Usá codex, claude u opencode-go.')
   model = model === undefined ? (workflow && provider === 'codex' ? 'gpt-6-luna' : models[0]) : model
   if (!models.includes(model)) {
-    const name = provider === 'codex' ? 'Codex' : 'Claude'
+    const name = { codex: 'Codex', claude: 'Claude', 'opencode-go': 'OpenCode Go' }[provider]
     throw new Error('Modelo de ' + name + ' inválido. Usá ' + models.join(', ') + '.')
   }
   return { provider, model }
 }
 
-// Only the Codex worker runs a shell. Claude has no tool that could use the network.
+// Only the Codex worker runs a shell. Other workers have no network tool.
 export function networkPolicy(provider, network = true, name = 'network') {
   if (typeof network !== 'boolean') throw new Error(name + ' debe ser booleano')
   return provider === 'codex' ? { network } : {}
@@ -35,8 +36,8 @@ function validateFields(value, name, fields) {
 function resolveReadOnlyRole(role, name) {
   if (role === undefined) return readOnlyRole
   validateFields(role, name, ['provider', 'model'])
-  if (role.provider !== 'claude' || typeof role.model !== 'string') {
-    throw new Error(name + ' requiere provider claude y un modelo explícito')
+  if (!['claude', 'opencode-go'].includes(role.provider) || typeof role.model !== 'string') {
+    throw new Error(name + ' requiere provider claude u opencode-go y un modelo explícito')
   }
   return resolveAgent(role)
 }
@@ -62,7 +63,7 @@ export function resolveWorkflow(workflow, { pullRequest = false } = {}) {
   })
   const planner = resolveReadOnlyRole(workflow.planner, 'workflow.planner')
   const reviewer = resolveReadOnlyRole(workflow.reviewer, 'workflow.reviewer')
-  if (pullRequest && reviewer.provider === 'claude') {
+  if (pullRequest && reviewer.provider !== 'codex') {
     throw new Error('La revisión de pull requests requiere un revisor con acceso al diff Git completo')
   }
   return {

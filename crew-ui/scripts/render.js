@@ -33,12 +33,14 @@ function render(force = false) {
   }
   for (const event of sessionEvents) if (!flowTasks.has(taskKey(event.session))) noteStart(taskKey(event.session), event.time);
   const started = sessionStarts;
-  // Tasks the autopilot will take are rows too, before they have any event.
-  const queued = typeof autopilotQueued === 'function' ? autopilotQueued() : [];
+  // Both queues can name a task before its first conversation event.
+  const queued = [...queuedChainTasks(),...(typeof autopilotQueued === 'function' ? autopilotQueued() : [])];
   // The review queue and the task locks also name tickets that need attention, with or without events.
   const named = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
-      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked','waiting-human'].includes(run.status) || ['stopping','stopped'].includes(run.status)).map(run => run.task),
+      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked','waiting-human'].includes(run.status) ||
+        ['stopping','stopped'].includes(run.status) ||
+        (run.steps?.some(step => step.engine === 'factory') && ['starting','queued','running','advancing'].includes(run.status))).map(run => run.task),
       reviewQueue.filter(item => item.status === 'waiting').map(item => item.ticket),
       taskLocks.filter(lock => lock.state === 'unknown').map(lock => lock.ticket), queued))]
     // What was archived stays out, whatever still names it; the selected one is listed.

@@ -10,9 +10,9 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | --- | --- | --- | --- |
 | `crew.mjs` | CLI; dispatches to `tools/` and `crew-ui/` | `crew.mjs` | live |
 | `core/` | Reusable protocol, role contracts and history report | `core/INDEX.md` | live |
-| `crew-ui/` | Dashboard, Factory project configuration, scheduler, Dagu flows, autopilot, project operator, MCP and audit | `crew-ui/server.mjs` | live |
+| `crew-ui/` | Dashboard, Factory configuration and task queue, scheduler, Dagu flows, autopilot, project operator, MCP and audit | `crew-ui/server.mjs` | live |
 | `factory/` | Crew Factory development core, stages, opt-in GitHub webhook and CLI | `factory/README.md` | live |
-| `factory/evals/lab/` | Paired revisions, repair and lesson experiments, native inventory delivery with HTTP and SQLite project regressions before independent acceptance, private evidence and comparable deliveries | `factory/evals/lab/README.md` | experiment |
+| `factory/evals/lab/` | Paired revisions, batch execution with deferred evaluation, memory experiments, inventory chains with HTTP and SQLite checks, and private Gitea repositories with verified merges | `factory/evals/lab/README.md` | experiment |
 | `changes/` | Unreleased release notes, one file per change; `tools/changelog.mjs` assembles them | `changes/README.md` | live |
 | `tools/` | Modules behind the CLI, portable project profile, evolution queue and standalone maintenance scripts | `tools/INDEX.md` | live |
 | `skills/` | Procedures shared by projects | `skills/INDEX.md` | live |
@@ -26,7 +26,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 
 ## Flow
 
-1. `crew ui` starts `crew-ui/server.mjs`. With `--claude`, the [global operator](docs/operator-chat.md#global-operator) answers from evidence and follows a delivery through its durable flow. Owners can [restrict Global to Factory delivery](docs/flows.md#restricted-factory-delivery) with a verified local commit. A saved flow, a requirement or the operator creates a run.
+1. `crew ui` starts `crew-ui/server.mjs`. With `--claude`, the [global operator](docs/operator-chat.md#global-operator) answers from evidence and follows a delivery through its durable flow. Owners can [restrict Global to Factory delivery](docs/flows.md#restricted-factory-delivery) and require [integration inside each task's flow](docs/flows.md#integrating-each-task-inside-its-flow). A saved flow, a requirement or the operator creates a run.
 2. `crew-ui/scheduler.mjs` claims authorized work. Dagu holds the graph and releases each stage.
 3. `crew-ui/launch.mjs` starts the stage, including [Crew Factory runs](docs/flows.md#running-a-stage-with-crew-factory). Crew checks evidence and approvals before the next stage.
 4. Results stay in the project's private state, where the dashboard, `crew insights` and `crew audit` read them.

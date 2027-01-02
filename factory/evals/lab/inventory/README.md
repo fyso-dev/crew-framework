@@ -8,6 +8,10 @@ la suite de seis sesiones.
 
 ## Suite de seis sesiones
 
+La [extensión de pedidos](order-extension.md) define el siguiente ensayo,
+con migración de datos, asignación por lote, operaciones concurrentes
+y una comparación controlada con y sin memoria.
+
 El proyecto empieza **desde cero**. T01 recibe solo la premisa, el protocolo
 y un verificador fijo. Arranca sin implementación, README, historial de
 trabajo, datos ni recuerdos. La revisión local elegida aporta el motor de
@@ -154,6 +158,87 @@ En esta combinación, `--planner-model haiku`, `--planner-model sonnet` o
 `--planner-model opus` eligen el modelo para proponer el alcance y el plan.
 Sonnet es el valor predeterminado. La implementación usa Sonnet y la revisión
 usa Opus. El operador conserva la decisión sobre cómo organizar el trabajo.
+
+### Varias tareas y PR local
+
+El operador recibe un único pedido en **Sesiones**. Con `--min-tasks 2`
+elige cómo dividirlo, crea una tarea de Factory por incremento y confirma
+su commit antes de iniciar la siguiente. La primera debe incluir un servicio
+utilizable, documentación y regresiones ejecutables. Cada tarea necesita
+una clave de Crew distinta, controles aprobados y revisión del árbol exacto.
+
+Con `--chain` el operador envía el plan entero con `crew_run_flow_chain`.
+Crew ejecuta las tareas en orden y las muestra en **Flujos** a medida que
+arrancan. Si la espera vence, el operador retoma la misma cadena. Si una
+tarea se bloquea, las siguientes quedan en cola. El Lab exige evidencia
+del envío único, del orden y de los commits. Sin `--chain` acepta también
+tareas lanzadas de a una.
+
+El Lab recorre los commits de la semilla a la entrega y vuelve a probar cada
+versión por HTTP y SQLite. Una tarea cuenta si agrega al menos un criterio
+funcional que permanece aprobado hasta el final. Corregir solo documentación,
+agregar pruebas o recuperar un comportamiento perdido no suma otra tarea.
+El mínimo admite valores de 2 a 14. El informe identifica cada commit y
+los criterios incorporados. La entrega final debe pasar los 16 controles.
+
+Para ver la revisión en el navegador, indicá la ruta a un ejecutable local
+de Gitea de confianza. Probamos Gitea 29.0.0. Este ejemplo usa la sesión
+local de Claude y puede consumir varias llamadas por tarea.
+
+```sh
+node factory/evals/lab.mjs --operator --provider claude --live \
+  --requirement inventario-completo --delivery commit --min-tasks 2 --chain \
+  --gitea "$(command -v gitea)" --gitea-home "$lab/forja" \
+  --merge-if-valid --pr-per-task --timeout 2400 \
+  --out "$lab/entrega"
+```
+
+Sin `--live` se prepara el proyecto sin abrir Crew, Gitea ni una sesión de
+Claude. Elegí una carpeta nueva para cada corrida. Podés usar `--min-tasks`
+y `--gitea` por separado en el caso integral con commit.
+
+Con `--gitea` el Lab crea un repositorio nuevo `crew-lab/inventario-<id>`
+antes de enviar el pedido. Publica la semilla en `main`, protege esa rama
+y muestra la URL del repositorio, también disponible en `repository.json`.
+Si la entrega se bloquea, el repositorio conserva la semilla y los avances ya integrados.
+
+`--pr-per-task` requiere `--chain`, `--gitea` y `--merge-if-valid`.
+El operador decide el desglose y usa el flujo `delivery` configurado por el proyecto.
+Cada tarea recorre cuatro etapas de Dagu visibles en **Flujos**.
+
+1. **Desarrollo** usa Factory para implementar, ejecutar los controles y revisar el resultado.
+2. **PR** confirma el cambio aprobado y abre una solicitud de `delivery-<n>` a `main`.
+3. **Validación** comprueba la regresión pública y los criterios de aceptación sobre ese commit. Exige al menos un aporte funcional nuevo y que se conserven los criterios que ya pasaban. La última tarea debe cumplir los 16.
+4. **Merge** repite los controles y comprueba que el árbol, el commit y la base del PR sigan intactos. El flujo integra por avance rápido y confirma el SHA de `main` antes de dar paso a la siguiente tarea.
+
+Las tres últimas etapas son comandos locales del proyecto. Los ejecuta Crew sin otra llamada al proveedor.
+Un error bloquea el flujo y detiene las dependencias. El informe y `pull-request.json` registran los PR.
+La auditoría posterior vuelve a verificar la entrega completa sin integrar cambios.
+
+Con `--gitea-home` elegí un directorio nuevo o el de una instancia anterior
+del Lab, privado (0700), fuera de los checkouts y separado de las corridas.
+Conservá la misma ruta y el mismo binario para ver las pruebas juntas.
+El Lab intenta recuperar el puerto al reiniciar. Si está ocupado, muestra
+la nueva URL. Al omitir la opción, cada corrida inicia su propia instancia.
+
+El Lab inicia Gitea en `127.0.0.1`, con base SQLite propia,
+sin registro de usuarios, SSH ni Actions. Cualquiera con acceso a ese puerto
+local puede leer el repositorio. Solo recibe la semilla y los commits del
+proyecto de prueba. El operador no recibe credenciales ni permisos en la forja.
+Gitea exige el estado `crew-lab/acceptance`. Sin `--pr-per-task`, el Lab abre
+un solo PR de `delivery` a `main` al finalizar y revalida la entrega sin otra llamada a Claude.
+Sin `--merge-if-valid`, el PR queda abierto. Con ese flag, el Lab integra
+solo si ambas verificaciones coinciden y confirma los dos padres del merge
+y su árbol. Una validación fallida deja el PR abierto con el control en rojo.
+
+Las URL locales de Crew y Gitea siguen disponibles al terminar con `--gitea`.
+Consultá `informe/report.html` y, si hubo publicación, `pull-request.json` en
+la carpeta de la corrida. El registro incluye la ruta a la revalidación independiente,
+que se guarda fuera de esa carpeta. Para cerrar los servidores identificá
+los procesos que escuchan en los dos puertos publicados y detenelos desde
+el monitor de procesos de tu equipo.
+
+### Comparar entregas
 
 Para comparar dos corridas integrales cerradas, guardá cada una en su
 propio directorio. La comparación revalida las dos entregas sin abrir Crew

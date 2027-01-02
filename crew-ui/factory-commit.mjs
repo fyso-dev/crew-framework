@@ -141,16 +141,30 @@ function readJournal(directory, id) {
   }
 }
 
-function assertRunBinding(task, runId, flow, snapshot, run) {
+// The first local integration step may commit only once Crew has observed its launch.
+function firstLocalStep(flow, snapshot) {
+  const current = flow.timeline?.at(-1)
+  return flow.step === 2 && snapshot.step === 1 && flow.steps?.[1]?.engine === 'local' &&
+    flow.dagu?.status === 'waiting' && flow.dagu.stepId === 'stage_2' && !flow.dagu.pending &&
+    !flow.adapter && !flow.source && !flow.pullRequest && flow.session === flow.task &&
+    flow.status === 'running' && uuid.test(flow.jobId) && uuid.test(flow.sessionId) &&
+    flow.jobId !== snapshot.attemptId && current?.step === 2 && current.event === flow.status &&
+    current.jobId === flow.jobId && current.attemptId === flow.jobId && current.sessionId === flow.sessionId &&
+    current.status === flow.steps[1].status && current.agent === flow.steps[1].agent && current.session === flow.task
+}
+
+function assertRunBinding(task, runId, flow, snapshot, run, stage) {
   const expectedId = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0, 8) + '-' + snapshot.attemptId
   const factorySteps = flow.steps?.map((step, index) => step?.engine === 'factory' ? index + 1 : 0).filter(Boolean) ?? []
   const lastFactoryStep = factorySteps.at(-1)
   const lastFactorySuccess = flow.timeline?.findLast(event => event?.event === 'succeeded' && factorySteps.includes(event.step))
-  if (flow.task !== task || flow.engine !== 'dagu' || flow.mergedOutside || flow.noChange?.closed || flow.status !== 'completed' ||
+  const ready = stage ? firstLocalStep(flow, snapshot) : flow.status === 'completed' &&
+    flow.dagu?.status === 'succeeded' && !flow.dagu.pending && flow.dagu.stepId === null &&
+    flow.timeline?.some(event => event?.event === 'completed')
+  if (!ready || flow.task !== task || flow.engine !== 'dagu' || flow.mergedOutside || flow.noChange?.closed ||
       flow.version !== templateVersion(flow.steps, flow.after, flow.plan) ||
-      flow.dagu?.status !== 'succeeded' || flow.dagu.pending || flow.dagu.stepId !== null ||
       flow.dagu.runId !== runId || flow.dagu.name !== 'crew-' + runId.replaceAll('-', '') ||
-      !Array.isArray(flow.timeline) || !flow.timeline.some(event => event?.event === 'completed') ||
+      !Array.isArray(flow.timeline) ||
       snapshot.task !== task || snapshot.finished !== true || snapshot.status !== 'review' || snapshot.pr ||
       snapshot.step !== lastFactoryStep || !uuid.test(snapshot.attemptId ?? '') ||
       !idPattern.test(snapshot.id ?? '') || snapshot.id !== expectedId || run.task?.id !== snapshot.id ||
@@ -265,7 +279,7 @@ function existingCommit(root, expected, task) {
 
 const active = new Map()
 
-export async function commitFactoryFlow({ workspace, state, task, runId }) {
+export async function commitFactoryFlow({ workspace, state, task, runId, authorize, stage = false }) {
   if (typeof workspace !== 'string' || !workspace || typeof state !== 'string' || !state ||
       !uuid.test(runId ?? '')) throw new Error('Invalid local Factory delivery request')
   assertTaskKey(task)
@@ -274,18 +288,22 @@ export async function commitFactoryFlow({ workspace, state, task, runId }) {
   const crew = realpathSync(state)
   if (crew !== join(root, '.crew')) throw new Error('Crew state is outside the project')
   assertPrivateDirectory(crew)
+  if (typeof stage !== 'boolean' || (stage && typeof authorize !== 'function') ||
+      (authorize && await authorize() !== true)) throw new Error('Factory delivery is no longer authorized')
+  const policy = await operatorDelivery(crew)
+  if (!policy || stage !== Boolean(policy.integration)) throw new Error('Factory delivery stage does not match owner policy')
   const operationKey = root + '\0' + task + '\0' + runId
   const prior = active.get(operationKey)
   if (prior) return prior
-  const work = performCommit({ root, crew, task, runId })
+  const work = performCommit({ root, crew, task, runId, authorize, stage })
   active.set(operationKey, work)
   try { return await work } finally { if (active.get(operationKey) === work) active.delete(operationKey) }
 }
 
-async function performCommit({ root, crew, task, runId }) {
+async function performCommit({ root, crew, task, runId, authorize, stage }) {
   const policy = readPrivateJson(join(crew, 'factory.json'), 1024 * 1024)
   const configured = await operatorDelivery(crew)
-  if (!configured || !isDeepStrictEqual(configured, { engine: 'factory', commit: 'local' })) {
+  if (!configured || stage !== Boolean(configured.integration)) {
     throw new Error('Project owner has not authorized local Factory delivery')
   }
   const paths = rootPaths(root)
@@ -310,7 +328,7 @@ async function performCommit({ root, crew, task, runId }) {
   const requestFile = join(requestDirectory, 'state.json')
   const requestRecord = readPrivateJson(requestFile)
   const request = requestRecord.value
-  assertRunBinding(task, runId, flow, snapshot, run)
+  assertRunBinding(task, runId, flow, snapshot, run, stage)
   await checkDeliveryFlow(crew, flow, flow.localStages ?? {})
   const history = readJournal(paths.runs, snapshot.id)
   const expected = expectedCommit(run, snapshot, history)
@@ -350,6 +368,7 @@ async function performCommit({ root, crew, task, runId }) {
     sha = buildCommit(root, projectWorkspace, expected.candidate, expected.files, title, start.head)
   }
   verifyCommit(root, sha, expected.candidate, start.head)
+  if (authorize && await authorize() !== true) throw new Error('Factory delivery is no longer authorized')
   const policyAfter = readPrivateJson(join(crew, 'factory.json'), 1024 * 1024)
   const flowAfter = readPrivateJson(flowFile)
   const snapshotAfter = readPrivateJson(snapshotFile)
@@ -362,6 +381,7 @@ async function performCommit({ root, crew, task, runId }) {
       !isDeepStrictEqual(historyAfter, history) || await operatorDelivery(crew) === null) {
     throw new Error('Factory approval or owner policy changed during local delivery')
   }
+  if (stage) await checkDeliveryFlow(crew, flow, flow.localStages ?? {})
   const afterPrepare = captureDeliveryCandidate(root, projectWorkspace)
   if (gitValue(root, 'rev-parse', '--verify', 'HEAD') !== start.head ||
       afterPrepare.candidate.tree !== expected.candidate.tree || !equalFiles(afterPrepare.files, expected.files)) {

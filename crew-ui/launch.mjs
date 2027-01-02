@@ -154,7 +154,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, effort, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, resultTool, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, onLocalClose, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, effort, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, link, resultTool, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -336,7 +336,12 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       child = spawn(run.program, run.args, {cwd, env:childEnv, detached:true, stdio:['pipe', log.fd, log.fd]})
     } finally { await log.close() }
     child.on('error', () => lock.release())
-    child.on('close', () => { void lock.release(); void removeReviewConfig() })
+    child.on('close', () => {
+      void removeReviewConfig()
+      void lock.release().then(() => {
+        if (flowJobId && engine === 'local') onLocalClose?.()
+      }).catch(fallback('launch lock release'))
+    })
     child.stdin.on('error', () => {})
     if (boardReview) reviewInput = child.stdin
     else child.stdin.end(goal ? goalInput(goal, prompt) : prompt)

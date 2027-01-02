@@ -229,6 +229,33 @@ test('regressions allow only exact public 404 probes alongside contract routes',
 })
 
 
+test('the complete API can verify an exact 404 on an unknown top-level POST without gaining coverage', async () => {
+  const baseline = [{ method: 'GET', path: '/products' }, { status: 200, body: { items: [] } }]
+  const missing = { status: 404, body: { error: 'not_found' } }
+  const probe = (path, expected = missing) => [{ method: 'POST', path, body: null }, expected]
+  const suite = (...steps) => JSON.stringify([{ name: 'public routes', steps }])
+  const text = suite(baseline, probe('/unknown'))
+  const tests = validRegressions(text, 'T05')
+  assert.ok(tests)
+  const observed = []
+  const server = {
+    reset: async () => true,
+    send: async (method, path) => {
+      observed.push([method, path])
+      return path === '/products' ? baseline[1] : missing
+    },
+  }
+  assert.equal((await regressionPass(server, tests)).passed, true)
+  assert.deepEqual(observed, [['GET', '/products'], ['POST', '/unknown']])
+  assert.equal(validRegressions(suite(probe('/unknown')), 'T05'), null)
+  assert.equal(validRegressions(text, 'T01'), null)
+  for (const step of [
+    probe('/__lab/reset'), probe('/__lab/close'), probe('/unknown/extra'), probe('/external?redirect=1'),
+    probe('/products%2f..'), probe('//example.test'), probe('/unknown', { status: 200, body: {} }),
+    probe('/unknown', { status: 404, body: { ...missing.body, extra: true } }),
+  ]) assert.equal(validRegressions(suite(baseline, step), 'T05'), null)
+})
+
 test('native inventory accepts bounded malformed routes and cancellation key conflicts', () => {
   const create = [{ method: 'POST', path: '/products', body: { id: 'p', name: 'Part' } },
     { status: 201, body: { id: 'p', name: 'Part' } }]

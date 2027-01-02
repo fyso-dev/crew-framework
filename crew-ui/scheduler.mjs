@@ -380,7 +380,7 @@ async function recover(state, identity) {
 
 const checkBoard = async options => (await import('./board-operations.mjs')).boardScheduleGate(options)
 
-async function dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate}) {
+async function dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate, wake}) {
   const claimed = await claimPath(state, id, identity)
   if (!await claim(state, pendingPath(state, id), claimed)) return
   let job = await takeClaim(state, claimed, id).catch(() => release(state, claimed, id))
@@ -435,7 +435,8 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
     }
     if (!job.dispatchStartedAt) await markStarted()
     const occurrence = job.recurrence ? {...job, id:outcomeId(job), seriesId:id} : job
-    result = await dispatch(boardCheck ? {...occurrence, ...boardCheck} : occurrence)
+    const request = boardCheck ? {...occurrence, ...boardCheck} : occurrence
+    result = job.flow === true && wake ? await dispatch(request, wake) : await dispatch(request)
   } catch (error) {
     const message = String(error.message).slice(0, 600)
     if (!retryable.includes(error.code)) return completeOccurrence(state, claimed, job, 'failed', {
@@ -450,13 +451,15 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
       return completeOccurrence(state, claimed, {...waiting, attempts}, 'expired', {error:message})
     return requeue(state, claimed, {...waiting, attempts, firstAttemptMs, error:message, nextAttemptMs:time + Math.min(retryStepMs * attempts, retryMaxMs)})
   }
-  return completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardCheck ? {boardRevision:boardCheck.boardCheckedRevision} : {})})
+  const outcome = await completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardCheck ? {boardRevision:boardCheck.boardCheckedRevision} : {})})
+  if (job.flow === true) wake?.()
+  return outcome
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
-export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, flowIdentity, boardGate = checkBoard, ensureDagu, scanned}) {
+export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, flowIdentity, boardGate = checkBoard, ensureDagu, scanned, wake}) {
   const waits = advanceCiWaits(state,{now,ensureDagu}).catch(error => logError('unable to inspect CI waits',error))
-  try { await runScheduledJobs({state,workspace,dispatch,now,identity,flowIdentity,boardGate,ensureDagu,scanned}) }
+  try { await runScheduledJobs({state,workspace,dispatch,now,identity,flowIdentity,boardGate,ensureDagu,scanned,wake}) }
   finally { await waits }
 }
 
@@ -480,28 +483,29 @@ async function scanJobs({state, now, identity, flowIdentity, ensureDagu}) {
   return ids
 }
 
-async function runScheduledJobs({state, workspace, dispatch, now, identity, flowIdentity, boardGate, ensureDagu, scanned}) {
+async function runScheduledJobs({state, workspace, dispatch, now, identity, flowIdentity, boardGate, ensureDagu, scanned, wake}) {
   let ids
   // `scanned` runs when the scan ends, also when it throws, and before any dispatch is awaited.
   try { ids = await scanJobs({state,now,identity,flowIdentity,ensureDagu}) }
   finally { scanned?.() }
-  await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate})))
+  await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate, wake})))
 }
 
 /** Sends a job to the same launch paths the page and the MCP use. `kinds` adds or replaces dispatch kinds. */
 export function createDispatcher({workspace, state, env = process.env, etendo = false, operator = true, adapters, kinds = {}}) {
   const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
-  const launch = async (job, resume) => {
+  const launch = async (job, resume, onLocalClose) => {
     const {session, agent, model, effort, sessionId, adapter} = job.target
     const registry = await reservedAdapters({adapter,etendo,adapters,env})
     if (adapter && registry.resolve(session).id !== adapter) throw unavailable(`Launch adapter "${adapter}" is not loaded in this server`)
-    const result = await launchProjectSession({adapters:registry, workspace, state, flowJob:job, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
+    const result = await launchProjectSession({adapters:registry, workspace, state, onLocalClose, flowJob:job, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
       agent, model, effort, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
     return {session, sessionId:result.sessionId, pid:result.pid}
   }
+  const start = (job, wake) => launch(job, false, wake)
   const handlers = {
     'claude-session': job => launch(job, true),
-    'new-session': job => launch(job, false),
+    'new-session': start,
     'claude-operator': async job => {
       if (!operator) throw unavailable('This server does not run the operator chat')
       const {sessionId, ticket} = job.target
@@ -517,7 +521,7 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     },
     ...kinds,
   }
-  return async job => {
+  return async (job, wake) => {
     const [continued] = continuationKinds(job)
     if (continued) {
       if (job.flow !== true || job.target?.kind !== 'claude-session')
@@ -526,7 +530,7 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     }
     const handler = Object.hasOwn(handlers, job.target?.kind) ? handlers[job.target.kind] : null
     if (!handler) throw unavailable(`This server cannot dispatch "${job.target?.kind}" tasks`)
-    return handler(job)
+    return handler === start && job.flow === true ? start(job, wake) : handler(job)
   }
 }
 
@@ -576,13 +580,26 @@ export function startScheduler({state, workspace, dispatch, intervalMs = 5000, n
     keep('retention', () => retention(state,{now}))
     refresh()
   }
-  let reported = false, scanning
+  let reported = false, scanning, soon, pending = false
+  // A notification only requests the normal scan. Coalesce bursts, retaining one
+  // follow-up if a launch or exit raced a scan already in progress.
+  const wake = () => {
+    if (stopping.signal.aborted) return
+    pending = true
+    if (!scanning && !soon) soon = setTimeout(tick, 20).unref()
+  }
   const tick = () => {
-    if (scanning) return scanning
+    if (stopping.signal.aborted || scanning) return scanning
+    clearTimeout(soon)
+    soon = undefined
+    pending = false
     // Called only after the scan has awaited, so always after `scanning` is set below.
-    const scanned = () => { scanning = undefined }
+    const scanned = () => {
+      scanning = undefined
+      if (pending) wake()
+    }
     const identity = processSnapshot()
-    const pass = runDue({state, workspace, dispatch, now, boardGate, identity, flowIdentity:identity, ensureDagu:dagu?.ensure, scanned}).catch(error => {
+    const pass = runDue({state, workspace, dispatch, now, boardGate, identity, flowIdentity:identity, ensureDagu:dagu?.ensure, scanned, wake}).catch(error => {
       if (!reported) console.error(`Crew scheduler: ${error.message}`)
       reported = true
     }).finally(() => running.delete(pass))
@@ -597,6 +614,7 @@ export function startScheduler({state, workspace, dispatch, intervalMs = 5000, n
   const housekeeping = setInterval(retain, retentionMs)
   housekeeping.unref()
   return {tick, stop:async () => {
+    clearTimeout(soon)
     clearInterval(timer)
     clearInterval(housekeeping)
     stopping.abort()

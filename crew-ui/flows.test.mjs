@@ -18,7 +18,7 @@ import {linkTask} from '../tools/task-links.mjs'
 import {advanceCiWaits, advanceFlows, checkStart, closeMergedFlow, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, retryWaits, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {submitResult} from './stage-result.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {callerDirectory, writeJson, writeLaunchRecord} from './operator.mjs'
+import {callerDirectory, readLaunchRecord, writeJson, writeLaunchRecord} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
 import {rotateLogs} from './retention.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
@@ -121,6 +121,59 @@ test('a mark is written in place, so no temporary file is ever taken for a task'
   assert.equal((await stat(mark)).ino,before.ino)
   assert.deepEqual(await marked(p.state),[task])
 })
+
+async function beforeStart(t,offsets = {}) {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick('OK',0,undefined,{events:false,processId:process.pid})
+  const {nativeId:id} = p.dispatched[0]
+  const launch = await readLaunchRecord(p.state,task,id)
+  await writeLaunchRecord(p.state,{...launch,started:'fixture',liveLogOffset:0,outputOffset:0,...offsets})
+  const identity = {started:'fixture',command:'runner --session-id '+id}
+  const scan = (found = identity) => runDue({state:p.state,flowIdentity:async pid => pid === launch.pid ? found : null})
+  const live = join(p.state,'live.log')
+  const row = [new Date().toISOString(),task,'requested_by=developer',launch.label].join('  ')+'  '
+  const suffix = ' executor=process execution='+randomUUID()+'\n'
+  return {...p,scan,identity,live,start:row+'START'+suffix,end:row+'END exit=0'+suffix}
+}
+
+test('a dispatch scan before the first START waits only for the exact live launch',async t => {
+  const p = await beforeStart(t)
+  await p.scan()
+  assert.equal((await p.view()).status,'queued')
+  assert.equal(p.dagu.attempts.length,0)
+  await appendFile(p.live,p.start)
+  await p.scan()
+  assert.equal((await p.view()).status,'running')
+  await appendFile(p.live,p.end)
+  await p.scan()
+  assert.equal((await p.view()).status,'completed')
+  assert.equal(p.dispatched.length,1)
+})
+
+test('a fresh runner can finish between the first log read and the process lookup',async t => {
+  const p = await beforeStart(t)
+  await runDue({state:p.state,flowIdentity:async () => {
+    await appendFile(p.live,p.start+p.end)
+    return null
+  }})
+  assert.equal((await p.view()).status,'completed')
+})
+
+for (const reason of ['missing process','reused pid','wrong session','prior segment','lost START'])
+  test('a missing live log still blocks a stage with '+reason,async t => {
+    const p = await beforeStart(t,reason === 'prior segment' ? {liveLogFile:'1:2'} : {})
+    if (reason === 'lost START') {
+      await appendFile(p.live,p.start)
+      await p.scan()
+      await rm(p.live)
+    }
+    if (reason === 'reused pid') p.identity.started = 'different'
+    if (reason === 'wrong session') p.identity.command = 'another runner'
+    await p.scan(reason === 'missing process' ? null : p.identity)
+    const run = await p.view()
+    assert.deepEqual([run.status,run.reason],['blocked','Unconfirmed launch identity'])
+  })
 
 test('a stage is still accepted when the live log rotated after its launch', async t => {
   const p = await project(t)
