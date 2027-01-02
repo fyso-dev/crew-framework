@@ -21,6 +21,8 @@ export function checkRecoveryRoute(run, workflow) {
     throw Error('Cannot recover a CI wait or its resumed attempt')
   if (Object.hasOwn(run,'humanWait') || Object.hasOwn(run,'humanResume'))
     throw Error('Cannot recover a wait for a person or its resumed attempt')
+  // Recovery reads only the written answer, which carries no structured result.
+  if (steps.some(stage => stage.resultSchema)) throw Error('Cannot recover a flow with a resultSchema')
   if (run.adapter !== 'etendo' || run.session !== task || run.retryAllowed !== false ||
       !same(steps.map(s => s.status),path) || !same(run.after,[]) ||
       ['board','approval','grant','needsApproval','ownerFeedback','retryAuthorization','completionJobs'].some(k => Object.hasOwn(run,k)) ||

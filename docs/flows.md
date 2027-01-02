@@ -474,6 +474,25 @@ Each finding has exactly these three strings: `rule` up to 80 characters, `file`
 
 Crew cannot prove that a finding is mechanical: the rejecting agent declares it. The stage's opt-in, the count, the single round and the full re-check bound the effect. Projects add `smallFixes` to their own templates, and only new runs use it.
 
+### Structured results between stages
+
+A stage can declare `resultSchema`: the data it must hand on. Crew validates it, keeps it in the run record apart from the narrative handoff, and quotes it in the prompt of every later stage.
+
+```json
+{"status":"dev","agent":"developer","resultSchema":{"type":"object","required":["commit","checks"],"properties":{
+  "commit":{"type":"string","format":"commit"},
+  "checks":{"type":"array","maxItems":10,"items":{"type":"object","required":["name","status"],"properties":{
+    "name":{"type":"string","maxLength":80},"status":{"type":"string","enum":["passed","failed"]}}}}}}}
+```
+
+- The schema is a closed subset of JSON Schema: `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`), `properties`, `required`, `items`, `enum`, `maxLength`, `maxItems`, `description` and `format: "commit"` (40 lowercase hex). The root is an object, undeclared fields are refused, and it has at most 2000 bytes and 5 levels. Any other keyword is refused on save and at launch. `interactive`, Factory and `local` stages cannot declare it.
+- The agent sends `data` to `crew_submit_result`, which lists the stage's schema. It is required for `OK`, refused otherwise, and at most 1200 bytes. An error names the path and the rule, never the value.
+- An `OK` without valid data blocks the stage as `invalid-result`, and it can be retried. Status, approval, evidence, remote head and base checks still apply. A top-level `commit` with `format: "commit"` must equal the `commit` or `head` of the strict evidence and the commit of the approval grant.
+- Later stages get the data as quoted JSON that grants nothing. It is never cut, so a flow whose prompts cannot fit it is refused at launch. A `local` command gets no prompt, so it gets none.
+- A return or a relaunch drops the results of the stage it goes back to and of every later one. A stored result that is missing or altered stops the next stage before it launches.
+- The data is the agent's claim: the schema proves its shape, not that the checks passed.
+- Older Crew versions refuse the field, so upgrade every installation before using it.
+
 ### The result tool and block codes
 
 The agent of a flow stage submits its result with `crew_submit_result`: `result` (`OK`, `BLOCKED` or `REJECTED`), `blockCode` for `BLOCKED`, and under a strict policy the `evidence` of `OK` or `REJECTED`, with the same rules as the `CREW_EVIDENCE` line. An invalid call returns an error that names what is wrong, writes nothing, and can be corrected in the same session. A later valid call replaces the earlier one. Only the verified session of the current attempt may call it. Interactive and Factory stages do not get it, and a [check wait](#waiting-for-a-pull-request-check) is written as lines only.

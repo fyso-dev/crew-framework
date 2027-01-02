@@ -17,6 +17,7 @@ import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 import {instructionSection} from './flow-stop.mjs'
 import {smallFixSection} from './small-fix.mjs'
+import {resultsSection} from './result-schema.mjs'
 import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
 import {fallback} from './log-once.mjs'
 
@@ -73,7 +74,7 @@ async function readRun() {
 
 function goalOf(run, plan) {
   const {instruction} = run.steps[run.step-1]
-  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,instructionSection(run),smallFixSection(run),run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,resultsSection(run),instructionSection(run),smallFixSection(run),run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
   if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length

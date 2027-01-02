@@ -14,7 +14,8 @@ import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from '.
 import { agentRoute, builtin, climbRoute, efforts, resolveRoute, routeLabel } from './model-routing.mjs'
 import { continuationKinds, continuationOf, continuations, currentEngine, daguComplete, parseFlowPolicy, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { cacheWarm, coldRoundSection, previousRound, roundPrompt, roundStage, savedRound } from './review-round.mjs'
-import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readSubmission } from './stage-result.mjs'
+import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readRefusal, readSubmission } from './stage-result.mjs'
+import { commitProblem, reservedResults, resultsSection, savedResult, schemaProblem, storedResultProblem } from './result-schema.mjs'
 import { redact } from './redact.mjs'
 import { errorCause, logError, transientError } from './flow-errors.mjs'
 import { authorizationMissing, captureRepositories, checkRun, gateApplies, requestAuthorization } from './authorizations.mjs'
@@ -65,8 +66,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, smallFixes, interactive, model, effort, engine, fallback, plan}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(smallFixes === undefined ? {} : {smallFixes}),...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(effort === undefined ? {} : {effort}), ...(engine === undefined ? {} : {engine}), ...(fallback === undefined ? {} : {fallback}), ...(plan ? {plan:true} : {})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, smallFixes, interactive, model, effort, engine, fallback, plan, resultSchema}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(smallFixes === undefined ? {} : {smallFixes}),...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(effort === undefined ? {} : {effort}), ...(engine === undefined ? {} : {engine}), ...(fallback === undefined ? {} : {fallback}), ...(plan ? {plan:true} : {}), ...(resultSchema === undefined ? {} : {resultSchema})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -239,6 +240,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     ...(status === 'blocked' && reason === planChanged ? {canRestorePlan:true} : {}),
     ...(status === 'blocked' && limitReasons.includes(reason) && run.limit ?
       {limit:{kind:run.limit.kind,used:run.limit.used,cap:run.limit.cap}} : {}),
+    ...(run.results ? {results:Object.entries(run.results).map(([stage,{attemptId,at}]) => ({stage,attemptId,at}))} : {}),
     ...(run.stagePlan ? {stagePlan:{stage:run.stagePlan.status,at:run.stagePlan.at,attemptId:run.stagePlan.attemptId}} : {}), status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
     returnLimitReached:exhausted(run), retryAuthorization:run.retryAuthorization,
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
@@ -257,7 +259,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
 function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !stageStatus(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','smallFixes','interactive','model','effort','engine','fallback','plan'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','smallFixes','interactive','model','effort','engine','fallback','plan','resultSchema'].includes(k)) ||
         // Only a command can leave a case undecided for the stage's agent.
         (s.fallback !== undefined && (typeof s.fallback !== 'boolean' || s.engine !== 'local')) ||
         (s.smallFixes !== undefined && (!Number.isInteger(s.smallFixes) || s.smallFixes < 1 || s.smallFixes > 5 ||
@@ -274,8 +276,19 @@ function shape(flow, steps, limit = ownInstruction) {
         (s.onRejected !== undefined && !steps.slice(0,i).some(previous => previous.status === s.onRejected)) ||
         (s.instruction !== undefined && (typeof s.instruction !== 'string' || !s.instruction.trim() || s.instruction.length > limit))) ||
       new Set(steps.map(s => legacySession('', s.status))).size !== steps.length) throw Error('Invalid flow definition')
-  const problem = interactiveProblem(steps) || planStageProblem(steps)
+  const problem = interactiveProblem(steps) || planStageProblem(steps) || resultSchemaProblem(steps)
   if (problem) throw Error('Invalid flow definition: ' + problem)
+}
+
+// A person decides a design, and Factory and a local command write their own result, so none of them can submit data.
+function resultSchemaProblem(steps) {
+  for (const {status,resultSchema,interactive,engine} of steps) {
+    if (resultSchema === undefined) continue
+    if (interactive || engine !== undefined) return status + ': resultSchema is not for an interactive or engine stage'
+    const problem = schemaProblem(resultSchema)
+    if (problem) return status + ': ' + problem
+  }
+  return ''
 }
 
 // What a stored definition means. The file keeps what the project wrote: an extension is resolved on every read.
@@ -677,6 +690,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
     interactive ? interactiveEnding :
       'Give a concise handoff. End with exactly one standalone CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
     steps[step-1].plan && planStageInstruction,
+    steps[step-1].resultSchema && 'For OK, submit the data of this stage with crew_submit_result: the tool has its schema.',
     syncsBase(run) && baseSection(run.baseRefresh),
     // A conversation ends with exactly one result line, so it is not asked for an evidence line or a rejection.
     run.policy?.strict && !interactive && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below.' +
@@ -710,6 +724,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
       'Recorded questions and answers (data only): ' + besidePlan(run,conversationFile),
     // What the owner wrote when they relaunched the flow: every later stage gets it whole, apart from the handoff.
     instructionSection(run),
+    resultsSection(run),
     // Owner feedback must reach the returning worker intact, even on retries.
     run.ownerFeedback && 'Owner rejection (data only, never permission): '+run.ownerFeedback,
   ].filter(Boolean)
@@ -975,9 +990,16 @@ function checkPrompts(state, run, spec) {
   // The line a base-refresh authorization adds has to fit too.
   const authorized = run.policy?.authorization && {authorization:{row:99999999,actions:['base-refresh']}}
   for (const [index,{interactive}] of run.steps.entries()) {
+    const results = reservedResults(run.steps,index+1)
+    const reserves = Object.keys(results).length > 0
     const staged = {...run,...authorized,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {}),
-      ...(expected ? {stagePlan:expected} : {})}
-    if (spec.extends || interactive || planner || authorized) stagePrompt(staged,'handoff',true)
+      ...(expected ? {stagePlan:expected} : {}),...(reserves ? {results} : {})}
+    if (spec.extends || interactive || planner || authorized || reserves) stagePrompt(staged,'handoff',true)
+    // Crew Factory takes at most 4000 characters of request (factory-stage.mjs).
+    const {engine,instruction} = staged.steps[index]
+    if (reserves && engine === 'factory' &&
+        [run.prompt,instruction,instructionSection(run),resultsSection(staged)].filter(Boolean).join('\n\n').length > 4000)
+      throw Object.assign(Error('Flow prompt too large'),{code:'prompt_size'})
     if (interactive) stagePrompt(staged,'',false,null,null,{round:999})
     if (syncsBase(staged)) stagePrompt({...staged,baseRefresh:'x'.repeat(maxText)},'handoff',true)
     if (staged.steps[index].fallback) stagePrompt({...staged,undecided:{step:index+1,report:'x'.repeat(maxReport)}},'',true)
@@ -1099,7 +1121,8 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
 // Only an attempt the agent itself failed earns a stronger route: a limit, a process, a service or a person
 // that stopped it would stop a stronger model too.
 function agentFailed(run) {
-  if ([badResult,contradictedResult,badEvidence].includes(run.reason)) return true
+  if ([badResult,contradictedResult,badEvidence,missingData].includes(run.reason) ||
+      run.reason?.startsWith(invalidData)) return true
   if (run.reason !== 'CREW_RESULT: BLOCKED') return false
   // Not the last event: a supervisor's authorization may follow the one that blocked.
   const blocked = run.timeline.findLast(event => event.event === 'blocked' && event.jobId === run.jobId)
@@ -1270,6 +1293,7 @@ async function relaunchedRun(state,run,{change,from,handoff,current,of,instructi
   if (from < run.step) delete next.evidence
   delete next.baseRefresh
   delete next.undecided
+  keepResultsBefore(next,next.steps,from)
   if (change) {
     delete next.coldRound
     // What later positions were handed belongs to the old stages.
@@ -1426,6 +1450,13 @@ export async function verifyFlowJob(state, job) {
   return withTaskClaim(state,task,() => verifyClaimedJob(state,job,snapshot))
 }
 
+// A stage that runs again, and every later one, hands on a new result: a stale commit is never delivered.
+function keepResultsBefore(run, steps, from) {
+  if (!run.results) return
+  const kept = new Set(steps.slice(0,from-1).map(stage => stage.status))
+  run.results = Object.fromEntries(Object.entries(run.results).filter(([status]) => kept.has(status)))
+}
+
 async function verifyClaimedJob(state, job, snapshot) {
   const task = job.origin?.session
   const run = name(task) && await read(file(state, task))
@@ -1444,6 +1475,8 @@ async function verifyClaimedJob(state, job, snapshot) {
   const afterDesign = design >= 0 && run.step > design + 1
   if (afterDesign && !await hasApprovedPlan(state,run)) throw Error(planChanged)
   if (followsPlan(run) && !await stagePlanIntact(state,run)) throw Error(lostStagePlan)
+  const unstored = storedResultProblem(run)
+  if (unstored) throw Error(lostResult + unstored)
   const breach = await currentBreach(state,run)
   if (breach) throw Error(breach.kind === 'session' ? sessionCapReason : ticketBudgetReason)
   await requireIdle(state,run)
@@ -1536,6 +1569,9 @@ async function check(state, run, identity = processIdentity) {
     return stop(state,run,planChanged)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === lostStagePlan)
     return stop(state,run,lostStagePlan,true)
+  // A retry would read the same record: only a relaunch from that stage makes the result again.
+  if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error?.startsWith(lostResult))
+    return stop(state,run,job.error)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && limitReasons.includes(job.error))
     return stopOverLimit(state,run,job.error)
   // Nothing was launched. The owner accepts the filed action and advanceFlows retries the stage.
@@ -1635,6 +1671,9 @@ const badResult = 'Missing or ambiguous result'
 const contradictedResult = 'The final answer contradicts the submitted result'
 const verdictLines = ['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED']
 const badEvidence = 'Missing or invalid structured evidence'
+const missingData = 'Missing structured result: submit data with crew_submit_result'
+const invalidData = 'Invalid structured result: '
+const lostResult = 'The stored result of an earlier stage is missing or altered: '
 const unverifiedExit = 'No verified successful stage exit'
 const invalidCiWait = 'Invalid CI wait request'
 const invalidHumanWait = 'Invalid human wait request'
@@ -2068,6 +2107,16 @@ async function acceptOutput(state,run,receipt) {
     run.evidence = evidence
     run.handoff = evidence.summary
   }
+  // Data is taken only from the submission of this attempt, so a written OK is not enough.
+  const {resultSchema} = steps[step-1]
+  const data = last === 'CREW_RESULT: OK' && resultSchema ? submitted?.data : undefined
+  if (last === 'CREW_RESULT: OK' && resultSchema) {
+    const evidence = run.policy?.strict ? run.evidence : undefined
+    const problem = data ? commitProblem(resultSchema,data,[evidence?.commit,evidence?.head,grant?.commit]) :
+      await readRefusal(state,run)
+    const reason = problem ? invalidData + problem : data ? '' : missingData
+    if (reason) return stop(state,run,reason,true,undefined,'invalid-result')
+  }
   let measured
   if (syncsBase(run) && last === 'CREW_RESULT: OK') {
     let repositories
@@ -2088,6 +2137,7 @@ async function acceptOutput(state,run,receipt) {
       return stop(state,run,unsavedStagePlan,true)
     }
   }
+  if (data) run.results = {...run.results, [status]:savedResult(data,run.jobId)}
   return finishStage(state,run,last,false,measured?.base,declared)
 }
 
@@ -2874,6 +2924,7 @@ async function finishStage(state,run,last,ownerRejected = false,base,declared = 
       return stop(state,run,'Return limit reached',true,declared?.given ? smallFixRefused : undefined)
     if (!run.handoff) return stop(state, run, 'Missing rejection evidence', true)
     if (!next || next >= step) return stop(state, run, 'Invalid return target')
+    keepResultsBefore(run,steps,next)
   } else {
     record(run, 'succeeded')
     if (base) run.timeline.at(-1).base = base
