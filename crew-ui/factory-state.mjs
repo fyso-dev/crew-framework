@@ -71,6 +71,11 @@ const journalLimit = 256 * 1024
 const factoryRequestId = /^flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const displayText = value => typeof value === 'string' ? redact(value) : null
 const displayList = value => Array.isArray(value) ? value.map(displayText) : null
+// The output of a failed check, redacted again before the page gets it.
+const checkOutputView = value => ({
+  ...(Array.isArray(value?.failures) && {failures:value.failures.slice(0,10).map(line => redact(String(line).slice(0,200)))}),
+  ...(typeof value?.outputTail === 'string' && {outputTail:redact(value.outputTail.slice(-1500))}),
+})
 
 async function factoryDirectory(state,run) {
   const workspace = dirname(state)
@@ -140,7 +145,7 @@ async function factoryJournal(directory, id) {
         case 'check-failed':
           if (control) {
             Object.assign(control,{label:'Control fallido',checkStatus:'failed',end:text(event.time),
-              exitCode:Number.isInteger(event.exitCode) ? event.exitCode : undefined})
+              exitCode:Number.isInteger(event.exitCode) ? event.exitCode : undefined,...checkOutputView(event)})
             control = undefined
           } else add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode)
           break
@@ -292,7 +297,9 @@ export async function factoryView(state,run) {
   ])
   const pullRequest = snapshot.pullRequest?.url
     ? {pullRequest:{number:snapshot.pullRequest.number,url:snapshot.pullRequest.url}} : {}
-  return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,...pullRequest,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
+  const checkFailure = snapshot.checkFailure
+    ? {checkFailure:{checkNumber:snapshot.checkFailure.checkNumber,...checkOutputView(snapshot.checkFailure)}} : {}
+  return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,...pullRequest,...checkFailure,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
     files:displayList(snapshot.files),criteria:displayList(snapshot.criteria),plan:displayText(snapshot.plan),changedFiles:displayList(snapshot.changedFiles),
     blocks:(blocks ?? []).map(({kind,label,state}) => ({kind,label:displayText(label),state})),usage:usage ?? [],evidence,previous,...factoryRequestDetails(request,history),
     digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending)}

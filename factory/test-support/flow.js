@@ -97,7 +97,9 @@ const dir = process.env.FLOW_TEST
 appendFileSync(dir + '/checks.log', 'x')
 const wait = () => {
   if (existsSync(dir + '/hold-check')) return setTimeout(wait, 20)
-  process.exit(readFileSync('app.txt', 'utf8').includes('broken') ? 1 : 0)
+  const broken = readFileSync('app.txt', 'utf8').includes('broken')
+  if (broken) console.log('not ok 1 - app.txt works')
+  process.exitCode = broken ? 1 : 0
 }
 wait()
 `

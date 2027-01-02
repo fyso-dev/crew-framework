@@ -8,7 +8,7 @@ import { requireSameCandidate } from './candidate.js'
 import { buildTree, captureDeliveryCandidate } from './delivery.js'
 import { git } from './github.js'
 import { spawnGroup } from './process-group.js'
-import { redact } from './redact.js'
+import { plainOutput, redact } from './redact.js'
 
 export const hookLimit = 10 * 60_000
 const outputLimit = 1500
@@ -89,9 +89,7 @@ function hasHook(cwd, localDelivery) {
   })
 }
 
-const outputTail = output => redact(output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n')
-  .replace(/[\p{Cc}\p{Cf}]/gu, character => /[\n\t]/.test(character) ? character : ''))
-  .trim().slice(-outputLimit)
+const outputTail = output => redact(plainOutput(output)).trim().slice(-outputLimit)
 
 // The hooks run like a check: in the worktree of the run, with its environment and
 // its process supervision, plus a time limit. Cancelling Crew stops them too.

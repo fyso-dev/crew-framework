@@ -232,6 +232,12 @@ function renderFactoryCheck(check, existing) {
   command.append(element('code',check.command));
   details.append(element('summary','Ver comando configurado'),command);
   card.append(head,meta,details);
+  if (check.failures || check.outputTail) {
+    const output = factoryCheckOutput(check,element,check.time);
+    const tail = output.find(node => node.className === 'check-tail');
+    if (tail) tail.open = existing?.querySelector('details.check-tail')?.open ?? false;
+    card.append(...output);
+  }
   return card;
 }
 

@@ -146,6 +146,26 @@ export function factoryPlan(factory, element, {collapsible = false} = {}) {
   return plan
 }
 
+// What a failed check printed. Only text nodes: the output is not trusted.
+export function factoryCheckOutput({failures,outputTail}, element, key) {
+  const parts = []
+  if (failures?.length) {
+    const names = element('pre')
+    names.append(element('code',failures.join('\n')))
+    parts.push(element('small','Tests que fallaron'),names)
+  }
+  if (outputTail) {
+    const details = element('details',undefined,'check-tail')
+    // The page keeps this one open across its updates.
+    details.dataset.step = 'check-output:' + key
+    const tail = element('pre')
+    tail.append(element('code',outputTail))
+    details.append(element('summary','Final de la salida'),tail)
+    parts.push(details)
+  }
+  return parts
+}
+
 export function factoryCard(item, {element, request, reload, showPlan = true}) {
   const factory = item.factory
   const box = element('section',undefined,'flow-factory')
@@ -161,6 +181,7 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
     box.append(link)
   }
   if (factory.reason) box.append(element('p',factory.reason,'flow-reason'))
+  if (factory.checkFailure) box.append(...factoryCheckOutput(factory.checkFailure,element,factory.id))
   const progress = [factory.attempt && 'Intento · ' + factory.attempt,
     factory.usage.length && 'Consumo · ' + factoryUsage(factory.usage)].filter(value => value && !value.endsWith('· '))
   if (progress.length) box.append(element('small',progress.join(' · ')))

@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline'
+import { checkOutput, checkOutputLabel } from './check-output.js'
 import { spawnGroup } from './process-group.js'
 
 export function taskBrief({ id, title, files, checks, workflow }) {
@@ -68,6 +69,14 @@ export function stageContext(stage) {
   ]
 }
 
+// JSON keeps the output inside its own line, whatever it says.
+function checkOutputPrompt(feedback) {
+  const output = checkOutput(feedback)
+  return Object.keys(output).length
+    ? ['The next line is ' + checkOutputLabel + '.', JSON.stringify(output)]
+    : []
+}
+
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
@@ -101,6 +110,7 @@ export function taskPrompt(task) {
       'Check ' + task.checkFeedback.checkNumber + ' in the task brief (one-based) exited with code ' +
         task.checkFeedback.exitCode + '. Crew will rerun all original checks after this repair.',
       'Check diagnostic: ' + task.checkFeedback.excerpt,
+      ...checkOutputPrompt(task.checkFeedback),
       'Repair the cause within the original file list, then rerun the failing check or the focused reproduction and report the result.',
     ] : []),
     ...sourceContext(task),

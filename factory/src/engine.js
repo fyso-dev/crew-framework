@@ -3,6 +3,7 @@ import { basename, resolve, sep } from 'node:path'
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { validateRolePrompts } from './agent-process.js'
+import { checkOutputCollector } from './check-output.js'
 import { validateDelivery } from './delivery.js'
 import { validatePullRequest } from './pull-request.js'
 import { createWorkspace } from './git.js'
@@ -165,10 +166,12 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
   const captures = []
   // Each stream keeps its own tail, so the other one cannot push an npm error out of it.
   const tails = new Map()
+  const collector = checkOutputCollector()
   for (const stream of [child.stdout, child.stderr]) {
     if (collectOutput) {
       let startsMidLine = false
       const capture = text => {
+        if (repairChecks) collector.add(stream, text)
         tails.set(stream, ((tails.get(stream) ?? '') + text).slice(-4097))
         captures.push({ stream, output: text, startsMidLine })
         startsMidLine = !text.endsWith('\n')
@@ -194,7 +197,8 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
   control?.signal.throwIfAborted()
   const output = captures.map(chunk => chunk.output).join('')
   // A numeric exit from the guard itself is not an exit from the check.
-  return { code, signal, error, output, captures, tails: [...tails.values()], reported: child.exitCode === null }
+  return { code, signal, error, output, captures, tails: [...tails.values()], reported: child.exitCode === null,
+    failureOutput: () => collector.result([child.stdout, child.stderr]) }
 }
 
 export function resolveTask(task) {
@@ -320,7 +324,7 @@ export async function runChecks({
       scope.verify()
       onCheckBoundary?.(scope.ancestors())
     }
-    const { code, signal, error, output, captures, tails, reported } = result
+    const { code, signal, error, output, captures, tails, reported, failureOutput } = result
     const checked = snapshot(workspace, allowed, log)
     try {
       requireSameCandidate(expected, checked)
@@ -338,7 +342,8 @@ export async function runChecks({
             return {
               checkFailure: {
                 checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed, workspace.cwd),
-                ...(environment && { environment }),
+                // An environment failure already has its cause, so its output is not recorded.
+                ...(environment ? { environment } : failureOutput()),
               },
               expected,
             }

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { checkOutput } from './check-output.js'
 import { runBlocks } from './defrag.js'
 import { assertUnchanged, buildTree } from './delivery.js'
 import { events } from './events.js'
@@ -28,6 +29,10 @@ export async function describeRequests(directory, id) {
       // An interface with its own buttons words this pause without naming terminal commands.
       ...(run?.outcome?.reason === 'check-environment' && {
         environment: { checkNumber: run.outcome.checkNumber, code: run.outcome.environment },
+      }),
+      // What the failed check printed, already bounded and redacted.
+      ...((run?.outcome?.failures || run?.outcome?.outputTail) && {
+        checkFailure: { checkNumber: run.outcome.checkNumber, ...checkOutput(run.outcome) },
       }),
       blocks: runBlocks(history),
       ...(id !== undefined && {

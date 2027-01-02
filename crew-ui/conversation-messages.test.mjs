@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm'
 import {excerpt, isAutopilot, isSupervisor, presentMessages} from './conversations.mjs'
 import {parseMarkdown} from './markdown.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
+import {factoryCard, factoryCheckOutput} from './factory-card.mjs'
 
 const msg = (agent, text = 'x') => ({type:'message', agent, text}), tools = {type:'tool-batch', calls:[]}
 const flags = list => presentMessages(list).map(r => [!!r.assignment, !!r.continued])
@@ -198,6 +199,24 @@ test('the supervisor chat keeps author and time on every message', () => {
     assert.equal(node.find('small').textContent, '10:00')
     assert.equal(node.find('button'), undefined)
   }
+})
+
+test('a failed Factory check shows the failing test and the end of its output as text', () => {
+  const context = {
+    element:(tag,text,className) => Object.assign(new FakeNode(tag,text), className && {className}),
+    gearMascot:() => new FakeNode('svg'),formatTime:() => '10:00',factoryCheckOutput,
+  }
+  runInNewContext(section('function renderFactoryCheck(', 'function renderLogEvidence('),context)
+  const card = context.renderFactoryCheck({status:'failed',name:'npm test',command:'npm test',exitCode:1,
+    failures:['not ok 1 - keeps <b>the total</b>'],outputTail:'expected 2'})
+  assert.match(card.textContent,/Tests que fallaronnot ok 1 - keeps <b>the total<\/b>/)
+  assert.equal(card.find('b'),undefined)
+  const tail = card.named('check-tail')
+  assert.deepEqual([tail.open,tail.find('summary').textContent,tail.find('pre').textContent],[false,'Final de la salida','expected 2'])
+  const request = factoryCard({factory:{id:'flow-1',status:'paused',reason:'Check 1 failed',usage:[],decisions:[],
+    checkFailure:{failures:['✖ <img> renders']}}},{element:context.element})
+  assert.match(request.textContent,/Check 1 failedTests que fallaron✖ <img> renders/)
+  assert.equal(request.find('img'),undefined)
 })
 
 test('a live Factory check explains who runs it and keeps the configured command folded', () => {
