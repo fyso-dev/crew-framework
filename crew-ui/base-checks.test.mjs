@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {describeFailure, ensureBaseChecks, forgetBaseChecks, knownBaseChecks, originCommit} from './base-checks.mjs'
+import {baseChecksOf, describeFailure,ensureBaseChecks, forgetBaseChecks, knownBaseChecks, originCommit} from './base-checks.mjs'
 
 async function project(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-base-checks-test-')))
@@ -65,6 +65,15 @@ test('a passing and a failing base are each checked once per commit and check li
   assert.match(describeFailure(failed,'modules/app'),/salió con código 3.*\.crew\/base-checks\/modules_app\.json/)
 
   for (const path of await runs()) assert.equal(existsSync(path),false,'every worktree is gone')
+})
+
+test('the setup runs before the checks on the unchanged base', async t => {
+  const {commit,ensure} = await project(t)
+  const head = await commit('code.txt','0')
+  const node = script => [process.execPath,'-e',script]
+  const checks = baseChecksOf({task:{setup:[node('require("node:fs").writeFileSync("installed","")')],
+    checks:[node('process.exit(require("node:fs").existsSync("installed") ? 0 : 1)')]}})
+  assert.deepEqual(await ensure({commit:head,checks}),{ok:true})
 })
 
 test('a later command does not run after a failure, and a dropped pass is checked again', async t => {

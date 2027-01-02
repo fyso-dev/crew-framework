@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { taskPrompt } from '../src/agent-process.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const fake = String.raw`
@@ -66,7 +67,7 @@ function fixture(t) {
     writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + fake, { mode: 0o700 })
   }
 
-  return function run(id, overrides, scenario = 'success') {
+  return function run(id, overrides, scenario = 'success', env = {}) {
     const contract = join(root, id + '.json')
     const trace = join(root, id + '-trace.jsonl')
     writeFileSync(contract, JSON.stringify({
@@ -79,7 +80,7 @@ function fixture(t) {
         ...process.env, PATH: bin + delimiter + process.env.PATH,
         CREW_TEST_TRACE: trace, CREW_TEST_SCENARIO: scenario,
         ANTHROPIC_API_KEY: 'mock-key', ANTHROPIC_AUTH_TOKEN: 'mock-token',
-        CLAUDE_CODE_OAUTH_TOKEN: 'mock-oauth', CLAUDE_CODE_USE_BEDROCK: '1',
+        CLAUDE_CODE_OAUTH_TOKEN: 'mock-oauth', CLAUDE_CODE_USE_BEDROCK: '1', ...env,
       },
     })
     assert.ifError(result.error)
@@ -145,6 +146,27 @@ test('keeps Codex as the default and explicitly passes its model', t => {
   assert.ok(invocations[0].args.includes('--model=gpt-6.2-sol'))
   assert.ok(invocations[0].args.includes('workspace-write'))
   assert.ok(invocations[0].args.includes('sandbox_workspace_write.network_access=true'))
+})
+
+test('the Codex worker shell keeps the PATH and Crew session, and no other variable is passed', t => {
+  const run = fixture(t)
+  const { result, invocations } = run('shell-run', {}, 'success',
+    { CREW_SESSION: 'session-1', CREW_STATE_ROOT: '/state root', CREW_CLI: 'crew-cli', OTHER_SECRET: 'private-value' })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const { args } = invocations[0]
+  assert.ok(args.includes('allow_login_shell=false'))
+  assert.ok(args.some(arg => arg.startsWith('shell_environment_policy.set.PATH=')))
+  assert.ok(args.includes('shell_environment_policy.set.CREW_SESSION="session-1"'))
+  assert.ok(args.includes('shell_environment_policy.set.CREW_STATE_ROOT="/state root"'))
+  assert.doesNotMatch(args.join('\n'), /private-value|mock-/)
+})
+
+test('each worker is told what it can run', () => {
+  const task = { id: 'x', files: ['app.txt'], checks: [['npm', 'test']] }
+  assert.match(taskPrompt({ ...task, provider: 'claude' }), /cannot run any check/)
+  assert.doesNotMatch(taskPrompt({ ...task, provider: 'claude', checkFeedback: { checkNumber: 1, exitCode: 1, excerpt: 'x' } }),
+    /reproduce the failed check|rerun the failing check/)
+  assert.match(taskPrompt({ ...task, provider: 'codex' }), /same PATH as the checks.*has no network/)
 })
 
 test('reports Claude authentication and execution failures without fallback or checks', t => {

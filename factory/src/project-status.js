@@ -18,7 +18,7 @@ const reasons = new Set([
   'worker-spawn-failed', 'provider-error', 'check-failed', 'check-repeated', 'check-exhausted', 'check-environment', 'worker-no-changes',
   'review-exhausted', 'repair-review-rejected', 'flow-returns-exhausted', 'flow-rejected',
   'flow-attempts-exhausted', 'pr-out-of-scope', 'pr-changed', 'pr-unavailable',
-  'pr-worktree-changed',
+  'pr-worktree-changed', 'setup-failed',
 ])
 
 function verifiedUrl(root, state, history) {

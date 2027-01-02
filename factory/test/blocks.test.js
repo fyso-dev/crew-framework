@@ -72,7 +72,7 @@ process.stdin.on('end', async () => {
 })
 `
 
-function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workflow = {}, files, prepare } = {}) {
+function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workflow = {}, files, prepare, task = {} } = {}) {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'crew-blocks-test-')))
   const root = join(temp, 'repo')
   const bin = join(temp, 'bin')
@@ -108,7 +108,7 @@ const fs = require('node:fs')
 fs.appendFileSync(process.env.BLOCKS_TEST + '/checks', 'common\\n')
 if (process.env.BLOCKS_SCENARIO === 'common-failure' && !fs.readFileSync('a.txt', 'utf8').includes('flow')) process.exit(9)`]
   writeFileSync(join(temp, 'task.json'), JSON.stringify({
-    id: 'flow', title: 'Build everything', files: files ?? blocks.flatMap(item => item.files), checks: [common],
+    id: 'flow', title: 'Build everything', files: files ?? blocks.flatMap(item => item.files), checks: [common], ...task,
     workflow: {
       criteria: ['Each part works', 'They work together'], mode: 'auto', maxAttempts: 3,
       blocks: { maxLaunches: 12, checks: Object.fromEntries(names.map(name => [name, quick(name)])), ...policy }, ...workflow,
@@ -193,6 +193,22 @@ test('independent blocks overlap, dependents wait and one review covers the inte
   assert.doesNotMatch(usage, /crew\/bloques/)
   assert.match(usage, /REGISTRADO +50 /)
   assert.match(ok(f.crew('barrier', ['watch', 'flow'])), /block +C · c · verificado/)
+})
+
+test('every block worktree gets the setup, one install at a time', t => {
+  // The directory makes a second install fail while another one is running.
+  const setup = [[process.execPath, '-e', `
+const fs = require('node:fs')
+const dir = process.env.BLOCKS_TEST
+fs.mkdirSync(dir + '/installing')
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+fs.appendFileSync(dir + '/setups', process.cwd() + '\\n')
+fs.rmdirSync(dir + '/installing')`]]
+  const f = fixture(t, { task: { setup } })
+  ok(f.run('barrier'))
+  const installed = readFileSync(join(f.temp, 'setups'), 'utf8').trim().split('\n')
+  assert.equal(installed.length, 4)
+  assert.equal(new Set(installed).size, 4)
 })
 
 test('a third independent block waits for capacity', t => {

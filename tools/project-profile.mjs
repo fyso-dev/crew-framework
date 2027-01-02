@@ -186,7 +186,7 @@ function validateFactory(config, flow) {
     const hasPullRequest = Object.hasOwn(value,'pullRequest')
     if (!hasTask && !hasPullRequest) refuse('Missing Factory task or pull request policy')
     const validTask = task => {
-      ownKeys(task, ['scope','files','checks','workflow','persistCodexSessions','rolePrompts','context','compressContext','pullRequest'], 'Factory task')
+      ownKeys(task, ['scope','files','setup','checks','workflow','persistCodexSessions','rolePrompts','context','compressContext','pullRequest'], 'Factory task')
       if (task.workflow) ownKeys(task.workflow, ['mode','worker','maxAttempts','blocks','flow'], 'Factory workflow')
       // Native taskPolicy is pure: it validates declarations without running checks or using credentials.
       taskPolicy(task)

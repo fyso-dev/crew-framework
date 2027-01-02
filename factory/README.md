@@ -118,6 +118,19 @@ Un fallo con el mismo digest del candidato, número de control y código de sali
 
 Si el worker que debía corregir un control fallido deja el candidato con el mismo digest, Crew no repite ningún control: pausa con `worker-no-changes`, aunque fuera el último intento. El motivo de la pausa muestra el último mensaje del worker, recortado a 1000 caracteres. Ese texto sale del modelo, que pudo copiar la salida del control: el ocultamiento de secretos usa patrones y es de mejor esfuerzo. Corregí la causa y usá `crew resume <id>`, o **Reanudar** en el panel: si el candidato no cambió, Crew repite los controles sin lanzar el worker, incluso con `maxAttempts` agotado, y si el mismo control vuelve a fallar pausa con `check-repeated`. Si editaste el worktree, retoma como cualquier otra pausa y necesita un intento disponible. En un flujo, la comparación se hace al llegar a `checks` y el mensaje es el de la etapa `work` que recibió el fallo.
 
+### Preparación del worktree y entorno del worker
+
+Un worktree nuevo no trae las dependencias instaladas. Una tarea con `workflow` puede declarar `task.setup`, una lista no vacía de comandos con la misma forma que `checks`:
+
+```json
+"setup": [["npm", "ci", "--prefer-offline"]],
+"checks": [["npm", "test"]]
+```
+
+Crew corre el setup una vez por worktree, después de la aprobación del plan y antes del primer worker o control; con bloques, cada worktree de bloque lo corre, de a uno por vez. Los archivos que nombran sus comandos tienen la misma protección que los que nombran los controles. No puede modificar archivos versionados ni dejar archivos nuevos que Git no ignore; `node_modules` ignorado está permitido. Si falla, Crew pausa con `setup-failed`, sin lanzar el worker ni gastar un intento, e informa el número de comando, cómo terminó y el final de la salida (con un error de npm del entorno, solo su código). `crew resume <id>` lo repite. El setup no es evidencia de revisión: si el cambio puede tocar el lockfile, dejá `npm ci` también en `checks`.
+
+El shell del worker de Codex recibe el mismo `PATH` que los controles, y `CREW_SESSION`, `CREW_STATE_ROOT` y `CREW_CLI` cuando Crew los tiene: Crew lo lanza con `allow_login_shell=false` y `shell_environment_policy.set`. Estos valores se ven en los argumentos del proceso. Un `~/.zshenv` que cambie `PATH` se sigue leyendo, y un `include_only` en tu política de Codex puede quitar estas variables; Crew no lo anula. El worker de Claude no tiene shell y no puede correr controles. El prompt de cada worker se lo dice.
+
 ### Fallos del entorno
 
 Si la salida de un control que falla en un workflow trae la línea de error de npm (`npm error code …` o `npm ERR! code …`) con `ENOTCACHED`, `ENOTFOUND`, `EAI_AGAIN`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `E401` o `E403`, el worker no puede arreglarlo. Crew no gasta otro intento: pausa con `check-environment` e informa el número de control y el código, sin registrar la salida. El intento que ya corrió sigue contado. Crew busca esa línea completa en los últimos 4096 caracteres de stdout y de stderr, así que un test que solo menciona el código sigue el camino habitual.
