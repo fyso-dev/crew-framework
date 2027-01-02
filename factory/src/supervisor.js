@@ -22,7 +22,7 @@ import { ProviderError } from './provider-error.js'
 import { BusyError, runState } from './run-state.js'
 import { scopeBaselineChanged, startScopeMonitor } from './scope-monitor.js'
 
-export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false, spaceChecked = false }) {
+export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false, spaceChecked = false, ciReturn }) {
   // The queue checks before it reserves the run.
   if (!spaceChecked) requireFactorySpace(root)
   const store = runState(directory, task.id)
@@ -48,7 +48,7 @@ export async function startRun({ directory, root, task, agent, deferInspection, 
     // Publishing without a person compares this state in memory with its saved copy, which drops undefined fields.
     if (architecture === undefined) delete state.task.architecture
     else state.task.architecture = architecture
-    if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
+    if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow, ciReturn)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)
     logPlan(task, log)

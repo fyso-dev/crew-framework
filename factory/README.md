@@ -255,6 +255,7 @@ Factory puede validar un PR abierto y, con un plan aprobado, corregirlo en su pr
 | `protectedBranches` | Opcional. Ramas donde no publicar: nombres exactos o terminados en `/*`, por ejemplo `["develop","epic/*"]`. |
 | `commitHooks` | `false` por defecto. Con `true`, que requiere `push: true`, la corrección se crea con `git commit` y corren los hooks del repositorio. |
 | `prePush` | Opcional. Solo admite `"ci"` y requiere `push: true`: el envío no corre el hook `pre-push` del repositorio porque ese control queda delegado al CI del PR. |
+| `ci` | Opcional: `{"minutes": 30, "requiredChecks": ["Tests"]}`. Requiere `push: true` y, en `workflow.flow`, una etapa `checks` con `onRejected`. La [etapa de un flujo](../docs/flows.md#waiting-for-ci-after-publishing) espera los controles del commit publicado. |
 
 ```sh
 crew request politica.json revision-12 --pull-request 12
@@ -279,6 +280,8 @@ Crew no configura los hooks: tienen que quedar activos en tu repositorio o por l
 El envío corre el hook `pre-push` de tu checkout y tiene 30 segundos en total. Si el hook no termina en ese tiempo, Crew lo detiene junto con sus procesos, no envía nada y lo dice. Cuando el CI del PR ejecuta esa misma validación, `"prePush": "ci"` la delega: el envío no corre el hook `pre-push` del repositorio, y el evento `pre-push-delegated`, el resultado de la publicación y el resumen de la etapa lo dicen. Las comprobaciones propias de Crew (rama sin cambios en el remoto, sin `--force`, rama no protegida) siguen igual, y `pre-commit` y `commit-msg` de `commitHooks` corren completos. Crew nunca omite el hook por su cuenta después de una falla. La política queda fijada en la ejecución, así que la opción vale para una validación nueva.
 
 Se valida el `head` del PR, no el resultado de mergearlo: el CI del repositorio sigue siendo un control aparte. Desde Crew, `crew start ETP-n --pull-request <n>` corre la misma validación como [etapa de un flujo](../docs/flows.md#validating-an-existing-pull-request).
+
+Con `pullRequest.ci`, cuando la CI de un commit publicado queda en rojo, la etapa pide otra corrección con `crew request <política> <id> --pull-request <n> --ci-failure <archivo>`. El archivo lleva `sha`, `previous` (el pedido que publicó ese commit) y `checks` (nombre, enlace y salida acotada). Crew la rechaza si no publicó ese commit, si ya no es el `head` del PR o si se agotó `maxReturns` de la primera etapa `checks` con `onRejected`; si no, empieza en el destino de `onRejected`, y el planificador y el worker reciben el fallo como datos no confiables. `crew request` por sí solo no espera la CI.
 
 ## Ver el consumo
 

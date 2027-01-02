@@ -7,7 +7,7 @@ import { claude } from '../src/claude.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
 import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
-import { pausedScope, readRequestPolicy, startPullRequest, startRequest } from '../src/request.js'
+import { pausedScope, readCiFailure, readRequestPolicy, startPullRequest, startRequest } from '../src/request.js'
 import { checkFlow } from '../src/flow-check.js'
 import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/projects.js'
 import { showProjectStatus } from '../src/project-status.js'
@@ -34,6 +34,7 @@ Uso: crew [-C <ruta>] <comando>
   request <proyecto.json> <id> --pull-request <número> [--allow-auto]  Validar un PR abierto
                      Requiere task.pullRequest. Trae su rama sin tocar las tuyas, corre controles y revisión,
                      y corrige solo con un plan aprobado. Publica únicamente si pullRequest.push es true
+                     --ci-failure <archivo> corrige el commit que Crew publicó y quedó con la CI en rojo
   requests [id]      Leer en JSON los pedidos, su avance y la próxima acción, para otra interfaz
   patch <id>         Imprimir el parche del cambio revisado de un pedido, para git apply
                      Falla si el worktree ya no coincide con lo que aprobó la revisión
@@ -102,6 +103,14 @@ async function main(args) {
       throw new Error('No se pudo abrir el directorio indicado con -C.')
     }
     args = args.slice(2)
+  }
+  // Only a correction of a red CI carries it, after the pull request it corrects.
+  let ciFailure
+  const ciFlag = args[0] === 'request' && args[3] === '--pull-request' ? args.indexOf('--ci-failure', 5) : -1
+  if (ciFlag !== -1) {
+    if (!args[ciFlag + 1]) throw Error('Uso inválido. Consultá crew --help.')
+    ciFailure = args[ciFlag + 1]
+    args = args.toSpliced(ciFlag, 2)
   }
   const [command, input, instruction] = args
   if (command === 'projects') {
@@ -198,7 +207,7 @@ async function main(args) {
   if (command === 'request' && args[3] === '--pull-request') {
     process.exitCode = await startPullRequest({
       directory, root, policy: readRequestPolicy(input, { allowAuto: args[5] === '--allow-auto' }), id: instruction,
-      number: Number(args[4]), agent: runAgent, onAccepted: () => notify({ accepted: true }),
+      number: Number(args[4]), agent: runAgent, ...(ciFailure && { ciFailure: readCiFailure(ciFailure) }), onAccepted: () => notify({ accepted: true }),
     })
     return
   }

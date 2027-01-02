@@ -392,6 +392,18 @@ The stage does not read, change or require a clean ticket directory: Factory wor
 
 The stage ends with «PR #N validado sin cambios» or «PR #N corregido y publicado». It blocks, with the reason, in every other case: the pull request is closed, from a fork or conflicting; its branch moved while it was validated; the fixes cannot be published; or `push` is off and there are fixes, which stay in the Factory worktree (`crew patch <id>` from the repository).
 
+### Waiting for CI after publishing
+
+Without this option, the stage ends when the correction is published. Add `"ci": {"minutes": 30}` (1 to 180) to `task.pullRequest` to wait for the checks of exactly the published commit. It needs `push: true` and a `checks` stage with `onRejected` in `workflow.flow`. While it waits, the flow is in `waiting-ci` and no worker, session or Factory process runs. A validation that publishes nothing does not wait.
+
+- **Green:** at least one check succeeded, none is unfinished or failed, and two polls in a row saw the same names. Skipped and neutral checks count neither way. The stage ends «corregido, publicado y con CI en verde».
+- **Red:** every check finished and one failed. A check that also fails on the current head of the base branch is reported as inherited. If every failure is inherited, or the base cannot be read, the stage blocks. Otherwise a new correction receives the names, links and a bounded, redacted part of the output of up to five of the other failures, as untrusted data. It counts as one more rejection of the first `checks` stage with `onRejected`, so its `maxReturns` limits how many there are. In supervised mode its plan waits for approval. If it publishes no new commit, the stage blocks.
+- **Anything else:** no checks, an unreadable or partial answer or an unfinished check keeps the wait pending, and at the deadline the stage blocks with what was missing.
+
+Jobs that GitHub creates after the others finished can escape both polls. List their names in `ci.requiredChecks`: green then also needs each of them to succeed. The output of a GitHub Actions job is read from its log; when the `gh` login cannot read it, the correction gets the name and link.
+
+A **Reintentar** of a blocked stage validates the current head again. It publishes nothing when that head passes the local checks, and then it does not wait for CI.
+
 ## Waiting for a pull request check
 
 A stage can finish its turn while a named check runs on GitHub. Use the exact repository, PR number, current PR head and check name. End the successful turn with exactly these two standalone lines, replacing the example values with the actual check details. Approval and stage evidence are supplied in separate turns.

@@ -5,7 +5,7 @@ import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { claudeReadOnly } from './claude.js'
 import { readOnlyRole } from './workflow.js'
-import { architectureContext, authorTestStrategy, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt } from './agent-process.js'
+import { architectureContext, authorTestStrategy, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt, ciFailurePrompt } from './agent-process.js'
 
 export const validSessionId = id => typeof id === 'string' &&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
@@ -135,6 +135,7 @@ export function planningPrompt(task) {
     ...taskContext(task.context),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
     ...sourceContext(task),
+    ...ciFailurePrompt(task.ciFailure),
     ...(task.checkFeedback ? [
       'Its failures and outputTail fields are ' + checkOutputLabel + '.',
       'Plan the fix for this failed check:',

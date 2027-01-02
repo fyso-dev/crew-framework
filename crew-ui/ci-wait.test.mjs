@@ -173,6 +173,59 @@ test('check runs that cannot be read, or not all of them, keep the wait pending'
   }),pending)
 })
 
+// A wait for every check of the commit: check runs by page, then commit statuses.
+const allWait = {repo:'Team/tool',pr:42,sha,all:['Tests'],minutes:1,deadlineMs:now + 60_000,nextCheckMs:now}
+const commit = ({runs = [], statuses = [], total = runs.length, head = sha} = {}) => async (_,args) => {
+  const path = args[3] ?? ''
+  const page = Number(args.at(-1).split('=')[1])
+  return {stdout:JSON.stringify(args[0] === 'pr' ? {state:'OPEN',headRefOid:head}
+    : path.endsWith('/check-runs') ? {total_count:total,check_runs:runs.slice((page - 1) * 100,page * 100)}
+    : {total_count:statuses.length,statuses})}
+}
+const ran = (name, conclusion, id = 1) => checkRun(id,conclusion ? 'completed' : 'in_progress',conclusion,{name})
+
+test('only Crew\'s own stage may ask for every check of a commit', () => {
+  const asked = {repo:'Team/tool',pr:42,sha,all:['Tests'],minutes:1}
+  assert.deepEqual(parseCiWait([marker(asked)],undefined,now,{allChecks:true}),
+    {...asked,deadlineMs:now + 60_000,nextCheckMs:now})
+  assert.throws(() => parseCiWait([marker(asked)],undefined,now),/Invalid CI wait request/)
+  for (const fields of [{all:'Tests'},{all:['Tests','Tests']},{all:[' Tests']},{check:'Tests'}])
+    assert.throws(() => parseCiWait([marker({...asked,...fields})],undefined,now,{allChecks:true}),/Invalid CI wait request/)
+})
+
+test('every check of a commit is green only after two polls agree, and nothing unknown is green', async () => {
+  const pending = {status:'pending',nextCheckMs:now+30_000}
+  const green = {runs:[ran('Tests','success'),ran('Docs','skipped',2)]}
+  const first = await pollCiWait(allWait,now,commit(green))
+  assert.equal(first.status,'pending')
+  assert.deepEqual(await pollCiWait({...allWait,seen:first.seen},now,commit(green)),{status:'passed',conclusion:'SUCCESS'})
+  // A check that appears late starts the count again.
+  const late = await pollCiWait({...allWait,seen:first.seen},now,commit({runs:[...green.runs,ran('Lint','success',3)]}))
+  assert.equal(late.status,'pending')
+  assert.notEqual(late.seen,first.seen)
+  for (const [answer,waiting] of [
+    [{},['ningún control publicado','Tests']],
+    [{runs:[ran('Tests','success'),ran('Lint',null,2)]},['Lint']],
+    [{runs:[ran('Lint','success')]},['Tests']],
+    [{runs:[ran('Tests','skipped')]},['Tests']],
+    [{runs:[ran('Tests','success')],statuses:[{context:'deploy',state:'pending'}]},['deploy']],
+  ]) assert.deepEqual(await pollCiWait(allWait,now,commit(answer)),{...pending,waiting},JSON.stringify(answer))
+  // A partial page, or an answer that cannot be read, says nothing.
+  assert.deepEqual(await pollCiWait(allWait,now,commit({...green,total:3})),pending)
+  assert.deepEqual(await pollCiWait(allWait,now,async (_,args) => {
+    if (args[0] === 'api') throw Error('rate limited')
+    return commit()(_,args)
+  }),pending)
+  const many = Array.from({length:101},(_,n) => ran('Job ' + n,n === 100 ? 'failure' : 'success',n + 1))
+  const failed = {status:'failed',conclusion:'FAILURE'}
+  assert.deepEqual(await pollCiWait(allWait,now,commit({runs:many})),failed)
+  assert.deepEqual(await pollCiWait(allWait,now,commit({runs:green.runs,statuses:[{context:'deploy',state:'error'}]})),failed)
+  // A rerun decides by its latest result.
+  assert.equal((await pollCiWait(allWait,now,commit({runs:[ran('Tests','failure',1),ran('Tests','success',2)]}))).status,'pending')
+  assert.deepEqual(await pollCiWait(allWait,now,commit({...green,head:otherSha})),{status:'stale',conclusion:'HEAD_CHANGED'})
+  assert.deepEqual(await pollCiWait(allWait,allWait.deadlineMs,commit(green)),{status:'timeout',conclusion:'DEADLINE_EXCEEDED'})
+})
+
 test('a moved head is never passed by the runs of the old commit', async () => {
   let calls = 0
   const read = async (...args) => { calls++; return reply({...open,headRefOid:otherSha},[checkRun(1,'completed','success')])(...args) }
