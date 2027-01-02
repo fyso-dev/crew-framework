@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { events } from '../src/events.js'
 import { resolveAgent } from '../src/workflow.js'
-import { children, execute, killTree, loadCases, positive, readJson, UsageError } from './lib/harness.mjs'
+import { children, execute, killTree, loadCases, positive, readJson, tokensByRole, UsageError } from './lib/harness.mjs'
 import { removeSockets } from './lib/sockets.mjs'
 
 const checkout = fileURLToPath(new URL('..', import.meta.url))
@@ -149,23 +149,6 @@ async function pool(items, jobs, work) {
     }
   }))
   return results
-}
-
-function tokensByRole(history) {
-  const roles = { planning: 'plan', attempt: 'impl', reviewing: 'review' }
-  const tokens = { plan: null, impl: null, review: null }
-  let role
-  for (const event of history) {
-    if (Object.hasOwn(roles, event.type)) {
-      role = roles[event.type]
-    } else if (event.type === 'usage' && role) {
-      tokens[role] ??= { input: null, cached: null, output: null }
-      for (const key of ['input', 'cached', 'output']) {
-        if (Number.isFinite(event[key])) tokens[role][key] = (tokens[role][key] ?? 0) + event[key]
-      }
-    }
-  }
-  return tokens
 }
 
 const providerFailure = /No se pudo (ejecutar|enviar|verificar|crear)|terminó con error|informó que falló|evento JSON inválido|sin confirmar|CLI en PATH|requiere una sesión/
