@@ -56,6 +56,10 @@ A start that fails is not a run: it [holds the feed](#when-a-start-does-not-happ
 
 To look up the branches of a ticket without a worktree, every one of those four repositories needs its base in `.crew/repositories.json` (or `.crew/tools/pr-batch.repos.json` without it), and a source checkout, which is the one the worktrees of other tickets use. A repository without any such worktree, or whose worktrees come from different checkouts, cannot be looked up, and that is never read as "no branch": no ticket without a worktree starts, and you are told once which repository and why. Pull requests are still validated, and so are queued tickets that already have a worktree. To start the queue on a clean workspace, create one worktree with `bin/worktree`.
 
+### When the base fails its checks
+
+Before a queued ticket starts, the feed runs the Factory checks of its repository (`task.checks`, install command included) on the unchanged base commit of `origin`, in a fresh worktree. If they fail, no ticket starts, no worktree or flow is created, and you are told once with the command, how it ended and its last lines. Pull requests are still validated. The result is kept in `.crew/base-checks/` for that repository, commit and check list, so a new base commit or a changed list releases the queue by itself. For a fix outside Git, such as a login, a cache or a missing dependency, run `crew pr-feed --recheck`. When a queued run ends blocked, the base is checked again before the next ticket. `--dry-run` runs nothing and says whether the base is verified, failing or not checked yet. The same check runs in the [Factory stage](flows.md#checks-on-the-unchanged-base), where `"baseChecks":"off"` is described.
+
 ### When the queue stops
 
 Going on after a broken login or a broken machine would only use up the list. No more tickets start, and you are told once, when:
@@ -70,6 +74,7 @@ It is released when you retry or discard one of those runs, or edit `tickets.que
 ```bash
 crew pr-feed --state-root <workspace> --dry-run   # what it would start; writes nothing
 crew pr-feed --state-root <workspace>             # one pass
+crew pr-feed --state-root <workspace> --recheck   # repeat a failed check of the base
 ```
 
 `--json` prints the whole result. `--notify` shows a macOS notification when something waits for you, when a pull request ends validated or corrected, and on a new failure. A notice counts once it was shown: a pass without `--notify`, or a notification macOS does not accept, leaves it for the next pass. The exit code is 0 for any normal outcome, including nothing to do, and 1 for a failure such as GitHub being unreachable or a worktree that cannot be created. An unreadable board is a failure, never an empty board. One card or pull request that GitHub will not give, such as a link to a repository you lost access to, fails every pass: the message names it, so you can unlink it or restore access.

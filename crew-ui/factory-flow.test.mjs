@@ -14,6 +14,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {writeFakeCli} from '../factory/test-support/fake-cli.js'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
+import {baseChecksFailed} from './base-checks.mjs'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {readSnapshot, saveDecision, takeDecision} from './factory-state.mjs'
 import {factoryPolicy} from './factory-target.mjs'
@@ -189,6 +190,20 @@ test('a Factory stage waits for the plan approval, can pause, and leaves the rev
   assert.equal(evidence.tests,'passed')
 })
 
+test('a base that fails its checks blocks the stage before any agent runs', async t => {
+  const p = await project(t,{checks:[[process.execPath,'-e','console.log("missing dependency"); process.exit(1)']]})
+  await p.start()
+  await p.dispatch()
+  const blocked = await p.settle()
+  assert.equal(blocked.status,'blocked')
+  const run = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  // The autopilot tells this block by how its report starts.
+  assert.ok(run.blockedReport.startsWith(baseChecksFailed),run.blockedReport)
+  assert.match(run.blockedReport,/salió con código 1\. Salida: missing dependency/)
+  await assert.rejects(p.agents(),{code:'ENOENT'})
+  assert.doesNotMatch(p.git('worktree','list'),/crew-(base-checks|factory-stage)/)
+})
+
 test('a rejected plan stops the stage, and its retry starts from the comment and the uncommitted work', async t => {
   const p = await project(t)
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
@@ -225,10 +240,12 @@ test('a blocked check or a refused review asks for Reanudar, which continues wit
     '{ console.error("npm error code ENOTCACHED"); process.exit(1) }'
   await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
     checks:[[process.execPath,'-e',check]]}}))
-  await writeFile(offline,'')
   await p.start()
   await p.dispatch()
-  await p.decide(await p.offers('approve'),'approve')
+  const approval = await p.offers('approve')
+  // Lost after the unchanged base passed.
+  await writeFile(offline,'')
+  await p.decide(approval,'approve')
   const paused = await p.offers('resume')
   assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
   assert.doesNotMatch(paused.factory.reason,/crew resume/)

@@ -15,6 +15,7 @@ import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   isActive,oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
 import {closeMergedFlow,advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
+import {baseChecksFailed} from './base-checks.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createEntry} from './human-action-store.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -4197,6 +4198,28 @@ test('a missing owner authorization asks for a person, and only the retry its ro
     p.later(); await p.tick(); p.later(); await p.tick()
     assert.deepEqual(Object.keys((await memory(p.state)).needs),needs,source)
   }
+})
+
+test('a base that fails its checks asks for a person, starts nothing new and is checked again only when told', async t => {
+  const p = await setup(t)
+  await p.tick()
+  p.board.card('issue',1,'Dev')
+  p.board.card('issue',2,'Dev')
+  const report = baseChecksFailed + '`npm ci` salió con código 1.\nCREW_RESULT: BLOCKED'
+  await p.save('app-1',runFile(p.state,'app-1',{steps:[{status:'dev',agent:'developer',engine:'factory'}],
+    blockedReport:report,handoff:report}))
+  p.asked.length = 0
+  for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
+  const status = await autopilotStatus(p.state)
+  assert.equal(status.needs.length,1)
+  assert.match(status.needs[0].reason,/Los controles fallan en la base/)
+  assert.match((await memory(p.state)).needs['app-1'].step,/Corrige la base/)
+  // No unblock job, retry or restart, and the other task does not start.
+  assert.deepEqual(p.asked,[])
+
+  await requestContinue(p.state,'app-1',by)
+  for (let i = 0; i < 3 && !p.asked.length; i++) { p.later(); await p.tick() }
+  assert.deepEqual(p.asked,[['retry','app-1','autopilot']])
 })
 
 test('an open pull request of the task without a checkout keeps the flow from ending, and a person is asked once', async t => {

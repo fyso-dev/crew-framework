@@ -86,7 +86,7 @@ console.log(query.includes('CrewOpenPulls') ? process.env.OPEN_PULLS ?? '{"data"
   await exec('git',['clone','-q',origin,source])
   for (const path of paths)
     await exec('git',['-C',source,'worktree','add','-q','--detach',join(workspace,'worktrees','ETP-1',path)])
-  assert.equal((await crew('pr-feed','--dry-run')).stdout,'Se iniciaría la tarea ETP-12.\n')
+  assert.equal((await crew('pr-feed','--dry-run')).stdout,'Se iniciaría la tarea ETP-12. La base aún no está comprobada.\n')
   // An open pull request that no card links is asked to GitHub.
   env.OPEN_PULLS = JSON.stringify({data:{repository:{pullRequests:{pageInfo:{hasNextPage:false},
     nodes:[{number:8,url:`https://github.com/${repo}/pull/8`,title:'Change',headRefName:'feature/ETP-12'}]}}}})
