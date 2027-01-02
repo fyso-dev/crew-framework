@@ -103,6 +103,7 @@ for (const pause of ['check-environment','provider-error']) test('two schedulers
   const broken = pause === 'provider-error' ? 'review-refused' : 'offline'
   const {paused,pausedAt,schedulers} = await pausedTask(p,broken)
   const park = await p.park()
+  const leftBehind = (await p.agents()).filter(agent => executing(agent.pid))
   await rm(join(p.root,broken))
 
   await writeFile(join(p.root,'hold-b'),'')
@@ -151,6 +152,7 @@ for (const pause of ['check-environment','provider-error']) test('two schedulers
     operatorInterventions:decisions,
   }))
 
+  assert.deepEqual(leftBehind,[],'no agent of A runs once its pause is offered')
   assert.equal(launchedWhileB,0,'A launches nothing while B works')
   for (const agent of agents) for (const other of agents) if (agent.task !== other.task)
     assert.ok(agent.end <= other.start || other.end <= agent.start,
