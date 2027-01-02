@@ -49,6 +49,23 @@ test('pending native transcript tools keep names only and queued work keeps Crew
 })
 
 
+test('completed flows wait only for pending or queued completion jobs', t => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), 'inventory-completion-')))
+  t.after(() => rmSync(project, { recursive: true, force: true }))
+  const directory = join(project, '.crew', 'flows')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const check = (statuses, pending) => {
+    const flow = { status: 'completed', completionJobs: statuses.map(status => ({ status })) }
+    writeFileSync(join(directory, 'delivery.json'), JSON.stringify(flow), { mode: 0o600 })
+    assert.equal(nativeWorkPending(project), pending, statuses.join(', '))
+  }
+  check(['pending'], true)
+  check(['dispatched'], false)
+  check(['queued'], true)
+  check(['dispatched', 'queued'], true)
+  check(['dispatched', 'failed', 'skipped', 'unknown'], false)
+})
+
 test('the native Lab local commit uses isolated Git settings and keeps the Claude home', () => {
   const provider = { path: '/fixture/claude' }
   const files = providerEnvironment(provider)

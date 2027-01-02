@@ -237,7 +237,7 @@ export function nativeWorkPending(project) {
       const flow = nativeRunState(join(flows, entry.name))
       if (!flow) continue
       if (!['completed', 'stopped', 'blocked'].includes(flow.status) ||
-          flow.completionJobs?.some(job => ['pending', 'dispatched'].includes(job.status))) return true
+          flow.completionJobs?.some(job => ['pending', 'queued'].includes(job.status))) return true
     }
     const scheduler = join(state, 'scheduler')
     if (privateEntries(scheduler).length &&
