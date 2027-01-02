@@ -1,0 +1,408 @@
+// Run one request through Crew's original global operator in a fresh project.
+import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir, userInfo } from 'node:os'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
+import { UsageError, children, killTree } from '../../lib/harness.mjs'
+import { complexInventory, ticket } from '../inventory/case.mjs'
+import { exportSuite } from '../inventory/presentation.mjs'
+import { executable, save, sha } from '../isolation.mjs'
+import { claudeProvider } from '../provider.mjs'
+import { publicRegressionCheck } from './regression-check.mjs'
+import { observeFactoryExecution } from './factory-execution.mjs'
+import { fixedNames } from './source.mjs'
+import { readSnapshot, readSnapshotText, trustedSeed } from './snapshot.mjs'
+
+const invalid = message => { throw new UsageError(message) }
+const gitOptions = {
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '0',
+}
+const roles = [
+  { name: 'developer', description: 'Implementación', instructions: 'Implementá el objetivo asignado y registrá la evidencia del resultado.' },
+  { name: 'planner', description: 'Planificación', instructions: 'Analizá el objetivo asignado y proponé un enfoque verificable.' },
+  { name: 'reviewer', description: 'Revisión', instructions: 'Revisá el objetivo asignado y comunicá los resultados observados.' },
+]
+const factoryDelivery = Object.freeze({ engine: 'factory', commit: 'local' })
+export const isFactoryDelivery = value => value && Object.keys(value).length === 2 &&
+  value.engine === factoryDelivery.engine && value.commit === factoryDelivery.commit
+export const operatorPlannerModels = Object.freeze(['sonnet', 'haiku', 'opus'])
+const terminal = new Set(['completed', 'failed', 'blocked'])
+export const operatorRequestSuffix = '\n\nRespetá el protocolo local. Al terminar, entregá el resultado con ' +
+  'crew_publish_project_status y compartí su enlace en Crew. No publiques fuera del proyecto.'
+const commitPermission = 'Podés organizar el trabajo con los roles y plantillas locales que consideres convenientes. ' +
+  'Verificá la entrega y creá un commit Git local que incluya únicamente service.mjs, regression.json y README.md.'
+export const operatorSuffix = delivery => delivery === 'commit'
+  ? '\n\n' + commitPermission + operatorRequestSuffix : operatorRequestSuffix
+const shellArgument = value => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+
+export function operatorRequirement(selection) {
+  if (selection === 'inventario') return { id: 'inventario/T01', ticket: 'T01', request: ticket('T01').request }
+  if (selection === 'inventario-completo') {
+    return { id: 'inventario/completo', ticket: 'T05', request: complexInventory.request, criteria: complexInventory.criteria }
+  }
+  let custom
+  try { custom = JSON.parse(readSnapshotText(resolve(selection))) } catch {
+    invalid('El requerimiento debe ser inventario o un archivo JSON del caso inventario/T01')
+  }
+  if (!custom || typeof custom !== 'object' || Array.isArray(custom) || Object.keys(custom).length !== 3 ||
+      custom.case !== 'inventario' || custom.ticket !== 'T01' ||
+      typeof custom.request !== 'string' || !custom.request.trim() || /[\p{Cc}]/u.test(custom.request.replace(/[\n\t]/g, ''))) {
+    invalid('El archivo debe declarar case inventario, ticket T01 y un request de texto')
+  }
+  return { id: 'inventario/T01', ticket: 'T01', request: custom.request.trim() }
+}
+
+function command(file, args, cwd, env, input) {
+  return execFileSync(file, args, { cwd, env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    maxBuffer: 256 * 1024, timeout: 10_000 }).trim()
+}
+
+function outputRoot(option, crewRoot) {
+  let created
+  try {
+    const out = option ? resolve(option) : (created = mkdtempSync(join(tmpdir(), 'crew-operator-lab-')))
+    const root = join(realpathSync(dirname(out)), basename(out))
+    for (const checkout of [crewRoot, realpathSync(fileURLToPath(new URL('../../../../', import.meta.url)))]) {
+      if (root === checkout || root.startsWith(checkout + sep)) invalid('Usá un directorio privado fuera de los checkouts')
+    }
+    if (!created) mkdirSync(root, { mode: 0o700 })
+    return root
+  } catch {
+    if (created) rmSync(created, { recursive: true, force: true })
+    invalid('No se pudo reservar un directorio privado nuevo fuera de los checkouts')
+  }
+}
+
+function prepareOperator(options, requirement, regression, git, env) {
+  let crewRoot, crewCommit
+  try {
+    const requested = realpathSync(resolve(options['crew-root'] ?? process.cwd()))
+    crewRoot = realpathSync(command(git, ['rev-parse', '--show-toplevel'], requested, env))
+    crewCommit = command(git, ['rev-parse', '--verify', 'HEAD'], crewRoot, env)
+    if (!/^[a-f0-9]{40}$/.test(crewCommit) || !lstatSync(join(crewRoot, 'crew.mjs')).isFile()) throw Error()
+  } catch {
+    invalid('Seleccioná con --crew-root un checkout local confiable de Crew')
+  }
+  const { request, criteria } = requirement
+  const root = outputRoot(options.out, crewRoot)
+  const project = join(root, 'proyecto')
+  mkdirSync(project, { mode: 0o700 })
+  const fixed = readSnapshot(trustedSeed, fixedNames)
+  for (const name of fixedNames) writeFileSync(join(project, name), fixed[name], { flag: 'wx', mode: 0o644 })
+  try {
+    command(git, ['init', '-q', '-b', 'main', '--object-format=sha1', '--template='], project, env)
+    // Git's empty template omits info/. A repository with only the fixed scaffold
+    // never tracks Crew's private project records.
+    mkdirSync(join(project, '.git', 'info'), { recursive: true })
+    appendFileSync(join(project, '.git', 'info', 'exclude'), '/.crew/\n', { mode: 0o600 })
+    command(git, ['-c', 'core.hooksPath=/dev/null', 'add', '--', ...fixedNames], project, env)
+    command(git, ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Crew Lab', '-c',
+      'user.email=crew@example.com', 'commit', '-qm', 'Inventory protocol'], project, env)
+    const crew = join(crewRoot, 'crew.mjs')
+    command(process.execPath, [crew, 'init', '--state-root', project, 'Laboratorio de inventario'], project, env)
+    command(process.execPath, [crew, 'roles', 'import', '-', '--state-root', project], project, env,
+      JSON.stringify({ version: 1, source: 'inventory-lab', roles }))
+    const crewState = join(project, '.crew')
+    if (options.delivery === 'commit') {
+      command(git, ['config', '--local', 'user.name', 'Crew Lab'], project, env)
+      command(git, ['config', '--local', 'user.email', 'crew@example.com'], project, env)
+      save(join(crewState, 'workflow.json'), { flowPolicy: { agentCommands: ['node verify.mjs'] } })
+    }
+    writeFileSync(join(crewState, 'goal.md'), [
+      '# Inventario', '', '## Objetivo', '', request, '',
+      '## Alcance de entrega', '',
+      'Entregar service.mjs, regression.json y README.md según el protocolo local.',
+      'Conservar AGENTS.md y verify.mjs sin cambios.', '',
+      ...(regression ? [
+        'Cada archivo de entrega puede ocupar hasta 64 KiB.',
+        'El segundo control de Factory ejecuta regression.json por HTTP sobre SQLite antes de la revisión.',
+        'Al publicar la entrega en Crew, el Lab ejecuta automáticamente la aceptación independiente. No pidas al usuario que ejecute esos controles.', '',
+      ] : []),
+      ...(options.delivery === 'commit' ? [commitPermission, 'Entregá el resultado en Crew al terminar. No publiques fuera del proyecto.', ''] : []),
+      ...(criteria ? ['## Criterios de aceptación', '', ...criteria.map(criterion => '- ' + criterion), ''] : []),
+    ].join('\n'), { flag: 'wx', mode: 0o600 })
+    if (regression) {
+      save(join(crewState, 'factory.json'), {
+        planApproval: 'automatic',
+        operatorDelivery: factoryDelivery,
+        task: {
+          scope: { allow: ['service.mjs', 'regression.json', 'README.md'], deny: [], protected: ['AGENTS.md', 'verify.mjs'] },
+          checks: regression.checks,
+          workflow: { mode: 'auto', planner: { provider: 'claude', model: options['planner-model'] ?? 'sonnet' },
+            worker: { provider: 'claude', model: 'sonnet' }, reviewer: { provider: 'claude', model: 'opus' }, maxAttempts: 2 },
+          context: [...criteria, 'Each delivered file must be at most 64 KiB.'].join('\n'),
+        },
+      })
+    }
+    const bootstrap = join(root, 'preparacion')
+    mkdirSync(bootstrap, { mode: 0o700 })
+    for (const name of ['live.log', 'sessions']) {
+      const source = join(crewState, name)
+      if (lstatSync(source, { throwIfNoEntry: false })) renameSync(source, join(bootstrap, name))
+    }
+  } catch {
+    invalid('No se pudo inicializar el proyecto privado con el checkout seleccionado')
+  }
+  const report = join(root, 'informe')
+  const manifest = { version: 1, mode: options.live ? 'operator-live' : 'prepare-only', requirement: requirement.id,
+    ...(options.delivery === 'commit' ? { delivery: 'commit' } : {}),
+    ...(regression ? { operatorDelivery: factoryDelivery, regressionCheck: regression.profile } : {}),
+    ...(options['planner-model'] !== undefined ? { plannerModel: options['planner-model'] } : {}),
+    requestDigest: sha(request), provider: 'claude', crewCommit, seed: command(git, ['rev-parse', 'HEAD'], project, env),
+    project, report: join(report, 'report.html'),
+    reopen: 'CREW_UI_PORT=0 ' + [process.execPath, join(crewRoot, 'crew.mjs')].map(shellArgument).join(' ') +
+      ' ui --global --claude --state-root ' + shellArgument(project) }
+  save(join(root, 'operator.json'), manifest)
+  return { crewRoot, root, project, report, manifest }
+}
+
+function startCrew({ crewRoot, project, root }, env) {
+  const log = join(root, 'crew-local.log')
+  const fd = openSync(log, 'wx', 0o600)
+  let child
+  try {
+    child = spawn(process.execPath, [join(crewRoot, 'crew.mjs'), 'ui', '--global', '--claude', '--state-root', project], {
+      cwd: project, env: { ...env, CREW_UI_PORT: '0', CREW_THREAD_SUMMARIES: '0' },
+      detached: true, stdio: ['ignore', fd, 'ignore'],
+    })
+  } finally { closeSync(fd) }
+  if (child.pid) children.add(child.pid)
+  const available = (async () => {
+    let failed = false
+    child.once('error', () => { failed = true })
+    const deadline = Date.now() + 15_000
+    const bytes = Buffer.alloc(64 * 1024)
+    const reader = openSync(log, 'r')
+    try {
+      while (!failed && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+        const count = readSync(reader, bytes, 0, bytes.length, 0)
+        const url = /^Crew · \d+ proyectos guardados · (http:\/\/127\.0\.0\.1:\d{1,5}\/)$/m.exec(bytes.toString('utf8', 0, count))?.[1]
+        if (url) return url
+        await delay(100)
+      }
+    } finally { closeSync(reader) }
+    throw new UsageError('Crew no publicó una URL local a tiempo')
+  })()
+  return {
+    child, available,
+    close({ keepOpen = false } = {}) {
+      if (!child.pid) return
+      children.delete(child.pid)
+      if (keepOpen) child.unref()
+      else if (child.exitCode === null && child.signalCode === null) killTree(child.pid)
+    },
+  }
+}
+
+function privateEntries(dir) {
+  const state = lstatSync(dir, { throwIfNoEntry: false })
+  if (!state) return []
+  if (!state.isDirectory() || state.uid !== process.getuid?.() || (state.mode & 0o022)) throw Error()
+  const entries = readdirSync(dir, { withFileTypes: true })
+  if (entries.length > 100) throw Error()
+  return entries
+}
+
+function nativeRunState(path, maxBytes = 2 * 1024 * 1024) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes ||
+        stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw Error()
+    return JSON.parse(readFileSync(fd, 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  } finally { if (fd !== undefined) closeSync(fd) }
+}
+
+export function nativeWorkPending(project) {
+  const state = join(project, '.crew')
+  try {
+    const chat = join(state, 'operator-chat')
+    if (privateEntries(chat).length) {
+      const jobs = nativeRunState(join(chat, 'jobs.json'), 32 * 1024 * 1024)
+      if (jobs && (jobs.workspace !== project || !Array.isArray(jobs.jobs))) return true
+      if (jobs?.jobs.some(job => ['queued', 'running'].includes(job?.status))) return true
+    }
+    const flows = join(state, 'flows')
+    for (const entry of privateEntries(flows)) {
+      if (!entry.name.endsWith('.json')) continue
+      const flow = nativeRunState(join(flows, entry.name))
+      if (!flow) continue
+      if (!['completed', 'stopped', 'blocked'].includes(flow.status) ||
+          flow.completionJobs?.some(job => ['pending', 'dispatched'].includes(job.status))) return true
+    }
+    const scheduler = join(state, 'scheduler')
+    if (privateEntries(scheduler).length &&
+        ['pending', 'claimed'].some(dir => privateEntries(join(scheduler, dir)).some(entry => entry.name.endsWith('.json')))) return true
+    const requests = join(project, '.git', 'crew-requests')
+    for (const entry of privateEntries(requests)) {
+      if (!entry.isDirectory() || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(entry.name)) continue
+      const job = nativeRunState(join(requests, entry.name, 'state.json'))
+      if (!job) continue
+      const run = nativeRunState(join(project, '.git', 'crew-runs', entry.name, 'state.json'))
+      const bound = run?.task?.id === entry.name && run.workspace?.base === job.base
+      const phase = bound ? run.phase : job.phase
+      if (['scoping', 'starting', 'active', 'awaiting-approval', 'planned', 'planning'].includes(phase)) return true
+    }
+    return false
+  } catch { return true }
+}
+
+async function projectUrl(server) {
+  const response = await fetch(server, { redirect: 'manual', signal: AbortSignal.timeout(3000) })
+  const path = response.headers.get('location')
+  if (response.status !== 302 || !/^\/projects\/[a-f0-9]{16}\/$/.test(path ?? '')) {
+    invalid('Crew no abrió el proyecto nuevo en el operador global')
+  }
+  return new URL(path, server).href
+}
+
+async function waitForDelivery(activity, project, jobId, child, timeout) {
+  const deadline = Date.now() + timeout * 1000
+  let last
+  let activityError = false
+  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+    try {
+      const found = await activity({ project, jobId })
+      if (found.status !== last?.status) console.error('Operador global · ' + found.status)
+      last = found
+      activityError = false
+      if (terminal.has(found.status) && !nativeWorkPending(project)) return found
+    } catch {
+      if (!activityError) console.error('Operador global · actividad pendiente de verificación')
+      activityError = true
+    }
+    await delay(1500)
+  }
+  const reason = Date.now() >= deadline ? 'operator-timeout' : 'operator-local-ui-stopped'
+  return { ...last, status: 'incomplete', delivered: false, reason }
+}
+
+function incomplete(report, native, reason, roles, factory) {
+  const agentTools = roles?.flatMap(({ role, tools }) => tools.map(({ name, calls, ok, errors }) =>
+    ({ role, name, calls, ok, errors }))) ?? null
+  const run = { runId: null, ticket: native.requirement === 'inventario/completo' ? 'T05' : 'T01', memory: 'off', accepted: null, reason,
+    checks: null, visible: null, attempts: [], reviews: [], recall: false,
+    evidence: { origin: 'operator', files: null, agentTools, validations: [], factory } }
+  exportSuite({ experiment: randomUUID(), config: { suite: 'inventario', provider: 'operator', native: true, ...native },
+    complete: false, runs: [run] }, report)
+}
+
+function resultMetadata(native) {
+  const { request, ...metadata } = native
+  return metadata
+}
+
+export function providerEnvironment(provider, localCommit = false) {
+  return {
+    HOME: homedir(), USER: userInfo().username, LANG: 'C.UTF-8', TMPDIR: tmpdir(),
+    PATH: process.env.PATH, CREW_CLAUDE_BIN: provider.path, DISABLE_AUTOUPDATER: '1',
+    CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: '1', CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
+    ...(localCommit ? gitOptions : {}),
+  }
+}
+
+export async function verifyFactoryPolicy({ crewRoot, project, plannerModel = 'sonnet', regressionCheck }) {
+  const load = path => import(pathToFileURL(join(crewRoot, path)).href)
+  try {
+    const [factory, request, workflow, delivery] = await Promise.all([
+      load('crew-ui/factory-target.mjs'), load('factory/src/request.js'), load('factory/src/workflow.js'),
+      load('crew-ui/operator-delivery.mjs'),
+    ])
+    const state = join(project, '.crew')
+    if (!isFactoryDelivery(await delivery.operatorDelivery(state))) throw Error()
+    const ui = await factory.factoryPolicy(state)
+    const policy = request.readRequestPolicy(join(state, 'factory.json'), { allowAuto: true })
+    const currentCheck = publicRegressionCheck()
+    const resolved = workflow.resolveWorkflow({ ...policy.workflow, criteria: ['Inventory contract'] })
+    if ((regressionCheck !== undefined && !isDeepStrictEqual(regressionCheck, currentCheck.profile)) ||
+        !isDeepStrictEqual(ui.task.checks, currentCheck.checks) || !isDeepStrictEqual(policy.checks, currentCheck.checks) ||
+        ui.task.workflow.mode !== 'auto' || ui.task.workflow.planner?.model !== plannerModel ||
+        ui.task.workflow.planner?.provider !== 'claude' || resolved.mode !== 'auto' ||
+        [['planner', plannerModel], ['worker', 'sonnet'], ['reviewer', 'opus']].some(([role, model]) =>
+          resolved[role].provider !== 'claude' || resolved[role].model !== model)) throw Error()
+  } catch {
+    invalid('El checkout de Crew no confirmó entrega local por Factory, aprobación automática y todos los roles con Claude')
+  }
+}
+
+export async function operatorExperiment(options) {
+  const plannerModel = options['planner-model']
+  if (plannerModel !== undefined && (!operatorPlannerModels.includes(plannerModel) ||
+      options.requirement !== 'inventario-completo' || options.delivery !== 'commit')) {
+    invalid('Modelo de alcance y plan inválido para este modo de operador')
+  }
+  const requirement = operatorRequirement(options.requirement)
+  const { request } = requirement
+  const requiresFactory = requirement.id === 'inventario/completo' && options.delivery === 'commit'
+  const message = request + operatorSuffix(options.delivery)
+  if (Buffer.byteLength(message) > 4000) invalid('El pedido supera el límite del operador global')
+  const git = executable('git')
+  const env = { PATH: process.env.PATH, TMPDIR: tmpdir(), LANG: 'C', ...gitOptions }
+  const regression = requiresFactory ? publicRegressionCheck() : undefined
+  const prepared = prepareOperator(options, requirement, regression, git, env)
+  if (!options.live) return { ...prepared.manifest, complete: false }
+  if (requiresFactory) await verifyFactoryPolicy({ ...prepared, plannerModel, regressionCheck: prepared.manifest.regressionCheck })
+  const temporary = mkdtempSync(join(tmpdir(), 'crew-operator-auth-'))
+  let live
+  try { live = claudeProvider(temporary) } finally { rmSync(temporary, { recursive: true, force: true }) }
+  const { openOperator } = await import('./browser.mjs')
+  const { readActivity } = await import('./activity.mjs')
+  const { verifyDelivery } = await import('./delivery.mjs')
+  const native = { crewCommit: prepared.manifest.crewCommit, seed: prepared.manifest.seed, request,
+    nativeStatus: 'incomplete', published: false, providerVersion: live.version,
+    requirement: requirement.id, ...(options.delivery === 'commit' ? { delivery: 'commit' } : {}),
+    ...(regression ? { operatorDelivery: factoryDelivery, regressionCheck: regression.profile } : {}),
+    ...(plannerModel !== undefined ? { plannerModel } : {}) }
+  const running = startCrew(prepared, providerEnvironment(live, options.delivery === 'commit'))
+  let browser, url, job, jobId
+  const factoryActivity = () => ({ jobId, links: job?.factoryLinks })
+  let phase = 'operator-ui-unavailable'
+  const incompleteResult = reason => ({
+    ...prepared.manifest, url, complete: false, reason, ...resultMetadata(native),
+  })
+  try {
+    url = await projectUrl(await running.available)
+    console.error('Crew en vivo · ' + url)
+    browser = await openOperator({ url, headless: false, playwrightPath: options['playwright-path'],
+      channel: options.channel ?? 'chrome' })
+    phase = 'operator-submission-unconfirmed'
+    const submission = await browser.submit(message)
+    jobId = submission.jobId
+    phase = 'operator-progress-unavailable'
+    job = await waitForDelivery(readActivity, prepared.project, jobId, running.child, options.timeout)
+    Object.assign(native, { nativeStatus: job.status, published: job.delivered === true, jobDigest: sha(jobId) })
+    if (job.status !== 'completed' || !job.delivered) {
+      const reason = job.reason ?? (job.status === 'completed' ? 'operator-publication-unconfirmed' : 'operator-' + job.status)
+      incomplete(prepared.report, native, reason, job.roles,
+        observeFactoryExecution(prepared.project, factoryActivity()))
+      return incompleteResult(reason)
+    }
+    phase = 'operator-verification-unavailable'
+    const report = await verifyDelivery({ project: prepared.project, out: prepared.report, observedRoles: job.roles,
+      factoryActivity: factoryActivity(), native })
+    const run = report.runs[0]
+    const factoryConfirmed = run.evidence?.factory?.status === 'confirmed'
+    return { ...prepared.manifest, url, complete: true, accepted: run.accepted,
+      ...(requiresFactory ? { factoryConfirmed, autonomous: factoryConfirmed && run.accepted === true } : {}),
+      ...resultMetadata(native) }
+  } catch (error) {
+    if (!lstatSync(prepared.report, { throwIfNoEntry: false })) incomplete(prepared.report, native, phase, job?.roles,
+      observeFactoryExecution(prepared.project, factoryActivity()))
+    console.error(error instanceof UsageError ? error.message : 'No se pudo confirmar la entrega del operador')
+    return incompleteResult(phase)
+  } finally {
+    await browser?.close().catch(() => {})
+    const keepOpen = !!url && nativeWorkPending(prepared.project)
+    if (keepOpen) console.error('Crew sigue abierto por trabajo pendiente · ' + url)
+    running.close({ keepOpen })
+  }
+}

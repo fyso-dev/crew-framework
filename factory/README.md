@@ -594,6 +594,20 @@ opciones.
 
 ### Laboratorio de aprendizaje
 
+Desde la raíz de Crew Framework, prepará un proyecto nuevo con
+`node factory/evals/lab.mjs --operator --provider claude --requirement inventario-completo --delivery commit`.
+El comando usa este checkout y no consume inferencia. Con `--live` abre
+**Sesiones**, envía el pedido al operador global y verifica la entrega local.
+En este modo el operador solo puede leer y usar herramientas de Crew.
+Factory ejecuta los controles en tu equipo y Crew registra el commit local.
+La [guía de inventario](evals/lab/inventory/README.md) detalla los requisitos,
+los 16 controles externos y el informe privado con código, cambios y actividad.
+
+Para comparar el uso de una lección en seis sesiones independientes, usá
+la [suite de inventario](evals/lab/inventory/README.md#suite-de-seis-sesiones).
+Con `--ui` podés seguir cada ticket en Crew. Por defecto se simulan las
+respuestas de los agentes y se ejecutan los controles reales.
+
 Desde el checkout de Factory, corré `npm run lab -- --baseline "$BASE" --candidate "$HEAD_SHA" --out "$DESTINO"`.
 Usá dos SHA completos de Crew Framework y un directorio privado nuevo. El
 [laboratorio](evals/lab/README.md) compara los dos motores de Factory sobre el mismo

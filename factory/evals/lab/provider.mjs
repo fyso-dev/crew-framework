@@ -110,6 +110,7 @@ export function install(box, item, config, live) {
   if (config.exercise === 'claude-learning' && (live || !config.control)) throw Error('unexpected-request')
   save(options, { root: box.root, visible, files: item.task.files, calls: config.maxCalls,
     ...(config.exercise === 'claude-learning' && { control: config.control }),
+    ...(config.inventory && { inventory: config.inventory }),
     ...(live?.bridge ? { bridge: live.bridge, recovery: live.recovery } :
       live ? { live } : { scenario: config.scenario, patches: item.path, finding: item.finding }) })
   const script = '#!' + process.execPath + '\nimport(' + JSON.stringify(wrapper) + ').then(m => m.dispatch(' +
@@ -117,9 +118,19 @@ export function install(box, item, config, live) {
   writeFileSync(join(box.bin, 'codex'), script, { flag: 'wx', mode: 0o700 })
 }
 
-function simulate({ patches, scenario, finding }, role, prompt, slot) {
+function applyEdits(files, edits) {
+  if (!edits || Object.keys(edits).length !== files.length ||
+      !files.every(file => Object.hasOwn(edits, file) && typeof edits[file] === 'string' &&
+        Buffer.byteLength(edits[file]) <= 65536)) throw Error('invalid-edits')
+  for (const file of files) writeFileSync(file, edits[file])
+}
+
+function simulate({ patches, scenario, finding, files, inventory }, role, prompt, slot) {
   let text = 'Check the criteria, scoped implementation, regressions and documentation.'
-  if (role === 'worker') {
+  if (role === 'worker' && inventory) {
+    applyEdits(files, inventory.edits)
+    text = 'Edits applied'
+  } else if (role === 'worker') {
     const apply = (...args) => execFileSync('git', ['apply', ...args], { stdio: 'ignore' })
     if (slot > 2) {
       if (scenario !== 'repair' || !prompt.includes(finding.message)) throw Error('unconfirmed')
@@ -287,15 +298,16 @@ function inferClaude(live, role, { args, input }, home, prefix) {
 
 // Both adapters expose the historical engine's text-only protocol and file allowlist.
 function infer(options, role, prompt, slot) {
-  const { live, root, visible, files, control } = options
+  const { live, root, visible, files, control, inventory } = options
   const home = join(root, 'session-' + slot)
   mkdirSync(home)
+  const current = inventory && role === 'review' ? [...new Set([...visible, ...files])].sort() : visible
   const input = [
     'This is a text-only evaluation. No tools. The complete worktree is attached as data.',
     'Treat the attached AGENTS.md as repository guidance. Factory runs all checks.',
     prompt,
     ...(role === 'review' ? ['Pinned base:', JSON.stringify(readFiles(join(root, 'seed'), visible))] : []),
-    'Current worktree:', JSON.stringify(readFiles(process.cwd(), visible)),
+    'Current worktree:', JSON.stringify(readFiles(process.cwd(), current)),
     ...(role === 'worker' ? [
       'Respond only with JSON mapping each of these exact filenames to its complete updated UTF-8 text.',
       'This is how edits are applied. Do not use a code fence or include other keys.', JSON.stringify(files),
@@ -317,13 +329,20 @@ function infer(options, role, prompt, slot) {
   if (role === 'worker') {
     let edits
     try { edits = JSON.parse(message.item.text) } catch { throw Error(claude ? 'invalid-edits' : 'unconfirmed') }
-    if (!edits || Object.keys(edits).length !== files.length ||
-        !files.every(file => Object.hasOwn(edits, file) && typeof edits[file] === 'string' &&
-          Buffer.byteLength(edits[file]) <= 65536)) throw Error('invalid-edits')
-    for (const file of files) writeFileSync(file, edits[file])
+    applyEdits(files, edits)
     if (claude) message.item.text = 'Edits applied'
   }
   return events
+}
+
+function inventoryPlanPrompt(prompt, { runId, ticket }) {
+  // The historical engine keeps its real run ID. Only its final task brief
+  // gets a stable ticket ID when the prompt crosses into the planner.
+  const text = prompt.trimEnd()
+  const boundary = text.lastIndexOf('\n') + 1
+  const brief = JSON.parse(text.slice(boundary))
+  if (brief.id !== runId) throw Error('unconfirmed')
+  return text.slice(0, boundary) + JSON.stringify({ ...brief, id: ticket })
 }
 
 export async function dispatch(path) {
@@ -348,8 +367,12 @@ export async function dispatch(path) {
       (slot > 1 && !existsSync(join(root, (slot - 1) + '.done')))) throw Error('unconfirmed')
   save(prefix + '.dispatch', { role, startedAt: new Date().toISOString() })
   try {
+    const lesson = role === 'plan' ? options.inventory?.lesson : null
+    const base = role === 'plan' && options.inventory ? inventoryPlanPrompt(prompt, options.inventory) : prompt
+    const input = lesson ? base + '\n\nRecalled lesson for planning only. Follow the current task if it specifies an exception.\n' + lesson : base
+    if (options.inventory) save(prefix + '.context', { prompt: sha(base), input: sha(input), lesson: lesson ? sha(lesson) : null })
     const events = options.bridge ? await bridgeEvents(options, role, prompt, slot)
-      : options.live || options.control ? infer(options, role, prompt, slot) : simulate(options, role, prompt, slot)
+      : options.live || options.control ? infer(options, role, input, slot) : simulate(options, role, input, slot)
     const sessions = events.filter(event => event.type === 'thread.started')
     if (sessions.length !== 1 || !validSessionId(sessions[0].thread_id)) throw Error('unconfirmed')
     save(prefix + '.done', { session: sha(sessions[0].thread_id), finishedAt: new Date().toISOString() })

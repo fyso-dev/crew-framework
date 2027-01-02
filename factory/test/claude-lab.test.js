@@ -10,13 +10,15 @@ const providerModule = new URL('../evals/lab/provider.mjs', import.meta.url).hre
 const sessionIds = ['34ab9d16-af96-4cdf-b165-5acbbfc24e61', 'ba7e4603-50b4-4da6-9fac-02802b4b4ca2',
   '7319447a-ffc9-43a7-9c4d-91ee0df87f47']
 
-function setup(t) {
+function setup(t, seed = { 'service.mjs': 'original content\n' }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'claude-lab-test-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const [repo, bin, home, preflight, worktree, external] = ['seed', 'tools', 'home', 'preflight', 'worker', 'external']
     .map(name => join(root, name))
   for (const path of [repo, bin, home, preflight, worktree, external]) mkdirSync(path)
-  for (const path of [repo, worktree]) writeFileSync(join(path, 'service.mjs'), 'original content\n')
+  for (const path of [repo, worktree]) {
+    for (const [file, text] of Object.entries(seed)) writeFileSync(join(path, file), text)
+  }
   writeFileSync(join(root, 'hidden.txt'), 'never sent')
   const fake = join(external, 'claude')
   const state = join(external, 'state.json')
@@ -62,9 +64,17 @@ function setup(t) {
         assert.equal(get('--max-turns'), '1')
         assert.equal(process.env.CLAUDE_CODE_MAX_RETRIES, '0')
         assert.ok(!fs.existsSync('service.mjs'))
-        assert.match(input, /Current worktree:.*service\.mjs/s)
         assert.doesNotMatch(input, /hidden\.txt|never sent|fixture-secret/)
-        if (role === 'review') assert.match(input, /Pinned base:.*original content.*Current worktree:.*edited content/s)
+        if (options.inventory) {
+          const snapshot = key => JSON.parse(input.split(key + ':\\n')[1].split('\\n')[0])
+          const { initial, lesson } = options.inventory
+          assert.equal(input.includes(lesson), role === 'plan')
+          assert.deepEqual(snapshot('Current worktree'), role === 'review' ? { ...initial, ...options.edits } : initial)
+          if (role === 'review') assert.deepEqual(snapshot('Pinned base'), initial)
+        } else {
+          assert.match(input, /Current worktree:.*service\.mjs/s)
+          if (role === 'review') assert.match(input, /Pinned base:.*original content.*Current worktree:.*edited content/s)
+        }
         fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ role, alias: get('--model'), effort: get('--effort'),
           cwd: process.cwd() }) + '\\n')
         const answer = role === 'plan' ? 'Plan fixture-secret'
@@ -98,19 +108,19 @@ function setup(t) {
     ANTHROPIC_API_KEY: 'fixture-secret', ANTHROPIC_BASE_URL: 'https://example.invalid', CLAUDE_CODE_OAUTH_TOKEN: 'fixture-secret',
     CLAUDE_CONFIG_DIR: external, CLAUDE_CODE_USE_BEDROCK: '1', AWS_SECRET_ACCESS_KEY: 'fixture-secret',
     HTTPS_PROXY: 'https://example.invalid', CREW_SESSION: 'fixture-secret', USER: 'fixture-spoofed-user' }, encoding: 'utf8' })
-  const prepare = () => {
+  const prepare = (config = {}, files = ['service.mjs']) => {
     const result = preflightResult()
     assert.equal(result.status, 0, result.stderr)
     const live = JSON.parse(result.stdout)
     assert.equal(live.provider, 'claude')
     assert.equal(live.version, '2.1.358 (Claude Code)')
     assert.match(live.binary, /^[0-9a-f]{64}$/)
-    install({ root, repo, bin }, { task: { files: ['service.mjs'] } }, { maxCalls: 3 }, live)
+    install({ root, repo, bin }, { task: { files } }, { maxCalls: 3, ...config }, live)
   }
-  const call = role => spawnSync(join(bin, 'codex'), ['exec', '--json', '--ephemeral', '--model=' + model, '--sandbox',
+  const call = (role, input = 'Inspect this worktree') => spawnSync(join(bin, 'codex'), ['exec', '--json', '--ephemeral', '--model=' + model, '--sandbox',
     ...(role === 'worker' ? ['workspace-write', '-c', 'sandbox_workspace_write.network_access=false'] : ['read-only']), '-'],
   { cwd: worktree, env: { HOME: worktree, PATH: bin, ANTHROPIC_API_KEY: 'fixture-secret' }, encoding: 'utf8',
-    input: role === 'review' ? 'Review this checked candidate' : 'Inspect this worktree' })
+    input: role === 'review' ? 'Review this checked candidate' : input })
   const receipt = (slot, suffix) => JSON.parse(readFileSync(join(root, `${slot}.${suffix}`)))
   return { root, trace, fake, worktree, configure, preflightResult, prepare, call, receipt }
 }
@@ -141,6 +151,23 @@ test('Claude keeps one text-only dispatch per role, applies allowlisted edits an
   const evidence = readdirSync(fx.root).filter(file => /^\d+\./.test(file))
     .map(file => readFileSync(join(fx.root, file), 'utf8')).join('\n')
   for (const secret of [...sessionIds, fx.root, 'fixture-secret', 'edited content']) assert.ok(!evidence.includes(secret))
+})
+
+test('Claude sees only the new project until review, and a recalled lesson goes directly to planning alone', t => {
+  const initial = { 'AGENTS.md': 'Project protocol', 'verify.mjs': 'Fixed verifier' }
+  const edits = { 'service.mjs': 'New inventory service', 'README.md': 'Inventory contract', 'regression.json': '[]' }
+  const lesson = 'Sentinel for an isolated lesson'
+  const fx = setup(t, initial)
+  fx.configure({ inventory: { initial, lesson }, edits })
+  const runId = 'lab-' + sessionIds[0]
+  fx.prepare({ inventory: { runId, ticket: 'T01', lesson } }, Object.keys(edits))
+  for (const role of ['plan', 'worker', 'review']) {
+    const result = fx.call(role, JSON.stringify({ id: runId }))
+    assert.equal(result.status, 0, role + ' ' + result.stderr)
+  }
+  assert.match(fx.receipt(1, 'context').lesson, /^[a-f0-9]{64}$/)
+  for (const slot of [2, 3]) assert.equal(fx.receipt(slot, 'context').lesson, null)
+  for (const [name, text] of Object.entries(edits)) assert.equal(readFileSync(join(fx.worktree, name), 'utf8'), text)
 })
 
 test('Claude refuses other credential sources at preflight and after a login changes', t => {

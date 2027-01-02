@@ -95,20 +95,25 @@ function startRun(feed, slot, item, config, log, send, warn) {
   const task = slot.runId
   const provider = config.provider === 'fixture' ? 'Simulación' : config.provider === 'claude' ? 'Claude Code' : 'Codex'
   const side = slot.arm === 'baseline' ? 'Base' : 'Candidata'
+  const inventory = config.suite === 'inventario'
+  const memory = slot.memory === 'on' ? 'Con memoria' : 'Sin memoria'
+  const reference = inventory ? [slot.ticket, memory, item.headline] :
+    [item.id, side, slot.commit.slice(0, 8)]
   const steps = Object.values(phases).map(([status, agent]) => ({ status, agent, retryable: false }))
   const routes = Object.values(phases).map(([, , role]) => role ? {
     provider, model: config.models?.[role] ?? config.model,
     ...(config.provider === 'claude' && { effort: claudeEffort(role) }),
   } : null)
   const createdAt = now()
-  const flow = { task, session: task, flow: 'Lab · ' + item.id, runId: task, createdAt, updatedAt: createdAt,
+  const flow = { task, session: task, flow: 'Lab · ' + (inventory ? slot.ticket + ' · ' + memory : item.id),
+    runId: task, createdAt, updatedAt: createdAt,
     status: 'starting', step: 1, steps, routes, timeline: [], after: [], completionJobs: [], version: config.harness }
   const ticket = { session: task, steps: [], blocked: [] }
   feed.progress.push(ticket)
   feed.flows.push(flow)
   feed.currentTask = task
   feed.flowOwned[task] = true
-  feed.taskRefs[task] = [item.id, side, slot.commit.slice(0, 8), provider, slot.repeat > 1 && 'Par ' + slot.repeat].filter(Boolean).join(' · ')
+  feed.taskRefs[task] = [...reference, provider, slot.repeat > 1 && 'Par ' + slot.repeat].filter(Boolean).join(' · ')
   feed.flowTemplates[flow.flow] = steps
   feed.flowVersions[flow.flow] = flow.version
 
@@ -164,7 +169,7 @@ function startRun(feed, slot, item, config, log, send, warn) {
     ticket.steps.push(step)
     feed.events.push({ ...record, type: 'activity', marker: true, text: '', time: at })
     const title = [label, record.provider, route?.model, route?.effort].filter(Boolean).join(' · ')
-    const detail = kind === 'planning' ? item.request : kind === 'attempt' ? item.task.files.join(', ') :
+    const detail = kind === 'planning' ? (inventory ? memory + ' · ' : '') + item.request : kind === 'attempt' ? item.task.files.join(', ') :
       kind === 'verifying' ? item.task.checks.map(command => command.join(' ')).join('\n') : ''
     message([title, detail].filter(Boolean).join('\n\n'), at)
     event('running', at)
@@ -180,6 +185,7 @@ function startRun(feed, slot, item, config, log, send, warn) {
     if (!run.accepted) flow.reason = result + ' · ' + run.reason
     if (step) {
       end(run.accepted === null ? 'blocked' : run.accepted ? 'succeeded' : 'rejected', at)
+      if (inventory) message(run.recall ? 'Lección de T03 recuperada para el plan' : 'Sin lección recuperada', at)
       if (checks.length) message(checks.map(([key, ok]) => '- ' + (ok ? '✓ ' : '✗ ') + item.acceptance[key]).join('\n'), at)
       message(result + score + (run.accepted ? '' : ' · ' + run.reason), at)
     }
@@ -196,6 +202,9 @@ function startRun(feed, slot, item, config, log, send, warn) {
 }
 
 export async function openLab(dir, item, plan, browser) {
+  const inventory = plan.config.suite === 'inventario'
+  const { ticket } = inventory ? await import('./inventory/case.mjs') : {}
+  const render = inventory ? (await import('./inventory/presentation.mjs')).exportSuite : exportEvidence
   const log = openSync(join(dir, 'progress.jsonl'), 'wx', 0o600)
   const feed = { events: [], progress: [], flows: [], usage: {}, flowOwned: {}, taskRefs: {},
     flowTemplates: {}, flowVersions: {} }
@@ -216,7 +225,8 @@ export async function openLab(dir, item, plan, browser) {
     if (server.connected) server.disconnect()
     server.unref()
   }
-  let current = startRun(feed, plan.slots[0], item, plan.config, log, send, warn)
+  const begin = slot => startRun(feed, slot, inventory ? ticket(slot.ticket) : item, plan.config, log, send, warn)
+  let current = begin(plan.slots[0])
   try {
     const url = await connect(server, feed)
     await launch(browser, url + '#' + new URLSearchParams({ ticket: feed.currentTask }), server)
@@ -226,22 +236,37 @@ export async function openLab(dir, item, plan, browser) {
   }
   server.on('error', warn)
   function start(slot) {
-    if (slot.runId !== feed.currentTask) current = startRun(feed, slot, item, plan.config, log, send, warn)
+    if (slot.runId !== feed.currentTask) current = begin(slot)
     send()
     return current
   }
   function finish(report) {
     feed.finished = true
     const target = join(dir, 'informe')
+    let html
     try {
-      exportEvidence(report, target)
-      const html = readFileSync(join(target, 'report.html'), 'utf8')
+      render(report, target)
+      html = readFileSync(join(target, 'report.html'), 'utf8')
       feed.reportReady = true
-      send(html)
     } catch {
       console.error('No se pudo generar el informe para Crew. Los recibos siguen disponibles con --report.')
-      send()
     }
+    // A large report can still be in transit when the producer disconnects.
+    if (!server.connected) return warn()
+    return new Promise(resolve => {
+      const timer = setTimeout(failed, 3000)
+      function done() {
+        clearTimeout(timer)
+        server.off('message', received)
+        server.off('disconnect', failed)
+        resolve()
+      }
+      function failed() { warn(); done() }
+      function received(message) { if (message === 'finished') done() }
+      server.on('message', received)
+      server.once('disconnect', failed)
+      send(html)
+    })
   }
   return { start, received: run => current.received(run), finish, close }
 }
