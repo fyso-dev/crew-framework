@@ -38,7 +38,7 @@ function render(force = false) {
   // The review queue and the task locks also name tickets that need attention, with or without events.
   const named = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
-      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked','waiting-human'].includes(run.status) ||
+      (flows ?? []).filter(run => etendo || ['approval','paused','waiting-ci','blocked','waiting-human'].includes(run.status) ||
         ['stopping','stopped'].includes(run.status) ||
         (run.steps?.some(step => step.engine === 'factory') && ['starting','queued','running','advancing'].includes(run.status))).map(run => run.task),
       reviewQueue.filter(item => item.status === 'waiting').map(item => item.ticket),

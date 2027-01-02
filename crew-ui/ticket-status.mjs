@@ -3,9 +3,10 @@
 import { isConversationActivity } from './conversations.mjs'
 
 export const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar','waiting-human':'Espera tu respuesta',
+  paused:'En pausa: espera que la reanudes',
   queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado',
   stopping:'Deteniendo',stopped:'Detenida'}
-export const flowTones = {approval:'warn','waiting-human':'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok',
+export const flowTones = {approval:'warn',paused:'warn','waiting-human':'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok',
   stopping:'warn',stopped:'warn'}
 
 const statusOf = (code, label, tone = '', attention = false) => ({code, label, tone, attention})
@@ -28,7 +29,7 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   if (['stopping','stopped'].includes(flow?.status)) return namedStatus(flow.status,true)
   // What the autopilot will take, at its position. A stopped flow it resumes by itself does not need a person.
   const position = autopilot?.position && (!flow || ['blocked','completed','discarded'].includes(flow.status)) ? autopilot.position : 0
-  if (['approval','waiting-human'].includes(flow?.status) || flow?.status === 'blocked' && !position) return namedStatus(flow.status,true)
+  if (['approval','paused','waiting-human'].includes(flow?.status) || flow?.status === 'blocked' && !position) return namedStatus(flow.status,true)
   // Merged by someone while the flow was unfinished: it ends by itself, and says so as soon as it is known.
   if (flow?.mergedOutside && ['starting','queued','running','advancing','waiting-ci','completed'].includes(flow.status)) return statusOf('merged','Mergeada','ok')
   if (locks.some(lock => lock.state === 'unknown')) return statusOf('uncertain','Estado incierto','warn',true)
@@ -217,7 +218,7 @@ export function flowReason(reason) {
 
 export function retryAction(flow) {
   if (!(flow?.canRetry || flow?.canRelaunch) || !flow.attemptId ||
-      ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
+      ['approval','paused','waiting-ci','waiting-human'].includes(flow.status)) return null
   return {label:flow.recoverExit ? 'Revalidar salida' :
     flow.definitionChanged ? 'Relanzar con la plantilla actual' : 'Relanzar paso ' + flow.step}
 }
@@ -252,6 +253,8 @@ export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
     add(status === 'blocked' ? 'down' : 'warn', stageName ? title + ' en ' + stageName : title, body, retry, note)
   }
   const needsPerson = status => status === 'blocked' || status === 'approval'
+  if (flow?.status === 'paused') add('warn', stageName ? 'En pausa en ' + stageName : 'En pausa',
+    flowCause(flow) + ' Pulsa «Reanudar» para continuar.')
   if (needsPerson(flow?.status)) {
     const body = flowCause(flow), blocker = retryBlocker(flow)
     const repeated = blocker === body || (flow.returnLimitReached && !flow.canRetry && limitRetryReasons.includes(flow.retryReason))
@@ -270,7 +273,7 @@ export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
     ? 'Los archivos de la tarea se quedan como están. Puedes relanzarla con indicaciones o descartarla.'
     : flow.reason ? flowReason(flow.reason) : 'Crew está comprobando que el agente terminó.')
   // A waiting design has its own panel with the question.
-  if (flow && !halted && !needsPerson(flow.status) && flow.status !== 'waiting-human') {
+  if (flow && !halted && !needsPerson(flow.status) && !['paused','waiting-human'].includes(flow.status)) {
     const title = Object.hasOwn(flowStates,flow.status) ? flowStates[flow.status] : flow.status
     if (flow.reason) add('quiet', title, flowReason(flow.reason))
     else if (flow.status === 'waiting-ci') add('quiet', title,

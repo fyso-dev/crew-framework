@@ -79,7 +79,7 @@ function factoryGanttRows(item) {
   const factory = item.factory;
   const requests = [...(factory?.previous ?? []),...(factory ? [factory] : [])];
   const progress = factoryFlowProgress(factory,item.status);
-  const statuses = {done:'succeeded',active:'running',waiting:'approval',failed:'blocked',pending:'pending'};
+  const statuses = {done:'succeeded',active:'running',waiting:'approval',paused:'paused',failed:'blocked',pending:'pending'};
   return factoryFlowStages.map(([kind,name],index) => {
     const spans = requests.flatMap(request => (request.timing ?? []).filter(row => row.kind === kind && (row.end || request.live))
       .map(({start,end,result}) => ({start:Date.parse(start),end:end ? Date.parse(end) : undefined,result,kind:kind === 'approval' ? 'queued' : 'running'})));
@@ -290,7 +290,7 @@ let stageTicket, stageShown, stageWidth, stageScroll = 0;
 // Set by the person's own scrolling only: a resize also moves the line, and must not stop it from following.
 let stageScrolled = false;
 // States that share the current stage's dot.
-const stageDotStates = ['running','approval','waiting-human','waiting-ci','queued'];
+const stageDotStates = ['running','approval','paused','waiting-human','waiting-ci','queued'];
 // Built once: the line keeps its scroll and the toggle its focus across polls.
 function stagePanel(panel) {
   if (stageNodes) return stageNodes;

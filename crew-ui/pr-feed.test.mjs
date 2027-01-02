@@ -343,6 +343,7 @@ test('one run at a time, until a new head: validated, published, rejected and in
   // A pause is a person's: it keeps its own reason.
   await stage({action:'resume',reason:'En pausa'})
   assert.equal((await pass(after(600))).reason,'En pausa')
+  assert.deepEqual((await pass(after(601))).news,[],'a pause is told once')
   await rm(join(state,'flows','factory','ETP-7.json'))
   await change({status:'approval'})
   const waiting = await pass()
@@ -1085,7 +1086,7 @@ test('the feed starts beside a flow that is blocked or waits for CI or a person'
 
 test('the feed starts beside a Factory stage that asks a person or is paused, though its record says it runs', async t => {
   for (const [kind,action,shown] of [['pull','approve','approval'],['ticket','approve','approval'],
-    ['pull','resume','running'],['ticket','resume','running']]) {
+    ['pull','resume','paused'],['ticket','resume','paused']]) {
     const {state,ticket,pass,reserve} = await besideAnotherFlow(t,kind)
     await reserve()
     const path = join(state,'flows','repo-1.json')

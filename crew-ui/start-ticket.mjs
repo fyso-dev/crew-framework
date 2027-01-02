@@ -47,7 +47,7 @@ async function ticketPrompt(workspace, state, ticket, supplied, env) {
 
 /** Start the existing project workflow, with Etendo owning checkout creation and Factory owning execution. */
 export async function startEtendoTicket({workspace, state, ticket, flow, repository, prompt, model, board, expectedVersion,
-  pullRequest, replaceCompleted = false, alone = false, besideQuestions, onWorktree, guard, env = process.env}) {
+  pullRequest, replaceCompleted = false, alone = false, onWorktree, guard, env = process.env}) {
   if (replaceCompleted && pullRequest === undefined) throw Error('Only a pull request validation replaces a completed run')
   if (!ticketPattern.test(ticket ?? '')) throw Error('An explicit ticket (ETP-n) is required')
   workspace = await realpath(workspace)
@@ -103,7 +103,7 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
   const target = await etendoFactoryTarget(workspace,ticket,repository)
   try {
     const run = await startFlow({workspace,state,flow,task:ticket,prompt,model,board,etendo:true,
-      expectedVersion,factoryRepository:repository,pullRequest,replaceCompleted,alone,besideQuestions,guard})
+      expectedVersion,factoryRepository:repository,pullRequest,replaceCompleted,alone,guard})
     return describeTicketStart({...run,existing:false,worktree:worktree.worktree,repository:target.cwd,url:link})
   } catch (error) {
     const concurrent = await existing()
