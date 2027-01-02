@@ -53,7 +53,7 @@ const commitFlow = {name:'crew_commit_flow',description:'Commit the completed Fa
 function deliveryCatalog(tools,{stages,promptMaxBytes}) {
   const catalog = tools.filter(tool=>deliveryTools.includes(tool.name))
   const save = catalog.find(tool=>tool.name==='crew_save_flow')
-  save.description = 'Create a Factory template. Use a status and agent pair from ui_snapshot({view:"flows"}).delivery.stages. Follow delivery.allowedPaths where present. Start with engine factory. Local stages may only repeat configured Factory checks. No completion roles.'
+  save.description = 'Create a Factory template. Use a status and agent pair from ui_snapshot({view:"flows"}).delivery.stages. Follow delivery.allowedPaths where present. Use exactly one Factory stage first. Local stages may only repeat configured Factory checks. Use separate tasks with one commit each for additional Factory work. No completion roles.'
   const {flow,steps} = save.inputSchema.properties
   const {status,agent,engine,instruction} = steps.items.properties
   if (Object.keys(stages).length) {
@@ -63,7 +63,7 @@ function deliveryCatalog(tools,{stages,promptMaxBytes}) {
   save.inputSchema = object({flow,mode:{const:'create'},after:{type:'array',maxItems:0},
     steps:{...steps,items:object({status,agent,engine,instruction},['status','agent','engine'])}},['flow','mode','steps'])
   const start = catalog.find(tool=>tool.name==='crew_start_flow')
-  start.description = 'Start a Factory delivery template with no completion roles. Reuse active work and wait on the returned task and runId.'
+  start.description = 'Start a delivery template with exactly one Factory stage first and optional configured local checks. Use separate tasks with one commit each for additional Factory work. Reuse active work and wait on the returned task and runId.'
   const {task,prompt} = start.inputSchema.properties
   prompt.description = 'Summarize the goal and acceptance criteria in at most '+promptMaxBytes+' UTF-8 bytes. Non-ASCII characters take multiple bytes.'
   start.inputSchema = object({flow,task,prompt},['flow','task','prompt'])

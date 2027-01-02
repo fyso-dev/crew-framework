@@ -12,7 +12,7 @@ export const deliveryHelp = [
   'Global operator. The owner requires Factory for all code and local delivery. This overrides general operator capabilities.',
   'Only Read, Glob, Grep and the listed Crew tools are available. No shell, edits, delegation, scheduling, approval or push.',
   'Read .crew/factory.json for scope, checks and approval. Inspect ui_snapshot({view:"flows"}) and crew_status. Reuse matching runs or templates.',
-  'If needed use crew_save_flow with mode "create" and after:[]. Choose status from the exact keys of delivery.stages and agent from the corresponding list. Follow delivery.allowedPaths when present. Start with engine:"factory". Only matching owner checks can follow as local steps.',
+  'If needed use crew_save_flow with mode "create" and after:[]. Choose status from the exact keys of delivery.stages and agent from the corresponding list. Follow delivery.allowedPaths when present. Use exactly one Factory stage first. Only matching owner checks can follow as local steps. For additional Factory changes, use separate tasks and commit each before starting the next.',
   'Use crew_start_flow with flow, a new task key and a concise prompt. Keep the goal and acceptance criteria well below 1800 UTF-8 bytes. Wait with crew_wait_flow on the returned task and runId. Repeat after a timeout on that same run.',
   'On approval or a blocker, report the exact next step in Crew. Never override the owner. After completion use crew_commit_flow with the exact task and runId. Report the commit, verification.review and verification.checksPassed for that tree. Count Factory commands. Name individual test cases only with separate evidence. Never request a manual repeat of confirmed checks.',
 ].join('\n')
@@ -50,13 +50,15 @@ export async function checkDeliveryFlow(state, {steps, after, plan}, pinned) {
   if (pullRequest || !checks?.length) throw Error('Local delivery requires a development policy with checks.')
   const {readWorkflow} = await import('./task-status.mjs')
   const {localStages = {}} = await readWorkflow(state)
-  for (const step of steps) {
+  for (const [index, step] of steps.entries()) {
     if (!step || Object.keys(step).some(key => !['status','agent','engine','instruction'].includes(key)))
       throw Error('Use only status, agent, engine and optional instruction for a Factory delivery stage.')
-    if (step.engine === 'factory') continue
+    if (index === 0) continue
+    if (step.engine === 'factory')
+      throw Error('Use exactly one Factory stage per local delivery. Use separate tasks with one commit each for additional Factory work.')
     if (step.engine !== 'local' || !Object.hasOwn(localStages,step.status) ||
         (pinned !== undefined && !isDeepStrictEqual(pinned[step.status],localStages[step.status])) ||
         !checks.some(check => isDeepStrictEqual(check,localStages[step.status])))
-      throw Error('Only Factory stages and local commands already configured as Factory checks are allowed.')
+      throw Error('After the Factory stage, only local commands already configured as Factory checks are allowed.')
   }
 }

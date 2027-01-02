@@ -103,12 +103,19 @@ test('the native global CLI receives only reads and calls the real restricted MC
   })
   // No scheduler, Dagu service, model or external call. Only persist the pending launch.
   await writeJson(join(state,'scheduler','engine.json'),{kind:'external'})
-  await writeJson(join(state,'flows.json'),{unsafe:[dev]})
   const save = {flow:'delivery',mode:'create',steps:[
     {...dev,status:'build'},{agent:'tester',status:'proof',engine:'local'},
   ]}
   const start = {flow:'delivery',task:'test-work',prompt:'Deliver'}
+  const multipleFactory = [save.steps[0],{...save.steps[1],engine:'factory'}]
+  const templates = join(state,'flows.json')
+  await writeJson(templates,{unsafe:[dev],legacy:{steps:multipleFactory,after:[]}})
+  const rejected = [
+    ['crew_save_flow',{...save,flow:'multiple-factory',steps:multipleFactory}],
+    ['crew_start_flow',{...start,flow:'legacy',task:'should-not-reserve'}],
+  ]
   const probes = [
+    ...rejected,
     ['crew_ask_thread'],['crew_start_project_session'],['human_action_propose'],['crew_schedule_new'],
     ['crew_commit_flow',{task:start.task,runId:randomUUID(),files:['extra']}],
     ['crew_save_flow',{...save,mode:'update'}],['crew_save_flow',{...save,after:['token-saver']}],
@@ -157,6 +164,10 @@ console.log(JSON.stringify({type:'result',session_id:flag('--session-id'),result
   assert.deepEqual(step.agent.enum,['developer','tester'])
   assert.equal(Object.hasOwn(step,'fallback'),false)
   assert.match(tool('crew_start_flow').inputSchema.properties.prompt.description,/1800 UTF-8 bytes/)
+  assert.deepEqual(results.slice(1,1+rejected.length).map(result =>
+    result.isError === true && /exactly one Factory stage.*separate tasks/i.test(result.content[0].text)),[true,true])
+  assert.equal(Object.hasOwn(JSON.parse(await readFile(templates)),'multiple-factory'),false)
+  await assert.rejects(readFile(join(state,'flows','should-not-reserve.json')),{code:'ENOENT'})
   assert.ok(results.slice(1,-6).every(row=>row.isError))
   const [saved,oversize,started,compact,byTask,full] = results.slice(-6).map(row =>
     row.isError ? row.content[0].text : JSON.parse(row.content[0].text))
