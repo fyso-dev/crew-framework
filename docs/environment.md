@@ -71,6 +71,12 @@ All three are needed to use an [external Dagu](dagu.md#external-dagu). Without t
 |---|---|---|
 | `CREW_PROVIDER_RETRY_MS` | `5000` | Base delay in milliseconds before retrying a transient provider failure. The second retry waits twice this delay. |
 
+### Crew Factory OpenCode Go
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CREW_OPENCODE_GO_ENV_FILE` | none | Absolute path, without symbolic links, of an env file of up to 1 MiB that contains `OPENCODE_GO_API_KEY`. Crew Factory reads the key from it for the `opencode-go` provider, without adding it to its own environment. Ignored when `OPENCODE_GO_API_KEY` is set. |
+
 ### Crew Factory audit
 
 These apply to the [pull request audit](../factory/README.md), a script that runs from a source checkout.

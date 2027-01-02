@@ -7,7 +7,7 @@ import { UsageError } from '../../lib/harness.mjs'
 import { fingerprint, sha } from '../isolation.mjs'
 import { readActivity } from './activity.mjs'
 import { isRegressionProfile } from './regression-check.mjs'
-import { isFactoryDelivery, operatorPlannerModels, operatorSuffix } from './operator.mjs'
+import { isFactoryDelivery, operatorFactoryModels, operatorPlannerModels, operatorSuffix } from './operator.mjs'
 
 const invalid = () => { throw new UsageError('La corrida del operador no tiene una entrega original verificable') }
 const gitId = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
@@ -60,6 +60,8 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
         manifest.localForge.engine !== 'gitea')) ||
       (manifest.plannerModel !== undefined && (!operatorPlannerModels.includes(manifest.plannerModel) ||
         manifest.requirement !== 'inventario/completo' || manifest.delivery !== 'commit')) ||
+      (manifest.factoryModel !== undefined && (!operatorFactoryModels.includes(manifest.factoryModel) ||
+        manifest.plannerModel !== undefined || manifest.requirement !== 'inventario/completo' || manifest.delivery !== 'commit')) ||
       manifest.provider !== 'claude' || manifest.project !== project || manifest.report !== join(previousReport, 'report.html') ||
       !digest(manifest.requestDigest) || !gitId(manifest.crewCommit) || !gitId(manifest.seed)) invalid()
 
@@ -82,6 +84,7 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
     const { sha256, ...original } = readPrivateJson(receiptPath, 2 * 1024 * 1024)
     if (sha256 !== fingerprint(original) || original.config?.provider !== 'operator' ||
         original.config.jobDigest !== sha(job.id) || original.config.plannerModel !== manifest.plannerModel ||
+        original.config.factoryModel !== manifest.factoryModel ||
         original.config.minTasks !== manifest.minTasks || original.config.chained !== manifest.chained ||
         !isDeepStrictEqual(original.config.operatorDelivery, manifest.operatorDelivery) ||
         !isDeepStrictEqual(original.config.regressionCheck, manifest.regressionCheck) || original.runs?.length !== 1 ||
@@ -103,7 +106,8 @@ export async function revalidateOperatorRun(directory, out, verifyDelivery, { in
       ...(manifest.chained ? { chained: true } : {}),
       ...(manifest.operatorDelivery ? { operatorDelivery: manifest.operatorDelivery } : {}),
       ...(manifest.regressionCheck ? { regressionCheck: manifest.regressionCheck } : {}),
-      ...(manifest.plannerModel !== undefined ? { plannerModel: manifest.plannerModel } : {}) } })
+      ...(manifest.plannerModel !== undefined ? { plannerModel: manifest.plannerModel } : {}),
+      ...(manifest.factoryModel !== undefined ? { factoryModel: manifest.factoryModel } : {}) } })
   if (inspect) await inspect({ project, manifest, job, activity, originalConfig }, report)
   return report
 }

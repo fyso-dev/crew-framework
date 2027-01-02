@@ -87,7 +87,7 @@ function originalDelivery(root, report) {
       typeof config.request !== 'string' || sha(config.request) !== manifest.requestDigest ||
       !isDeepStrictEqual(config.operatorDelivery, manifest.operatorDelivery) ||
       !isDeepStrictEqual(config.regressionCheck, manifest.regressionCheck) ||
-      config.plannerModel !== manifest.plannerModel || complete !== true || runs.length !== 1 || run.ticket !== 'T05' || config.suite !== 'inventario' ||
+      config.plannerModel !== manifest.plannerModel || config.factoryModel !== manifest.factoryModel || complete !== true || runs.length !== 1 || run.ticket !== 'T05' || config.suite !== 'inventario' ||
       config.provider !== 'operator' || config.native !== true || config.delivery !== 'commit' ||
       config.requirement !== manifest.requirement || config.published !== true || config.nativeStatus !== 'completed' ||
       !hash(config.jobDigest) || ![head, seed, tree, seedTree].every(oid) || head === seed ||
@@ -109,7 +109,8 @@ function sameDelivery(report, delivery) {
     config.minTasks === delivery.minTasks && config.chained === delivery.config.chained && config.request === delivery.config.request &&
     isDeepStrictEqual(config.operatorDelivery, delivery.config.operatorDelivery) &&
     isDeepStrictEqual(config.regressionCheck, delivery.config.regressionCheck) &&
-    config.plannerModel === delivery.config.plannerModel && run.ticket === 'T05' && run.commit === delivery.head &&
+    config.plannerModel === delivery.config.plannerModel && config.factoryModel === delivery.config.factoryModel &&
+    run.ticket === 'T05' && run.commit === delivery.head &&
     run.candidate?.tree === delivery.tree && run.candidate.digest === delivery.run.candidate.digest
 }
 
