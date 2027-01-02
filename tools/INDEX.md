@@ -10,6 +10,8 @@ project.mjs initializes and updates the project layout. contribute.mjs prepares 
 
 The runnable Factory source and its tooling live in [factory/](../factory/).
 
+`history-retention.mjs` moves old records out of the task ledger under the [retention rules](../docs/scheduled-tasks.md#retention).
+
 `task-links.mjs` owns the link between a project session and its [task and stage](../docs/launch-adapters.md#task-and-stage).
 
 `roles-import.mjs` imports [role definitions](../docs/roles.md) and tracks which files it generated.

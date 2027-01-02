@@ -1,0 +1,1 @@
+- The task ledger `.crew/history/tasks.jsonl` is now bounded by `retention.logBytes`: old records move to `tasks.jsonl.1`, except those Crew still reads to make decisions. See [retention](docs/scheduled-tasks.md#retention).

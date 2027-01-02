@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { acceptedEvolution, revokedLessons } from '../tools/project.mjs'
 import { readStateFile, stateDirectory } from '../tools/state-root.mjs'
@@ -126,4 +127,7 @@ if (reviewing) {
   console.log('Known spend · ' + cost(total, measured, missing))
   for (const [name, data] of costs) console.log(name + ' · ' + cost(data.usd, data.measured, data.pending))
   for (const detail of details) console.log(detail)
+  if (existsSync(join(history, 'tasks.jsonl.1'))) {
+    console.log('Older records are in .crew/history/tasks.jsonl.1 and are not in these totals.')
+  }
 }
