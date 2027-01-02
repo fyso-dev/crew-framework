@@ -5,7 +5,9 @@ const ganttUpdates = new WeakMap();
 function ganttIntervals(item) {
   const rows = item.steps.map(() => ({spans:[],status:'pending'}));
   for (const event of item.timeline ?? []) {
-    const row = rows[event.step-1];
+    // A changed template may have moved the stage an older event belongs to.
+    const moved = item.steps.findIndex(step => step.status === event.status);
+    const row = rows[event.event === 'relaunched' || moved < 0 ? event.step-1 : moved];
     // A relaunch runs its stage and the later ones again.
     if (event.event === 'relaunched') for (const later of rows.slice(event.step-1)) later.status = 'pending';
     if (!row || !['queued','running','waiting-ci','waiting-human','succeeded','rejected','blocked','approval','approval-requested','completed','stopped'].includes(event.event)) continue;

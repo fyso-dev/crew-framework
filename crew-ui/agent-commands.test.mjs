@@ -149,7 +149,7 @@ const bypass = call => {
   assert.doesNotMatch(call.argv.join(' '),/bypassPermissions|dangerously-skip-permissions/)
 }
 
-test('a stage runs the commands the run pinned, and a retry keeps them after the file changes', async t => {
+test('a stage runs the commands the run pinned, and a retry after the file changes takes the current ones', async t => {
   const p = await project(t,{agentCommands:commands})
   await p.start()
   await p.policy(['make check'])
@@ -158,18 +158,20 @@ test('a stage runs the commands the run pinned, and a retry keeps them after the
   const blocked = await p.view()
   assert.equal(blocked.status,'blocked')
   await retryFlow({state:p.state,task,attemptId:blocked.attemptId,source:'ui'})
-  await p.policy()
   await p.dispatch()
 
   const calls = await p.calls()
   assert.equal(calls.length,2)
+  // The first launch has the pinned list; the relaunch on the changed policy has the file's.
+  assert.deepEqual(calls.map(shell),[prefixes,['Bash(make check:*)']])
+  assert.match(instructions(calls[0]),/node --test/)
+  assert.match(instructions(calls[0]),/npm test/)
+  assert.match(instructions(calls[1]),/make check/)
+  assert.doesNotMatch(instructions(calls[1]),/npm test/)
   for (const call of calls) {
     bypass(call)
-    assert.deepEqual(shell(call),prefixes)
     assert.ok(values(call.argv,'--allowedTools').includes('mcp__crew__crew_status'))
     assert.deepEqual(denied(call),stateRules(p.state))
-    assert.match(instructions(call),/node --test/)
-    assert.match(instructions(call),/npm test/)
     // Neither list swallows what follows it.
     assert.match(values(call.argv,'--session-id')[0],/^[0-9a-f-]{36}$/)
     assert.match(call.stdin,/Private task description/)

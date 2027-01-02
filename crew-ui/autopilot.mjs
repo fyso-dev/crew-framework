@@ -827,8 +827,11 @@ function landed(config,unit,memory,run) {
     !excluded(config,unit) && !unsettled(memory,unit.key) && !unclear(unit.found) && !openIssue(unit) &&
     mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length &&
     // Started or relaunched after the merge, a person wants it run: it is not ended. Nor when either time is unknown.
-    Date.parse(run.relaunch?.at ?? run.createdAt) < lastMerge(unit)
+    Date.parse(personRelaunch(run) ?? run.createdAt) < lastMerge(unit)
 }
+
+/** When a person last relaunched the run. The autopilot's own relaunch is no person's act. */
+const personRelaunch = run => run.relaunch?.automatic ? run.relaunch.personAt : run.relaunch?.at
 
 /** What to ask for when a pull request of the task is open in a repository without a checkout, or null. */
 export function homelessNeed(found) {
@@ -858,13 +861,14 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   }
   // A person's relaunch is their act: the attempt limits of the task start over, once. A request that waits for them
   // is answered by it like by any other act on the flow.
+  // The autopilot's own relaunch is no person's act: its limits go on.
   for (const run of flows) {
-    const unit = run.relaunch && memory.relaunched?.[run.task] !== run.relaunch.at &&
-      units.find(item => roundOf(run.task,item.key))
+    const at = personRelaunch(run)
+    const unit = at && memory.relaunched?.[run.task] !== at && units.find(item => roundOf(run.task,item.key))
     if (!unit) continue
     startOver(unit.key)
     note(memory,unit.key + ': relanzada',now)
-    memory.relaunched = {...memory.relaunched,[run.task]:run.relaunch.at}
+    memory.relaunched = {...memory.relaunched,[run.task]:at}
   }
 
   const leftOut = key => byKey.has(key) && excluded(config,byKey.get(key))

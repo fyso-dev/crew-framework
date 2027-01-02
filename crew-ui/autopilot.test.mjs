@@ -4163,6 +4163,8 @@ test('a stopped flow is not ended for a merged pull request; relaunched before t
 
 for (const [name,run,found] of [
   ['was relaunched after the merge',{relaunch:{at:'2026-05-06T00:00:00Z'}},{}],
+  ['was relaunched after the merge, and again by the autopilot',
+    {relaunch:{at:'2026-05-07T00:00:00Z',automatic:true,personAt:'2026-05-06T00:00:00Z'}},{}],
   ['was started after the merge',{createdAt:'2026-05-06T00:00:00Z'},{}],
   ['cannot be placed before the merge, its time unknown',{},{mergedAt:''}]])
   test('a waiting flow is left alone when it ' + name, async t => {

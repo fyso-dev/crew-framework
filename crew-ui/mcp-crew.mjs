@@ -140,7 +140,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
     inputSchema:object({ticket:ticketProperty,flow:{type:'string'},repository:{type:'string'},
       prompt:{type:'string',maxLength:1800},
       board:object({ref:{type:'string'},itemId:{type:'string'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type'])},['ticket'])}] : []),
-  {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
+  {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry or canRelaunch and the current attemptId. With definitionChanged, the template or workflow changed and the retry relaunches the task on the current one, from a stage no later than the first that changed: tell the person. Never retry automatically.',
     inputSchema:object({task:{type:'string'},attemptId:{type:'string'},confirmed:{type:'boolean',enum:[true],description:'True only when the user explicitly requested this retry.'}},['task','attemptId','confirmed'])},
   ...(etendo ? [{name:'crew_recover_flow',
     description:'Preview a verified existing publication or a bounded return after rejected QA in a strict Etendo flow. ' +
@@ -273,7 +273,10 @@ const compactFlow = run => ({
   task:run.task,flow:run.flow,step:run.step,status:run.status,attemptId:run.attemptId,
   stage:run.steps[run.step-1].status,agent:run.steps[run.step-1].agent,canRetry:run.canRetry,
   runId:run.runId,canStop:run.canStop,...(run.relaunchFrom ? {relaunchFrom:run.relaunchFrom} : {}),
+  ...(run.relaunchStages ? {relaunchStages:run.relaunchStages} : {}),
   ...(run.retryReason ? {retryReason:run.retryReason} : {}),
+  ...(run.canRelaunch ? {canRelaunch:true} : {}),
+  ...(run.definitionChanged ? {definitionChanged:run.definitionChanged} : {}),
   ...(run.reason ? {reason:run.reason} : {}),...(run.dagu ? {dagu:run.dagu} : {}),
 })
 

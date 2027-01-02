@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { collectBackups, pruneBackups } from '../tools/backups.mjs'
 import { archivedLiveLog, readLiveText } from '../tools/live-log.mjs'
 import { loadProjectConfig, retentionDefaults } from '../tools/project.mjs'
 import { closedExecutions, readHeartbeats } from '../tools/run-liveness.mjs'
@@ -117,7 +118,11 @@ export async function boundHistory(state, {logBytes}) {
 export async function applyRetention(state, {now = Date.now} = {}) {
   const settings = retentionSettings(state)
   // Each limit is applied on its own: an unreadable run must not stop the logs from rotating, nor the reverse.
-  const results = await Promise.allSettled([rotateLogs(state,settings), pruneOutcomes(state,settings,now),
+  const backups = async () => {
+    await collectBackups(state,{now})
+    await pruneBackups(state,settings,{now})
+  }
+  const results = await Promise.allSettled([rotateLogs(state,settings), pruneOutcomes(state,settings,now), backups(),
     boundHistory(state,settings)])
   const failed = results.find(result => result.status === 'rejected')
   if (failed) throw failed.reason

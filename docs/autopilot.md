@@ -121,6 +121,8 @@ The unblock job runs with the limits of a flow stage: the project's `flowPolicy.
 
 Agents say what blocks them first, so Crew keeps the first 2000 characters of a `CREW_RESULT: BLOCKED` answer. The unblock job, the retry, the restart and the step for a person read that start.
 
+A retry after the template or workflow changed [relaunches the flow](flows.md#after-the-template-or-workflow-changed) on the current definition, and starts no attempt limit over.
+
 A retry and the unblock job get `note` as it is now. If you change or remove it, the retried flow is told that it replaces the earlier one.
 
 ## Merge
