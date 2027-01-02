@@ -288,6 +288,18 @@ test('a result without changes over earlier uncommitted work cannot be accepted'
   assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
 })
 
+test('an edit made while a result without changes waits takes the acceptance away', async t => {
+  const p = await project(t,{planApproval:'automatic'})
+  await writeFile(join(p.root,'nothing-needed'),'')
+  await p.start()
+  await p.dispatch()
+  await p.offers('accept')
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  const blocked = await p.settle()
+  assert.deepEqual([blocked.status,blocked.factory.decisions],['blocked',[]])
+  assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
+})
+
 test('a blocked check or a refused review asks for Reanudar, which continues without another worker', async t => {
   const p = await project(t)
   const offline = join(p.root,'offline')
