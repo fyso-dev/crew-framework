@@ -1210,7 +1210,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
       run.status = 'running'
       run.reason = ''
       run.retryAllowed = false
-      await acceptOutput(state,run)
+      await acceptOutput(state,run,undefined,!person)
       return view(await read(file(state,task)))
     }
     const {changedNote} = await import('./autopilot.mjs')
@@ -2038,7 +2038,7 @@ async function blockOnInvalidBoardEvidence(state,run,evidence,accepted) {
   }
 }
 
-async function acceptOutput(state,run,receipt) {
+async function acceptOutput(state,run,receipt,inLine = true) {
   const {session,task,sessionId:id,steps,step} = run
   const {status} = steps[step-1]
   const launch = receipt?.launch ?? (continuationOf(run) && await flowLaunch(state,session,id,run.jobId))
@@ -2202,7 +2202,7 @@ async function acceptOutput(state,run,receipt) {
     }
   }
   if (data) run.results = {...run.results, [status]:savedResult(data,run.jobId)}
-  return finishStage(state,run,last,false,measured?.base,declared,true)
+  return finishStage(state,run,last,false,measured?.base,declared,inLine)
 }
 
 // Runs the stage again with its agent, on the same open checkpoint as a manual retry. The handoff stays as the command
@@ -3216,7 +3216,7 @@ async function inTurn(state,run,queue) {
   }
 }
 
-const githubUnread ='GitHub could not be read. Workflow reconciliation will retry.'
+const githubUnread = 'GitHub could not be read. Workflow reconciliation will retry.'
 const daguReplaced = run => run.timeline.some(event => event.event === 'dagu-reconciled' && event.jobId === run.jobId)
 
 // Whether GitHub still backs this attempt's work: the CI wait it passed, or else the pull request a strict flow verified.
