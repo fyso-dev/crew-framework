@@ -13,7 +13,7 @@ import {checkedSince,ghActivity,mergeGate} from './autopilot-merge.mjs'
 import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
-  isActive,oneAgentOnly,orderUnits,personStep,plain,readJson,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
+  isActive,oneAgentOnly,orderUnits,personStep,plain,readJson,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,step,unblockContext} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
 import {closeMergedFlow,advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
 import {baseChecksFailed} from './base-checks.mjs'
@@ -173,7 +173,14 @@ function world() {
       if (query.includes('updateProjectV2ItemFieldValue')) {
         const moved = cards.find(c => c.itemId === variables.item)
         moved.status = Object.keys(options).find(name => options[name] === variables.option)
-        return {updateProjectV2ItemFieldValue:{projectV2Item:{id:moved.itemId,fieldValueByName:{updatedAt:moved.statusAt}}}}
+        // The move is applied and the answer is an error.
+        if (gh.lostMove) {
+          const {error,at} = gh.lostMove
+          delete gh.lostMove
+          if (at) moved.statusAt = at
+          throw error
+        }
+        return{updateProjectV2ItemFieldValue:{projectV2Item:{id:moved.itemId,fieldValueByName:{updatedAt:moved.statusAt}}}}
       } else if (query.includes('addProjectV2ItemById')) {
         const issue = [...issues.values()].find(item => item.id === variables.content)
         const known = cards.find(c => c.id === variables.content) ?? card('issue',issue.number,'',{repo:issue.repo,createdAt:issue.createdAt})
@@ -4384,4 +4391,171 @@ test('an open pull request of the task without a checkout keeps the flow from en
     ['El PR other#6 es parte del issue y su repositorio no tiene checkout configurado.'])
   assert.equal(p.asked.some(item => item[0] === 'merged'),false)
   assert.equal(p.board.comments.get('content-app-1')?.length,1)
+})
+
+// --- Edge cases left from the first review (#169) ---------------------------------------------------------------------
+
+test('a card in Blocked saved without the count of acts stays held, and the next act of a person frees it',async t => {
+  const p = await mergeable(t)
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,{reason:'',...changes}))
+  p.issue.status = p.card.status = 'Dev'
+  await save({status:'running'})
+  await p.tick()
+  p.issue.status = p.card.status = 'Blocked'
+  p.later(); await p.tick()
+  // As the installed version saved it.
+  const saved = await memory(p.state)
+  for (const card of Object.values(saved.cards)) delete card.override?.acted
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify(saved))
+  p.later(); await p.tick()
+  assert.deepEqual([p.issue.status,p.card.status],['Blocked','Blocked'])
+  await save({status:'running',timeline:[...ran(straight),acted('retry','ui')]})
+  p.later(); await p.tick()
+  assert.equal(p.issue.status,'Dev')
+})
+
+const failing = (p,name,error = () => Error('Bad gateway')) => {
+  const real = p.board.gh.before
+  let down = true
+  p.board.gh.before = async (query,variables) => {
+    await real?.(query,variables)
+    if (down && query.includes(name) && (name !== 'mergeCommitAllowed' || variables.number === 5)) throw error()
+  }
+  return () => { down = false }
+}
+
+test('a merge condition that cannot be read keeps only its task from merging, and other work starts',async t => {
+  const p = await mergeable(t)
+  p.board.card('issue',2,'Dev')
+  failing(p,'mergeCommitAllowed')
+  await p.tick()
+  assert.equal(p.merges().length,0)
+  assert.deepEqual(p.asked.map(item => item.slice(0,2)),[['start','app-2']])
+  const saved = await memory(p.state)
+  assert.equal(saved.error,undefined)
+  assert.match((await autopilotStatus(p.state)).waiting.find(item => item.key === 'app-1').reason,/Sin mergear: no se pudo leer/)
+})
+
+test('a limit read while merging still stops the pass, and a failed read keeps a known brake',async t => {
+  const limited = await mergeable(t)
+  limited.board.card('issue',2,'Dev')
+  failing(limited,'mergeCommitAllowed',() => Object.assign(Error('limit'),{limited:true}))
+  await limited.tick()
+  assert.deepEqual([limited.asked,limited.merges().length],[[],0])
+  assert.match((await memory(limited.state)).error.message,/limit/)
+
+  const p = await mergeable(t)
+  p.board.branches.set('app/main',{head:sha('f'),runs:[['Deploy','COMPLETED','FAILURE']]})
+  await p.tick()
+  assert.deepEqual(Object.keys((await memory(p.state)).brakes),['app'])
+  failing(p,'qualifiedName')
+  p.later(); await p.tick()
+  assert.deepEqual(Object.keys((await memory(p.state)).brakes),['app'])
+  assert.equal(p.merges().length,0)
+})
+
+test('a merge whose outcome cannot be read is kept, nothing else merges and work goes on',async t => {
+  const p = await mergeable(t)
+  await p.task(3,9)
+  p.board.gh.lost = Error('Bad gateway')
+  const real = p.board.gh.before
+  p.board.gh.before = async (query,variables) => {
+    await real?.(query,variables)
+    if (query.includes('mergeCommitAllowed') && p.board.writes.some(item => item.query.includes('mergePullRequest'))) throw Error('Bad gateway')
+  }
+  p.board.card('issue',2,'Dev')
+  await p.tick()
+  p.later(); await p.tick()
+  const saved = await memory(p.state)
+  assert.deepEqual([p.merges().length,saved.merging.pr,saved.error],[1,5,undefined])
+  assert.equal(p.asked[0][1],'app-2')
+})
+
+test('a job that unblocks a stage retries it once in a pass that also merges',async t => {
+  const p = await setup(t,{merge:{app:['main']}})
+  p.board.card('issue',1,'Dev')
+  await p.save('app-1',runFile(p.state,'app-1'))
+  await p.tick()
+  Object.assign(p.jobs[0],{status:'done',answer:'Hecho.\nCREW_ACTION: DONE'})
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.map(item => item[0]),['job','retry'])
+  // Deciding again on the flows read before the retry tried it once more, and gave up only as another flow was at work.
+  const status = await autopilotStatus(p.state)
+  assert.doesNotMatch(status.log.map(line => line.text).join('\n'),/otro flujo volvió a trabajar/)
+  assert.equal(status.now?.task,'app-1')
+})
+
+for (const reread of ['read back','not read']) test('a move to Blocked that GitHub applied and answered with an error is the autopilot\'s own, '+reread,async t => {
+  const p = await mergeable(t)
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,{reason:'',...changes}))
+  p.issue.status = p.card.status = 'Dev'
+  await save({status:'approval'})
+  let fail = false
+  p.board.gh.before = async query => {
+    if (query.includes('updateProjectV2ItemFieldValue')) fail = reread === 'not read'
+    else if (fail && query.includes("node(id:$item)")) { fail = false; throw Error('Bad gateway') }
+  }
+  p.board.gh.lostMove = {error:Error('Bad gateway'),at:'2026-06-01T00:00:01Z'}
+  await p.tick()
+  assert.equal(p.issue.status,'Blocked')
+  await save({timeline:[...ran(straight),acted('approval-authorized','local-ui')]})
+  for (let i = 0; i < 4; i++) { p.later(); await p.tick() }
+  assert.equal(p.merges().length,1)
+})
+
+test('a Blocked set after the window of a failed move is a person\'s and holds the task',async t => {
+  const p = await mergeable(t)
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,{reason:'',...changes}))
+  p.issue.status = p.card.status = 'Dev'
+  await save({status:'approval'})
+  let fail = false
+  p.board.gh.before = async query => {
+    if (query.includes('updateProjectV2ItemFieldValue')) fail = true
+    else if (fail && query.includes("node(id:$item)")) { fail = false; throw Error('Bad gateway') }
+  }
+  p.board.gh.lostMove = {error:Error('Bad gateway'),at:'2026-06-01T00:05:00Z'}
+  await p.tick()
+  await save({timeline:[...ran(straight),acted('approval-authorized','local-ui')]})
+  for (let i = 0; i < 4; i++) { p.later(); await p.tick() }
+  assert.deepEqual([p.merges().length,p.issue.status],[0,'Blocked'])
+})
+
+test('a half queued task a person touched is named as waiting, and nothing is written',async t => {
+  const p = await halfQueued(t)
+  p.board.issues.get('app#2').assigned = 1
+  p.up()
+  const writes = p.board.writes.length
+  await setSwitch(p.state,true,by)
+  await createAutopilot({workspace:p.workspace,state:p.state,env:{},gh:p.board.gh,activity:p.board.activity,api:engine(p.state).api}).tick()
+  assert.deepEqual((await autopilotStatus(p.state)).waiting.map(item => [item.key,item.reason]),
+    [['app-1','No se toma: app#2 está en Plan. Muévela a Dev para seguir.']])
+  assert.equal(p.board.writes.length,writes)
+})
+
+const manyPulls = (repos,note) => {
+  const settings = checkConfig({board:{owner,number:2},checkouts:Object.fromEntries(repos.map(repo => [repo,'~/work/' + repo])),
+    note,exclude:['biz#*']})
+  const [unit] = buildUnits([cardOf('issue',296,'Dev',{repo:repos[0],links:repos.map((repo,i) => ({repo,number:300 + i,state:'OPEN'}))})],settings)
+  const reads = repos.map((repo,i) => ({repo,number:300 + i,head:sha('a'),headRef:'crew/x',base:'main',mergeable:'CONFLICTING',threads:4,
+    failing:['Tests'],missing:['CI'],draft:true,checks:'failing',fork:false,state:'OPEN'}))
+  return {settings,unit,reads}
+}
+
+test('the fixed part of a prompt with many pull requests fits the launch limit and keeps every name and rule',() => {
+  const repos = ['agentic-framework','fyso-ext-biz','fyso-web','crew-framework','fyso-backend']
+  const {settings,unit,reads} = manyPulls(repos,'n'.repeat(300))
+  const prompt = buildPrompt({config:settings,unit,prs:reads,findings:'y'.repeat(4000)})
+  assert.ok(Buffer.byteLength(prompt) <= 1800,String(Buffer.byteLength(prompt)))
+  for (const [i,repo] of repos.entries()) assert.ok(prompt.includes('Existing PR acme/' + repo + '#' + (300 + i)),repo)
+  for (const rule of ['Never merge','one per repository at most','Use a dedicated git worktree','never work in them: acme/biz','n'.repeat(300),
+    'Check each one for conflicts']) assert.ok(prompt.includes(rule),rule)
+})
+
+test('a prompt whose fixed part cannot fit asks for a person instead of starting a flow',() => {
+  const repos = Array.from({length:12},(_,i) => 'repository-with-a-very-long-name-' + i)
+  const {settings,unit,reads} = manyPulls(repos,'n'.repeat(300))
+  const memory = {current:null,attempts:{},totals:{},blocks:{},needs:{},waiting:{},cards:{},resolved:{},log:[],view:{}}
+  const action = step({config:settings,unit,pulls:new Map(reads.map(item => [item.repo + '#' + item.number,item])),flows:[],proposals:[],memory,now:0})
+  assert.equal(action.type,'needs')
+  assert.match(action.reason,/no cabe en el límite/)
 })

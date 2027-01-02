@@ -2087,8 +2087,10 @@ async function acceptOutput(state,run,receipt) {
     return stop(state,run,badResult,formatRetryable(run,[...output,last]))
   // An agent may answer twice in one stage, such as when a background command ends after its report: without the
   // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
-  output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
-    .findLast(report => report.some(part => part.trim())) ?? []
+  const reports = output.reduce((all,line) => line === last ? [...all,[]] : (all.at(-1).push(line),all),[[]])
+  // A request for approval is never dropped for a later report: the one that makes it is the one judged.
+  output = reports.findLast(report => report.some(part => /^\s*CREW_APPROVAL_REQUEST\b/.test(part))) ??
+    reports.findLast(report => report.some(part => part.trim())) ?? []
   // Where the writing stage worked stays in the private record: not in the handoff, the timeline or the task note.
   let records = []
   if (syncsBase(run)) ({rest:output,records} = splitBaseLines(output))
