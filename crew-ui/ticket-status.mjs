@@ -205,8 +205,10 @@ export function flowReason(reason) {
 }
 
 export function retryAction(flow) {
-  if (!flow?.canRetry || !flow.attemptId || ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
-  return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
+  if (!(flow?.canRetry || flow?.canRelaunch) || !flow.attemptId ||
+      ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
+  return {label:flow.recoverExit ? 'Revalidar salida' :
+    flow.definitionChanged ? 'Relanzar con la plantilla actual' : 'Relanzar paso ' + flow.step}
 }
 
 /** Why a blocked flow offers no retry, or '' when there is nothing to say. */

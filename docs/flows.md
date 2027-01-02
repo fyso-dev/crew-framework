@@ -538,6 +538,15 @@ The page routes, `/flow-stop` and `/flow-relaunch`, make the same checks as an a
 
 ## Discarding a blocked flow
 
+### After the template or workflow changed
+
+A run pins its template and workflow when it starts. When either differs from the current one, a blocked or stopped Dagu flow continues on the current definition under the same task key and history, with no manual archive. The template covers its steps, completion roles and plan path; the workflow covers `flowPolicy`, a global-limit `retry` rule and the commands of local stages. Model routes do not count, and are resolved again.
+
+- **Blocked:** the retry, shown as **Relanzar con la plantilla actual**, starts a new Dagu run at the furthest stage the project allows. A person may do it even where the flow could not be retried; the autopilot only where it could, and its relaunch starts no attempt or return limit over.
+- **Stopped:** the relaunch with instructions adopts the current definition, and offers only the allowed stages.
+
+A stage is allowed up to the first one that changed, never past where the flow was. Any change to `flowPolicy` or the return rule, even a small one such as `agentCommands`, allows only the first stage. A plan path that moved allows no stage past the plan or design one. Transitions, required evidence, GitHub Projects, token limits and supervisor authorization apply as before. A definition a start would refuse ends nothing. A deleted or invalid template keeps the retry with the pinned steps, and a verified exit is still recovered first. The timeline records `relaunched` with the cause, and the run keeps `relaunchOf`.
+
 A blocked or stopped flow, whether or not it can be retried, can be ended with **Descartar flujo** on the Crew page, after a confirmation. The operator can discard only a [stopped flow](#stopping-and-relaunching-a-flow), and not one stopped in its design stage. The request carries the current attempt ID, and Crew refuses it while an agent process of the task may still be alive or the stage is being dispatched. It cancels a job still pending, ends the Dagu run and moves its record to `.crew/flows/discarded/`, with the hosted person when there is one. The task key is then free, and the flow no longer counts against the [limit of outside agents](mcp-client.md#limit).
 
 The files the agents made in the workspace stay, as do the task status, the history and a linked board item. A project whose workflow cannot enter the first stage from the current status moves the task before starting again.

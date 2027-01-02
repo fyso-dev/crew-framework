@@ -824,7 +824,7 @@ function landed(config,unit,memory,run) {
     !excluded(config,unit) && !unsettled(memory,unit.key) && !unclear(unit.found) && !openIssue(unit) &&
     mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length &&
     // Started or relaunched after the merge, a person wants it run: it is not ended. Nor when either time is unknown.
-    Date.parse(run.relaunch?.at ?? run.createdAt) < lastMerge(unit)
+    Date.parse((run.relaunch && !run.relaunch.automatic ? run.relaunch.at : run.createdAt)) < lastMerge(unit)
 }
 
 /** What to ask for when a pull request of the task is open in a repository without a checkout, or null. */
@@ -855,8 +855,9 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   }
   // A person's relaunch is their act: the attempt limits of the task start over, once. A request that waits for them
   // is answered by it like by any other act on the flow.
+  // The autopilot's own relaunch is no person's act: its limits go on.
   for (const run of flows) {
-    const unit = run.relaunch && memory.relaunched?.[run.task] !== run.relaunch.at &&
+    const unit = run.relaunch && !run.relaunch.automatic && memory.relaunched?.[run.task] !== run.relaunch.at &&
       units.find(item => roundOf(run.task,item.key))
     if (!unit) continue
     startOver(unit.key)

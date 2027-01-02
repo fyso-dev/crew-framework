@@ -12,7 +12,7 @@ import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { agentRoute, builtin, climbRoute, efforts, resolveRoute, routeLabel } from './model-routing.mjs'
-import { continuationKinds, continuationOf, continuations, currentEngine, daguComplete, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { continuationKinds, continuationOf, continuations, currentEngine, daguComplete, parseFlowPolicy, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, validRoundResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { cacheWarm, coldRoundSection, previousRound, roundPrompt, roundStage, savedRound } from './review-round.mjs'
 import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readSubmission } from './stage-result.mjs'
 import { redact } from './redact.mjs'
@@ -84,6 +84,63 @@ export function templateVersion(steps, after, plan) {
 // run.plan is the task's own path. The version keeps the template's pattern.
 const runVersion = run => templateVersion(run.steps, run.after, run.planPattern)
 
+// Absent and empty values are the same, and key order says nothing, so an older run needs no migration.
+const blank = value => value === undefined || value === null || value === false ||
+  (typeof value === 'object' && !Object.keys(value).length)
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ?
+  Object.fromEntries(Object.keys(value).sort().map(key => [key,canonical(value[key])]).filter(([,item]) => !blank(item))) : value
+const digest = value => createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')
+const localCommands = (steps, commands = {}) => Object.fromEntries(steps.filter(step => step.engine === 'local')
+  .map(step => [step.status,commands[step.status]]))
+const pinnedPolicy = policy => ({...parseFlowPolicy(),...policy})
+const stepContent = step => digest({...publicStep(step),instruction:step.instruction ?? ''})
+
+// What a launch would read now, or null when it cannot be read: a retry then keeps the pinned steps.
+async function currentDefinitions(state) {
+  try {
+    const definitions = await definitionsFor(state)
+    const config = await readWorkflow(state)
+    return config.taskWorkflowError ? null : {definitions,config}
+  } catch { return null }
+}
+
+/**
+ * How the template and workflow a run pinned differ from the current ones, or null. `maxStage` is the last stage it may
+ * go on from: never past the first one that changed, and only the first when the policy or the return rule did.
+ * Model routes are left out: escalation changes them, and a relaunch resolves them again.
+ */
+function definitionChange(run, current) {
+  if (!current || !run.steps || !Object.hasOwn(current.definitions,run.flow)) return null
+  let spec
+  try {
+    spec = specOf(current.definitions[run.flow])
+    shape(run.flow,spec.steps,combinedInstruction)
+  } catch { return null }
+  const {flowPolicy,taskRetry,localStages:commands} = current.config
+  const returnRule = taskRetry?.globalFlowLimit ? taskRetry : undefined
+  const version = templateVersion(spec.steps,spec.after,spec.plan)
+  const rules = digest({policy:pinnedPolicy(run.policy),returnRule:run.returnRule}) !==
+    digest({policy:flowPolicy,returnRule})
+  const local = digest(run.localStages ?? {}) !== digest(localCommands(run.steps,commands))
+  const template = runVersion(run) !== version
+  if (!template && !rules && !local) return null
+  let unchanged = 0
+  while (unchanged < run.steps.length && unchanged < spec.steps.length &&
+      stepContent(run.steps[unchanged]) === stepContent(spec.steps[unchanged]) &&
+      (run.steps[unchanged].engine !== 'local' ||
+        digest(run.localStages?.[run.steps[unchanged].status]) === digest(commands?.[run.steps[unchanged].status]))) unchanged++
+  let maxStage = rules ? 1 : Math.min(run.step,unchanged + 1,spec.steps.length)
+  // A plan that moved has to be made, and a design approved, again.
+  const plan = spec.plan || spec.steps.some(step => step.interactive) ? planFor(spec.plan ?? defaultPlan,run.task) : undefined
+  const planned = spec.steps.findIndex(step => step.plan || step.interactive)
+  if (plan !== run.plan && planned >= 0) maxStage = Math.min(maxStage,planned + 1)
+  return {cause:[template && 'template',(rules || local) && 'workflow'].filter(Boolean).join('+'),
+    steps:spec.steps,version,maxStage}
+}
+
+const changeLabels = {template:'Cambió la plantilla',workflow:'Cambió el flujo del proyecto',
+  'template+workflow':'Cambiaron la plantilla y el flujo del proyecto'}
+
 function record(run, event, reason, source) {
   const at = new Date().toISOString()
   if (!Object.hasOwn(run,'createdAt')) run.createdAt = at
@@ -144,8 +201,10 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
 
 // The run a person's stop and relaunch name: the same across stages and retries, and another after a relaunch.
 const runKey = run => run.dagu?.runId ?? run.jobId ?? run.createdAt ?? null
-// The timeline since the last relaunch: return limits count from there, as they would from a new start.
-const sinceRelaunch = run => run.timeline.slice(run.timeline.findLastIndex(event => event.event === 'relaunched') + 1)
+// The timeline since a person's last relaunch: return limits count from there, as they would from a new start.
+// The autopilot's own relaunch starts no count over.
+const sinceRelaunch = run => run.timeline.slice(run.timeline.findLastIndex(event =>
+  event.event === 'relaunched' && !event.automatic) + 1)
 
 const daguKinds = ['start','complete','push-back']
 function daguView(dagu) {
@@ -421,17 +480,31 @@ export async function flowViews(state) {
   const all = await runs(state)
   await Promise.all(all.map(run => legacyMetadata(state,run)))
   const blocked = all.filter(run => ['blocked','stopped'].includes(run.status)).map(run => run.task)
-  const {taskStatuses:current = {}, taskTransitions = {}} = blocked.length ? await taskView(state, blocked) : {}
+  const {taskStatuses:current = {}, taskTransitions = {}, taskRequireEvidence = []} =
+    blocked.length ? await taskView(state, blocked) : {}
+  const definitions = blocked.length ? await currentDefinitions(state) : null
   return Promise.all(all.map(async run => {
     const {recovery,eligible} = await retryProof(state,run)
     const result = view(run,current[run.task],eligible)
+    const change = ['blocked','stopped'].includes(run.status) && run.engine === 'dagu' ?
+      definitionChange(run,definitions) : null
+    if (change) {
+      result.definitionChanged = change.cause
+      // A verified exit is recovered first, on the definition it ran with.
+      if (run.status === 'blocked' && !(recovery && result.canRetry)) {
+        if (!retryStages(run,change,current[run.task],taskTransitions,taskRequireEvidence).length) {
+          result.canRetry = false
+          result.retryReason = refusedStage
+        } else result.canRelaunch = !relaunchProblem(run)
+      }
+    }
     if (run.status === 'queued' && waitingDagu(run) && uuidPattern.test(run.jobId)) {
       const job = await read(join(state,'scheduler','pending',run.jobId+'.json')).catch(() => null)
       if (job?.id === run.jobId && job.flow && job.error === daguUnavailable) result.reason = daguUnavailable
     }
     if (recovery && result.canRetry) result.recoverExit = true
     if (run.status === 'stopped') result.relaunchFrom = run.engine === 'dagu' ?
-      relaunchableSteps(run,current[run.task],taskTransitions) : []
+      relaunchableSteps(run,current[run.task],taskTransitions,change) : []
     const factory = await factoryView(state,run)
     if (factory) {
       result.factory = factory
@@ -1028,13 +1101,20 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
   return withTaskClaim(state, task, async () => {
     const run = await read(file(state,task))
     if (!run || run.task !== task || run.jobId !== attemptId) throw Error('Stale flow attempt')
-    const current = (await taskView(state,[task])).taskStatuses[task]
+    const {taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
+    const current = taskStatuses[task]
     const {recovery,eligible} = await retryProof(state,run)
     const problem = retryProblem(run, current, eligible)
-    if (problem) throw Error(problem)
+    const change = run.status === 'blocked' && run.engine === 'dagu' && !(recovery && !problem) ?
+      definitionChange(run,await currentDefinitions(state)) : null
+    const person = ['ui','operator','mcp'].includes(source)
+    // A person may relaunch what cannot be retried. Anyone else only what could already be retried.
+    const refusal = change && person ? relaunchProblem(run) : problem
+    if (refusal) throw Error(refusal)
     // Only a person accepts spending over a limit: never the autopilot or an unnamed caller.
     const overLimit = limitReasons.includes(run.reason)
-    if (overLimit && !['ui','operator','mcp'].includes(source)) throw Error(run.reason)
+    if (overLimit && !person) throw Error(run.reason)
+    if (change) return relaunchBlocked(state,run,change,{current,taskTransitions,taskRequireEvidence,source,alone,attended})
     await validate(dirname(state), state, run.flow, run.steps)
     await requireIdle(state,run)
     await verifyFlowCheckpoint(state,run)
@@ -1074,6 +1154,147 @@ export async function retryFlow({state, task, attemptId, source, alone = false, 
       return enqueue(state, run, handoff, true)
     })
   })
+}
+
+const refusedStage = 'The project does not allow the task to move to that stage'
+
+// What still forbids a person's relaunch of a blocked flow over a changed definition.
+function relaunchProblem(run) {
+  if (run.status !== 'blocked') return 'Flow is not blocked'
+  if (!run.jobId) return 'No verified retryable result'
+  if (run.timeline?.length >= 3500) return 'Flow history limit reached'
+  if (run.version !== runVersion(run)) return 'Pinned template changed'
+  if (exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId)
+    return 'Supervisor authorization required for the exhausted return limit'
+  return ''
+}
+
+// What the stage `from` is handed when it runs again.
+const handoffFor = (run,from) =>
+  (from === run.step ? (run.reason === badEvidence ? run.evidence?.summary : run.handoff) : run.received?.[from]) ?? ''
+
+// The stages a retry over a changed definition may go on from, with the evidence the project asks of a move.
+const retryStages = (run,change,current,transitions,requireEvidence) =>
+  relaunchableSteps(run,current,transitions,change).filter(from => {
+    const {status} = change.steps[from - 1]
+    return current === status || !requireEvidence.includes(status) || Boolean(handoffFor(run,from).trim())
+  })
+
+// A retry of a blocked flow whose template or workflow changed: the same task on the current definition, from the
+// furthest stage that may go on. The caller holds the task claim. Safe to repeat: nothing of the run is saved before
+// the old Dagu run ended.
+async function relaunchBlocked(state,run,change,{current,taskTransitions,taskRequireEvidence,source,alone,attended}) {
+  requireService(state,run)
+  await requireStopped(state,run)
+  const from = retryStages(run,change,current,taskTransitions,taskRequireEvidence).at(-1)
+  if (!from) refuse(refusedStage)
+  const actor = ['ui','operator','mcp','autopilot'].includes(source) ? source : 'manual'
+  const {changedNote} = await import('./autopilot.mjs')
+  const ownerNote = await changedNote(state,run)
+  const next = await relaunchedRun(state,run,{change,from,handoff:handoffFor(run,from),current,
+    of:runKey(run),automatic:actor === 'autopilot'})
+  if (ownerNote === undefined) delete next.ownerNote
+  else next.ownerNote = ownerNote
+  const commit = async () => {
+    await endDagu(state,run)
+    const accepted = limitReasons.includes(run.reason) && acceptLimit(next)
+    delete next.limit
+    if (accepted) record(next,'limit-accepted',accepted,actor)
+    return commitRelaunch(state,next,{source:actor,attended})
+  }
+  if (!alone) return commit()
+  return withTaskClaim(state, ':reserve', async () => {
+    if (await othersAtWork(state,run.task)) throw anotherWorking()
+    return commit()
+  })
+}
+
+// Checks the current definition as a start would, and returns the fields of the run it replaces.
+async function adoptedDefinition(state,run,change) {
+  const {spec,steps,after,localStages} = await launchable(dirname(state),state,{flow:run.flow,task:run.task,
+    prompt:run.prompt,model:run.model,issue:run.issue,expectedVersion:change.version,pullRequest:run.pullRequest})
+  const policy = await launchPolicy(state,steps,run.board)
+  if (run.board && !steps.every(step => Object.hasOwn(run.board.mapping ?? {},step.status)))
+    refuse('Every linked stage must have a configured board status')
+  if (run.factoryRepository) checkNativeFactoryEvidence(steps,policy,run.board)
+  else if (run.adapter === 'etendo' && steps.some(step => step.engine === 'factory'))
+    refuse('Choose the repository for the Etendo Factory flow')
+  const {taskRetry} = await taskView(state,[run.task])
+  const definition = {steps,after,policy,version:change.version,
+    routes:await stageRoutes(state,steps,run.model === builtin.model ? undefined : run.model),
+    returnRule:taskRetry?.globalFlowLimit ? taskRetry : undefined, localStages,
+    planPattern:spec.plan,
+    plan:spec.plan || steps.some(step => step.interactive) ? planFor(spec.plan ?? defaultPlan,run.task) : undefined}
+  return {spec,definition}
+}
+
+// The run a relaunch from stage `from` saves, checked and not yet written. With a `change`, on the current definition.
+async function relaunchedRun(state,run,{change,from,handoff,current,of,instruction,automatic}) {
+  const adopted = change && await adoptedDefinition(state,run,change)
+  const next = {...run,...adopted?.definition,step:from,handoff,reason:'',retryAllowed:false}
+  for (const key of ['returnRule','localStages','planPattern','plan'])
+    if (next[key] === undefined) delete next[key]
+  // mergedOutside (#168) would end the flow after one stage.
+  for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','smallFix',
+    'approval','grant','ciWait','ciResume','humanWait','humanResume','roundResume','retryAuthorization','publishError'])
+    delete next[field]
+  if (from < run.step) delete next.evidence
+  delete next.baseRefresh
+  delete next.undecided
+  if (change) delete next.coldRound
+  if (from - 1 <= next.steps.findIndex(step => step.status === next.policy?.baseSync?.stage)) delete next.base
+  const planned = next.steps.findIndex(step => step.plan)
+  // From the plan stage or before it, the plan is made again. After it, the earlier plan goes on with the instructions.
+  if ((planned >= 0 && from - 1 <= planned) || (change && planned < 0)) delete next.stagePlan
+  else if (next.stagePlan && !await stagePlanIntact(state,next) && !await restoreStagePlan(state,next))
+    refuse(lostStagePlan)
+  const design = next.steps.findIndex(step => step.interactive)
+  if ((design >= 0 && from - 1 <= design) || (change && design < 0)) {
+    delete next.planApproval
+    delete next.planSummary
+    if (next.issue) {
+      next.issue = {...next.issue}
+      delete next.issue.published
+    }
+  } else if (design >= 0 && !await hasApprovedPlan(state,next)) refuse(planChanged)
+  // A stage that runs again proves its delivery again.
+  const again = (steps,key) => steps.findIndex(step => step.status === key) >= from - 1
+  if (next.deliveryProofs) next.deliveryProofs = Object.fromEntries(Object.entries(next.deliveryProofs)
+    .map(([key,proof]) => [key,again(run.steps,key) || again(next.steps,key) ? null : proof]))
+  if (change) {
+    if (next.policy.strict && next.board?.type === 'PullRequest') next.deliveryProofs ??= {review:null,qa:null}
+    else delete next.deliveryProofs
+  }
+  const at = new Date().toISOString()
+  if (instruction) next.ownerInstruction = {text:instruction.text,at,...(instruction.person ? {by:instruction.person} : {})}
+  next.relaunch = {of,from,at,...(change ? {cause:change.cause} : {}),...(automatic ? {automatic:true} : {})}
+  if (change) next.relaunchOf = of
+  const long = instruction ? 'The instructions do not fit beside the request of this task. Shorten them.' :
+    'Flow prompt too large'
+  try { checkPrompts(state,{...next,timeline:[]},change ? adopted.spec : {extends:true}) }
+  catch (error) {
+    if (error.code !== 'prompt_size') throw error
+    refuse(long,400)
+  }
+  // Crew Factory takes at most 4000 characters of request (factory-stage.mjs).
+  if (next.steps.slice(from - 1).some(step => step.engine === 'factory' &&
+      [run.prompt,step.instruction,instructionSection(next)].filter(Boolean).join('\n\n').length > 4000)) refuse(long,400)
+  next.dagu = {...newDaguRun(),service:daguKind(state),
+    pending:{kind:'start',expectedStatus:current,...(from > 1 ? {from} : {})}}
+  next.status = 'starting'
+  next.timeline = [...run.timeline]
+  return next
+}
+
+// Saves a relaunched run and opens its Dagu run. The history and the task key stay.
+async function commitRelaunch(state,next,{source,person,attended,reason}) {
+  const {cause,automatic} = next.relaunch
+  record(next,'relaunched',reason,source)
+  Object.assign(next.timeline.at(-1),signedBy(person),attended ? {attended:true} : {},
+    cause ? {cause:changeLabels[cause]} : {},automatic ? {automatic:true} : {})
+  if (next.planPattern) await writeJson(pinnedMark(state,next.task),{})
+  await writeRun(state,next)
+  return reconcileDagu(state,next)
 }
 
 // Only the same-origin local UI route calls this function. A decision never
@@ -2499,9 +2720,10 @@ export async function stopFlow({state,task,runId,source,person,reason = '',atten
 
 // The stages a stopped flow had reached whose status the workflow lets the task go back to.
 // With a GitHub Projects item, only the stage it stopped at: Crew does not move an item back on its board.
-const relaunchableSteps = (run,current,transitions) => run.steps.slice(0,run.step).flatMap(({status},index) =>
-  (status === current || transitions[current]?.includes(status)) &&
-  (!run.board || (index + 1 === run.step && ['synced','linked'].includes(run.board.status))) ? [index + 1] : [])
+const relaunchableSteps = (run,current,transitions,change) =>
+  (change?.steps ?? run.steps).slice(0,change?.maxStage ?? run.step).flatMap(({status},index) =>
+    (status === current || transitions[current]?.includes(status)) &&
+    (!run.board || (index + 1 === run.step && ['synced','linked'].includes(run.board.status))) ? [index + 1] : [])
 
 /**
  * A person relaunches a stopped flow with their instructions, from a stage it had reached (the first unless they say).
@@ -2532,59 +2754,17 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
     if (!Number.isSafeInteger(from) || from < 1 || from > run.step) refuse('A relaunch starts from a stage the flow had reached')
     if (run.board && !(from === run.step && ['synced','linked'].includes(run.board.status)))
       refuse('A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized')
-    await validate(dirname(state),state,run.flow,run.steps)
+    const change = definitionChange(run,await currentDefinitions(state))
+    if (!change) await validate(dirname(state),state,run.flow,run.steps)
     const {taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
     const current = taskStatuses[task]
-    const {status} = run.steps[from-1]
     const handoff = (from === run.step ? run.handoff : run.received?.[from]) ?? ''
-    if (!relaunchableSteps(run,current,taskTransitions).includes(from) ||
+    const status = (change?.steps ?? run.steps)[from-1]?.status
+    if (!relaunchableSteps(run,current,taskTransitions,change).includes(from) ||
         (current !== status && taskRequireEvidence.includes(status) && !handoff.trim()))
-      refuse('The project does not allow the task to move to that stage')
-    const next = {...run,step:from,handoff,reason:'',retryAllowed:false}
-    // mergedOutside (#168) would end the flow after one stage.
-    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','smallFix'])
-      delete next[field]
-    if (from < run.step) delete next.evidence
-    delete next.baseRefresh
-    delete next.undecided
-    if (from - 1 <= run.steps.findIndex(step => step.status === run.policy?.baseSync?.stage)) delete next.base
-    const planned = run.steps.findIndex(step => step.plan)
-    // From the plan stage or before it, the plan is made again. After it, the earlier plan goes on with the instructions.
-    if (planned >= 0 && from - 1 <= planned) delete next.stagePlan
-    else if (next.stagePlan && !await stagePlanIntact(state,next) && !await restoreStagePlan(state,next))
-      refuse(lostStagePlan)
-    const design = run.steps.findIndex(step => step.interactive)
-    if (design >= 0 && from - 1 <= design) {
-      delete next.planApproval
-      delete next.planSummary
-      if (next.issue) {
-        next.issue = {...next.issue}
-        delete next.issue.published
-      }
-    } else if (design >= 0 && !await hasApprovedPlan(state,next)) refuse(planChanged)
-    // A stage that runs again proves its delivery again.
-    if (next.deliveryProofs) next.deliveryProofs = Object.fromEntries(Object.entries(next.deliveryProofs)
-      .map(([key,proof]) => [key,run.steps.findIndex(step => step.status === key) >= from - 1 ? null : proof]))
-    const at = new Date().toISOString()
-    next.ownerInstruction = {text,at,...(person ? {by:person} : {})}
-    next.relaunch = {of:runId,from,at}
-    const long = 'The instructions do not fit beside the request of this task. Shorten them.'
-    try { checkPrompts(state,{...next,timeline:[]},{extends:true}) }
-    catch (error) {
-      if (error.code !== 'prompt_size') throw error
-      refuse(long,400)
-    }
-    // Crew Factory takes at most 4000 characters of request (factory-stage.mjs).
-    if (run.steps.slice(from - 1).some(step => step.engine === 'factory' &&
-        [run.prompt,step.instruction,instructionSection(next)].filter(Boolean).join('\n\n').length > 4000)) refuse(long,400)
-    next.dagu = {...newDaguRun(),service:daguKind(state),
-      pending:{kind:'start',expectedStatus:current,...(from > 1 ? {from} : {})}}
-    next.status = 'starting'
-    next.timeline = [...run.timeline]
-    record(next,'relaunched',text,source)
-    Object.assign(next.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
-    await writeRun(state,next)
-    return reconcileDagu(state,next)
+      refuse(refusedStage)
+    const next = await relaunchedRun(state,run,{change,from,handoff,current,of:runId,instruction:{text,person}})
+    return commitRelaunch(state,next,{source,person,attended,reason:text})
   }))
 }
 

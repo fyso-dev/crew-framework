@@ -275,11 +275,14 @@ function flowTemplateCard(name,steps,serial) {
   return card;
 }
 async function retryFlowStep(item) {
-  if (!item.canRetry || !item.attemptId || retryingFlows.has(item.task)) return;
+  if (!(item.canRetry || item.canRelaunch) || !item.attemptId || retryingFlows.has(item.task)) return;
+  const idle = devVersion && !schedulerControl?.running ? ' El programador de DEV no figura activo.' : '';
   const message = item.recoverExit
     ? '¿Revalidar la salida original del paso ' + item.step + ' de ' + item.task + '? No se repetirá este intento. Si se valida, el flujo podrá avanzar.'
+    : item.definitionChanged
+    ? '¿Relanzar ' + item.task + ' con la plantilla actual? Se abre una ejecución nueva desde una etapa que no haya cambiado o desde la primera que cambió.' + idle
     : '¿Relanzar el paso ' + item.step + ' de ' + item.task + ' con ' + item.steps[item.step - 1].agent +
-    '? Se encolará otro intento de la misma versión.' + (devVersion && !schedulerControl?.running ? ' El programador de DEV no figura activo.' : '');
+    '? Se encolará otro intento de la misma versión.' + idle;
   if (!window.confirm(message)) return;
   // The retry can be started from the ticket or from Flujos.
   const show = () => { renderProjectFlows(); renderTicketNotice(ticketNoticeVisible); };

@@ -17,7 +17,7 @@ import {buildUnits, checkConfig, decide} from './autopilot.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
 import {askServer, serveDaguRequests} from './dagu-requests.mjs'
 import {designMessage} from './design-messages.mjs'
-import {advanceCiWaits, advanceFlows, closeMergedFlow, discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, closeMergedFlow, discardFlow, flowViews, relaunchFlow, retryFlow, startFlow, stopFlow} from './flows.mjs'
 import {instructionProblem, maxInstruction} from './flow-stop.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createHandler} from './mcp-crew.mjs'
@@ -26,7 +26,7 @@ import {controlJob, jobMessage, listJobs, submitJob} from './operator-jobs.mjs'
 import {processIdentity} from './processes.mjs'
 import {runDue} from './scheduler.mjs'
 import {startUi} from './server.mjs'
-import {flowReason, ticketNotice, ticketStatus} from './ticket-status.mjs'
+import {flowReason, retryAction, ticketNotice, ticketStatus} from './ticket-status.mjs'
 
 const task = 'app-1'
 const json = async path => JSON.parse(await readFile(path,'utf8'))
@@ -788,6 +788,88 @@ test('a second relaunch from another stage is refused instead of answered as don
   await assert.rejects(ask(1),refused(/already relaunched with these instructions from another stage/))
   assert.match(flowReason('This flow was already relaunched with these instructions from another stage'),/desde otra etapa/)
   assert.equal((await ask(2)).step,2)
+})
+
+const template = (p, steps) => writeFile(join(p.state,'flows.json'),JSON.stringify({delivery:{steps,after:[]}}))
+const edited = [{status:'dev',agent:'developer'},{status:'review',agent:'reviewer',instruction:'Read the diff'}]
+const retry = async (p, source = 'ui') => {
+  p.dagu.queueCompletions = false
+  return retryFlow({state:p.state,task,attemptId:(await p.run()).jobId,source})
+}
+const blockedAtReview = async t => {
+  const p = await project(t)
+  p.dagu.queueCompletions = false
+  await p.start()
+  await p.finish('OK')
+  await p.finish('BLOCKED')
+  assert.equal((await p.run()).step,2)
+  return p
+}
+
+test('a retry over an unchanged definition repeats the attempt', async t => {
+  const p = await blockedAtReview(t)
+  assert.equal((await p.view()).definitionChanged,undefined)
+  const result = await retry(p)
+  assert.equal(events(result).includes('relaunched'),false)
+  assert.equal((await p.run()).relaunchOf,undefined)
+})
+
+test('a retry after the template changed relaunches the task from the first changed stage, once', async t => {
+  const p = await blockedAtReview(t)
+  await template(p,edited)
+  const shown = await p.view()
+  assert.equal(shown.definitionChanged,'template')
+  assert.equal(retryAction(shown).label,'Relanzar con la plantilla actual')
+  const attemptId = (await p.run()).jobId
+  p.dagu.queueCompletions = false
+  const ask = () => retryFlow({state:p.state,task,attemptId,source:'ui'})
+  const answers = await Promise.allSettled([ask(),ask()])
+  assert.deepEqual(answers.map(answer => answer.status).sort(),['fulfilled','rejected'])
+  const run = await p.run()
+  assert.equal(run.task,task)
+  assert.equal(run.step,2)
+  assert.equal(run.steps[1].instruction,'Read the diff')
+  assert.equal(run.relaunchOf,shown.runId)
+  assert.equal(run.relaunch.cause,'template')
+  assert.equal(run.timeline.filter(event => event.event === 'relaunched').length,1)
+  assert.equal(run.timeline.find(event => event.event === 'relaunched').cause,'Cambió la plantilla')
+  assert.match(await p.prompt(),/Read the diff/)
+})
+
+test('a changed policy restarts at the first stage, and the autopilot relaunch is marked', async t => {
+  const p = await blockedAtReview(t)
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({flowPolicy:{agentCommands:['git status']}}))
+  assert.equal((await p.view()).definitionChanged,'workflow')
+  const result = await retry(p,'autopilot')
+  assert.equal(result.step,1)
+  const run = await p.run()
+  assert.equal(run.relaunch.automatic,true)
+  assert.equal(run.timeline.find(event => event.event === 'relaunched').automatic,true)
+})
+
+test('a refused move or an invalid new definition leaves the blocked run as it was', async t => {
+  const p = await blockedAtReview(t)
+  const before = await p.run()
+  await template(p,[edited[0],{status:'review',agent:'ghost'}])
+  await assert.rejects(retry(p),refused(/Unknown or mismatched/))
+  assert.deepEqual(await p.run(),before)
+  await template(p,[{...edited[0],instruction:'Start over'},edited[1]])
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({transitions:{dev:['review'],review:['done']}}))
+  assert.equal((await p.view()).canRetry,false)
+  await assert.rejects(retry(p),refused(/does not allow/))
+  assert.deepEqual(await p.run(),before)
+})
+
+test('a stopped flow relaunched after a template change runs the new template', async t => {
+  const p = await blockedAtReview(t)
+  await p.stop()
+  await template(p,edited)
+  assert.deepEqual((await p.view()).relaunchFrom,[1,2])
+  await p.relaunch({from:2})
+  const run = await p.run()
+  assert.equal(run.steps[1].instruction,'Read the diff')
+  assert.equal(run.relaunch.cause,'template')
+  assert.equal(run.ownerInstruction.text,'Use the existing endpoint')
 })
 
 test('a relaunched flow runs all its stages, also when its pull request had been merged elsewhere', async t => {
