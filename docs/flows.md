@@ -46,7 +46,7 @@ Model and effort are resolved separately, the first one found wins:
 
 `effort` is `low`, `medium`, `high` or `xhigh`. `provider` accepts only `claude`. Another value in `workflow.json` or in a step is refused with a message naming the field, and no flow starts. A value Crew does not support in frontmatter, such as `model: inherit`, is skipped, because other tools read those files too.
 
-Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then. A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
+Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then, except a retry [after the template or workflow changed](#after-the-template-or-workflow-changed). A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
 
 ### Escalation on retry
 
@@ -132,7 +132,7 @@ This catches mistakes. It is not a safety barrier: many accepted entries, such a
 
 Each entry becomes the Claude Code rule `Bash(<prefix>:*)`, the prefix followed by any arguments, and the agent is told which ones it has. Only the agent of a flow stage gets them. Supervisor and steward roles, a stage marked `interactive`, completion analyses, the board reviewer and sessions started outside a flow do not. The list adds to what Claude Code already permits from its own settings. It removes nothing.
 
-The run pins the list with the rest of its policy when it starts. Retries, returns, check waits and recovery use the pinned list, so editing the file changes later runs only. A run started before the setting existed has none.
+The run pins the list with the rest of its policy when it starts. Returns, check waits and recovery use the pinned list. Retrying a blocked or stopped flow after the list changed [relaunches it from the first stage](#after-the-template-or-workflow-changed) with the current one, whether commands were added or removed. A run started before the setting existed has none.
 
 **What this permits.** A test command runs code that the agent has just written, such as the test files or the `test` script of `package.json`. That code can do whatever the user account running Crew can do: read and write any of its files, reach the network and use its credentials. Add a command only for a project where you accept that.
 
@@ -170,7 +170,7 @@ A step that needs no judgment, such as copying state to a tracker or checking th
 
 `localStages` maps a status to an argument array of 1 to 20 non-empty strings, each up to 200 characters and without control characters. It runs without a shell, in the stage directory, with the environment a Claude stage would get and `CREW_MODEL=local`. It receives no input and no prompt; `CREW_SESSION` names the task. Only the file defines it: `crew_save_flow` can set `"engine":"local"` but cannot supply a command, and while `localStages` is present the file editing tools of launched sessions cannot change `.crew/workflow.json` or `.crew/flows.json`.
 
-A flow whose local stage has no command does not start. The run pins the commands when it starts, so retries, returns and relaunches use those even if the file changes. `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
+A flow whose local stage has no command does not start. The run pins the commands when it starts, so returns use those even if the file changes. A retry or relaunch after they changed [adopts the current ones](#after-the-template-or-workflow-changed). `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
 
 | Command ends with | Stage result |
 |---|---|

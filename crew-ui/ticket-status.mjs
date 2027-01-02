@@ -166,6 +166,8 @@ export const flowReasons = {
   'Write the instructions for the relaunch':'Escribe las indicaciones para el relanzamiento.',
   'The instructions hold control characters':'Las indicaciones contienen caracteres no permitidos.',
   'The instructions are longer than 1500 bytes':'Las indicaciones superan el límite de 1500 bytes. Acórtalas.',
+  'Every linked stage must have a configured board status':
+    'Cada etapa de un flujo vinculado a GitHub Projects necesita un estado configurado en el tablero.',
   'Invalid approval grant':'La autorización entregada al paso es inválida.',
   'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
   'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verifícalo a mano.',
