@@ -113,6 +113,63 @@ function append(path, content) {
   } finally { closeSync(fd) }
 }
 
+// The same entries, each one after the records it reuses.
+function inReuseOrder(entries) {
+  const byId = new Map(entries.map(entry => [entry.record.id,entry]))
+  const placed = new Set(), ordered = []
+  const place = entry => {
+    if (!entry || placed.has(entry)) return
+    placed.add(entry)
+    const {reuses} = entry.record
+    if (Array.isArray(reuses)) for (const id of reuses) place(byId.get(id))
+    ordered.push(entry)
+  }
+  entries.forEach(place)
+  return ordered
+}
+
+// Runs use on the ledger as it is now, with its descriptor open. False when it is not a private regular file.
+async function withLedger(path, use) {
+  const fd = openSync(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.nlink !== 1) return false
+    return await use({fd, opened, snapshot:readFileSync(fd)})
+  } finally { closeSync(fd) }
+}
+
+/**
+ * Puts content in the place of the ledger read by withLedger, then copies over what still reaches the old file.
+ * Returns the number of bytes copied, or null when the ledger was replaced by someone else and nothing changed.
+ */
+async function swap(directory, path, {fd, opened, snapshot}, content, settleMs) {
+  const unchanged = () => {
+    const current = lstatSync(path,{throwIfNoEntry:false})
+    return current?.ino === opened.ino && current.dev === opened.dev
+  }
+  if (!replace(directory,path,content,unchanged)) return null
+  let offset = snapshot.length
+  // Whole lines first, so that a line still being written is not split by another writer.
+  const late = readFrom(fd,offset)
+  const whole = late.subarray(0,late.lastIndexOf(newline) + 1)
+  append(path,whole)
+  offset += whole.length
+  await delay(settleMs)
+  const rest = readFrom(fd,offset)
+  append(path,rest)
+  return whole.length + rest.length
+}
+
+// A copied line can land after a record, appended to the new file, that reuses it. Readers reject that order.
+const restoreReuseOrder = (directory, path, settleMs) => withLedger(path, async ledger => {
+  const entries = parse(ledger.snapshot)
+  if (!entries) return
+  const ordered = inReuseOrder(entries)
+  if (ordered.some((entry, index) => entry !== entries[index])) {
+    await swap(directory,path,ledger,bytes(ordered),settleMs)
+  }
+})
+
 /**
  * Moves old records to tasks.jsonl.1 once the ledger reaches the limit. The caller holds the evolution lock.
  * Agents may append by hand without it, so what reaches the old file afterwards is copied to the new one.
@@ -122,12 +179,8 @@ export async function compactHistory(root, limit, {afterSnapshot, settleMs = 250
   const path = join(directory,'tasks.jsonl')
   const linked = lstatSync(path,{throwIfNoEntry:false})
   if (!linked?.isFile() || linked.nlink !== 1 || linked.size < limit) return false
-  const fd = openSync(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const opened = fstatSync(fd)
-    if (!opened.isFile() || opened.nlink !== 1) return false
-    const snapshot = readFileSync(fd)
-    const entries = parse(snapshot)
+  return withLedger(path, async ledger => {
+    const entries = parse(ledger.snapshot)
     if (!entries) return false
     const {kept, removed, size} = selectRecords(entries,limit)
     if (!removed.length) return false
@@ -136,21 +189,11 @@ export async function compactHistory(root, limit, {afterSnapshot, settleMs = 250
     if (size >= limit && segment.length < limit / 4) return false
     await afterSnapshot?.()
     replace(directory,path + '.1',segment)
-    const unchanged = () => {
-      const current = lstatSync(path,{throwIfNoEntry:false})
-      return current?.ino === opened.ino && current.dev === opened.dev
-    }
-    if (!replace(directory,path,bytes(kept),unchanged)) return false
-    let offset = snapshot.length
-    // Whole lines first, so that a line still being written is not split by another writer.
-    const late = readFrom(fd,offset)
-    const whole = late.subarray(0,late.lastIndexOf(newline) + 1)
-    append(path,whole)
-    offset += whole.length
-    await delay(settleMs)
-    append(path,readFrom(fd,offset))
+    const copied = await swap(directory,path,ledger,bytes(kept),settleMs)
+    if (copied === null) return false
+    if (copied) await restoreReuseOrder(directory,path,settleMs)
     return true
-  } finally { closeSync(fd) }
+  })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

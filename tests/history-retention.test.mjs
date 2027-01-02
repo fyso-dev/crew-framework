@@ -138,6 +138,23 @@ test('lines appended to the old file during a compaction reach the new ledger', 
   assert.deepEqual(fx.ids().slice(-3), ['plain-59', 'during', 'after'])
 })
 
+test('a late lesson is placed before a record that reused it in the new ledger', async t => {
+  const fx = ledger(t, plain(0, 60))
+  const writer = openSync(fx.path, 'a')
+  t.after(() => closeSync(writer))
+  let timer
+  await compact(fx, {afterSnapshot:() => {
+    // Runs once the ledger has been replaced: the lesson goes to the old file, its consumer to the new one.
+    timer = setTimeout(() => {
+      writeSync(writer, lines([record('late', {lesson:'late rule'})]))
+      appendFileSync(fx.path, lines([record('consumer', {reuses:['late']})]))
+    }, 0)
+  }})
+  clearTimeout(timer)
+  assert.deepEqual(fx.ids().slice(-3), ['plain-59', 'late', 'consumer'])
+  assert.doesNotThrow(() => fx.report())
+})
+
 test('a held evolution lock skips the pass', async t => {
   const fx = ledger(t, plain(0, 60))
   const before = fx.text()
