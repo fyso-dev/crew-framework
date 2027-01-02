@@ -18,7 +18,8 @@ function project(t) {
     workflow: { mode: 'auto', planner, worker, reviewer } } })
   const trace = join(p.temp, 'opencode-trace')
   const scenario = join(p.temp, 'scenario')
-  Object.assign(p.env, { OPENCODE_CONFIG_CONTENT: 'untrusted', OPENCODE_API_KEY: 'private', CREW_SECRET: 'private' })
+  Object.assign(p.env, { OPENCODE_CONFIG_CONTENT: 'untrusted', OPENCODE_API_KEY: 'private',
+    OPENCODE_GO_API_KEY: 'fixture-go-key', ANTHROPIC_API_KEY: 'private', CREW_SECRET: 'private' })
   writeFakeCli(join(p.temp, 'bin', 'opencode'), 'const trace = ' + JSON.stringify(trace) +
     ', scenario = ' + JSON.stringify(scenario) + '\n' + String.raw`
 const fs = require('node:fs')
@@ -28,10 +29,12 @@ const role = prompt.startsWith('Propose the scope') ? 'scope'
   : prompt.startsWith('Review this checked candidate') ? 'review'
   : prompt.startsWith('Inspect this worktree') ? 'plan' : 'worker'
 const config = JSON.parse(fs.readFileSync(process.env.XDG_CONFIG_HOME + '/opencode/opencode.json', 'utf8'))
-if (process.env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_API_KEY || process.env.CREW_SECRET) process.exit(1)
+const mode = fs.existsSync(scenario) && fs.readFileSync(scenario,'utf8')
+if (process.env.OPENCODE_GO_API_KEY !== (mode ? undefined : 'fixture-go-key')) process.exit(1)
+if (process.env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.CREW_SECRET) process.exit(1)
+if (JSON.stringify({ args, config, prompt }).includes('fixture-go-key')) process.exit(1)
 if (role === 'review' && (!prompt.includes('Host-verified diff evidence') || !prompt.includes('+edited'))) process.exit(1)
 fs.appendFileSync(trace, JSON.stringify({ args, config, role, home:process.env.HOME }) + '\n')
-const mode = fs.existsSync(scenario) && fs.readFileSync(scenario,'utf8')
 const emit = (type,part) => console.log(JSON.stringify({ type, part }))
 if (mode === 'error') {
   console.log(JSON.stringify({type:'error', error:{name:'APIError', data:{statusCode:401, message:'secret-token'}}}))
@@ -83,7 +86,7 @@ test('OpenCode Go uses a restricted per-role CLI and records tool and token tota
   assert.deepEqual(JSON.parse(request).scopeTools, [{ name: 'Read', status: 'ok' }])
   assert.deepEqual(journal.trim().split('\n').map(JSON.parse).filter(row => row.type === 'tool').map(row => row.name),
     ['Read', 'Edit', 'Read'])
-  assert.doesNotMatch(request + journal, /secret-token|non-final explanation/)
+  assert.doesNotMatch(request + journal, /secret-token|non-final explanation|fixture-go-key/)
   assert.deepEqual(p.agents(), [])
 })
 
@@ -91,6 +94,7 @@ test('OpenCode Go rejects other models, unauthorized tools, incomplete turns and
   assert.throws(() => resolveAgent({ provider, model: 'gpt-6-luna' }), /Modelo de OpenCode Go/)
   assert.throws(() => resolveWorkflow({ criteria: ['Check'], reviewer }, { pullRequest: true }), /diff Git completo/)
   const p = project(t)
+  delete p.env.OPENCODE_GO_API_KEY
   for (const mode of ['error', 'shell', 'readonly', 'truncated']) {
     writeFileSync(p.scenario, mode)
     const result = p.run('go-' + mode)

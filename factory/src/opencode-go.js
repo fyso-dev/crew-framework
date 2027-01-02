@@ -41,13 +41,14 @@ function environment(home, files) {
   writeFileSync(join(config, 'opencode', 'opencode.json'), JSON.stringify({
     snapshots: false, permissions, agents: { factory: { mode: 'primary', permissions } },
   }), { mode: 0o600 })
-  // The native data store stays available. No API keys, provider
-  // overrides, commands, inherited plugins or Crew secrets in the environment.
+  // Keep native authentication available. Forward only the Go credential if
+  // the caller provided it, never project dotenv files or other provider keys.
   return {
     PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: config, TMPDIR: home,
     XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'),
     XDG_STATE_HOME: join(home, 'state'), XDG_CACHE_HOME: join(home, 'cache'),
     OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
+    ...(process.env.OPENCODE_GO_API_KEY && { OPENCODE_GO_API_KEY: process.env.OPENCODE_GO_API_KEY }),
   }
 }
 
