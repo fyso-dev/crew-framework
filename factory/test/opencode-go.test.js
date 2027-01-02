@@ -31,11 +31,16 @@ const role = prompt.startsWith('Propose the scope') ? 'scope'
 const config = JSON.parse(fs.readFileSync(process.env.XDG_CONFIG_HOME + '/opencode/opencode.json', 'utf8'))
 const mode = fs.existsSync(scenario) && fs.readFileSync(scenario,'utf8')
 if (process.env.OPENCODE_GO_API_KEY !== (mode ? undefined : 'fixture-go-key')) process.exit(1)
+if (mode && config.providers) process.exit(1)
 if (process.env.OPENCODE_CONFIG_CONTENT || process.env.OPENCODE_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.CREW_SECRET) process.exit(1)
 if (JSON.stringify({ args, config, prompt }).includes('fixture-go-key')) process.exit(1)
 if (role === 'review' && (!prompt.includes('Host-verified diff evidence') || !prompt.includes('+edited'))) process.exit(1)
-fs.appendFileSync(trace, JSON.stringify({ args, config, role, home:process.env.HOME }) + '\n')
+fs.appendFileSync(trace, JSON.stringify({ args, config, role, home:process.env.HOME, data:process.env.XDG_DATA_HOME }) + '\n')
 const emit = (type,part) => console.log(JSON.stringify({ type, part }))
+if (mode === 'exited') {
+  console.error('secret-token')
+  process.exit(1)
+}
 if (mode === 'error') {
   console.log(JSON.stringify({type:'error', error:{name:'APIError', data:{statusCode:401, message:'secret-token'}}}))
   process.exit(0)
@@ -62,11 +67,13 @@ test('OpenCode Go uses a restricted per-role CLI and records tool and token tota
   assert.equal(p.rows('go-routed')[0].status, 'review')
   const calls = readFileSync(p.trace, 'utf8').trim().split('\n').map(JSON.parse)
   assert.deepEqual(calls.map(call => call.role), ['scope', 'plan', 'worker', 'review'])
-  for (const [i, { args, config, role, home }] of calls.entries()) {
+  for (const [i, { args, config, role, home, data }] of calls.entries()) {
     const { model } = [planner, planner, worker, reviewer][i]
     assert.deepEqual(args, ['--standalone', 'run', '--format', 'json', '--agent', 'factory',
       '--model', provider + '/' + model, '--title', 'Factory ' + role])
     assert.deepEqual(config.agents.factory.permissions, config.permissions)
+    assert.deepEqual(config.providers, { 'opencode-go': { env: ['OPENCODE_GO_API_KEY'] } })
+    assert.equal(data, join(home, 'data'))
     assert.deepEqual(config.permissions, [
       { action: '*', resource: '*', effect: 'deny' },
       ...['read', 'glob', 'grep'].map(action => ({ action, resource: '*', effect: 'allow' })),
@@ -95,16 +102,20 @@ test('OpenCode Go rejects other models, unauthorized tools, incomplete turns and
   assert.throws(() => resolveWorkflow({ criteria: ['Check'], reviewer }, { pullRequest: true }), /diff Git completo/)
   const p = project(t)
   delete p.env.OPENCODE_GO_API_KEY
-  for (const mode of ['error', 'shell', 'readonly', 'truncated']) {
+  for (const mode of ['error', 'shell', 'readonly', 'truncated', 'exited']) {
     writeFileSync(p.scenario, mode)
     const result = p.run('go-' + mode)
     assert.equal(result.status, 1)
     const state = readFileSync(join(p.root, '.git/crew-requests/go-' + mode + '/state.json'), 'utf8')
     assert.doesNotMatch(state + result.stdout + result.stderr, /secret-token/)
     if (mode === 'error') assert.match(state, /401/)
+    if (mode === 'exited') {
+      assert.equal(JSON.parse(state).phase, 'paused')
+      assert.match(JSON.parse(state).reason, /crew resume go-exited/)
+    }
   }
   writeFileSync(join(p.temp, 'opencode.json'), '{"permissions":[]}')
   assert.equal(p.run('go-override').status, 1)
-  assert.equal(readFileSync(p.trace, 'utf8').trim().split('\n').length, 4)
+  assert.equal(readFileSync(p.trace, 'utf8').trim().split('\n').length, 5)
   assert.deepEqual(p.agents(), [])
 })

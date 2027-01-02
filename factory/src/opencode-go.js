@@ -37,18 +37,21 @@ function environment(home, files) {
     ...files.map(resource => ({ action: 'edit', resource, effect: 'allow' })),
   ]
   const config = join(home, '.config')
+  const key = process.env.OPENCODE_GO_API_KEY
   mkdirSync(join(config, 'opencode'), { recursive: true, mode: 0o700 })
   writeFileSync(join(config, 'opencode', 'opencode.json'), JSON.stringify({
     snapshots: false, permissions, agents: { factory: { mode: 'primary', permissions } },
+    // The built-in catalog looks for a shared key. Bind only its Go entry to
+    // the caller's variable name, never write the credential itself.
+    ...(key && { providers: { [provider]: { env: ['OPENCODE_GO_API_KEY'] } } }),
   }), { mode: 0o600 })
-  // Keep native authentication available. Forward only the Go credential if
-  // the caller provided it, never project dotenv files or other provider keys.
+  // An explicit key must not compete with credentials in the user's store.
   return {
     PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: config, TMPDIR: home,
-    XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'),
+    XDG_DATA_HOME: key ? join(home, 'data') : process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'),
     XDG_STATE_HOME: join(home, 'state'), XDG_CACHE_HOME: join(home, 'cache'),
     OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-    ...(process.env.OPENCODE_GO_API_KEY && { OPENCODE_GO_API_KEY: process.env.OPENCODE_GO_API_KEY }),
+    ...(key && { OPENCODE_GO_API_KEY: key }),
   }
 }
 
@@ -112,6 +115,9 @@ async function turn({ cwd, model, prompt, role, files = [], reservation, control
     })
     if (!complete || !response.trim()) throw fail('OpenCode Go finalizó sin confirmar el resultado')
     return response.trim()
+  } catch (error) {
+    if (!worker && error?.exited) throw new ProviderError('No se pudo completar el turno de OpenCode Go')
+    throw error
   } finally {
     rmSync(home, { recursive: true, force: true })
     if (Object.values(usage).some(Number.isFinite)) log({ type: 'usage', message: 'Consumo registrado · crew usage', ...usage })
