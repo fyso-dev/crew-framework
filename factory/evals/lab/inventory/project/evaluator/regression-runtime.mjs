@@ -155,7 +155,8 @@ export async function start(source, database, directory) {
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(1500),
     })
-    return { status: response.status, body: await response.json() }
+    // Fetch exposes no body for 204, 205 and 304. Keep decoding errors for responses that do have a body.
+    return { status: response.status, body: response.body === null ? null : await response.json() }
   }
   return {
     child,

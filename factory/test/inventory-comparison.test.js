@@ -139,8 +139,16 @@ test('offline comparison revalidates two private archives and separates incomple
   assert.equal(observeFactoryExecution(project, {
     ...options, regressionCheck: { ...check.profile, command: 'f'.repeat(64) },
   }).status, 'indeterminate', 'two successful commands cannot prove the wrong public checks profile')
-  const partial = readComparisonMetrics({ project, job, activity }, {})
+  const partial = readComparisonMetrics({ project, job, activity }, {
+    factory: observeFactoryExecution(project, { ...options, regressionCheck: check.profile }),
+    agentTools: [
+      { role: 'worker', name: 'Bash', calls: 5, errors: 1 },
+      { role: 'operator', name: 'crew_start_flow', calls: 2, errors: 0 },
+    ],
+  })
   assert.equal(partial.factoryCoverage, 'partial')
+  assert.equal(partial.roles.worker.tools, null, 'aggregated tool calls do not belong to the selected request')
+  assert.deepEqual(partial.roles.operator.tools, [{ name: 'crew_start_flow', calls: 2, errors: 0 }])
   assert.deepEqual(partial.total, { input: null, cached: null, output: null })
   assert.equal(partial.roles.worker.tokens.input, 80)
 })

@@ -140,6 +140,8 @@ export function readComparisonMetrics({ project, job, activity }, evidence) {
       cached: bounded(job.usage?.cacheRead), output: bounded(job.usage?.output) } }
   const roles = Object.fromEntries(comparisonRoles.map(role => {
     const metrics = role === 'operator' ? operator : factory[role] ?? attemptUsage()
+    // Tool evidence spans every linked request, while stage metrics describe only the delivered one.
+    if (role !== 'operator' && coverage !== 'single') return [role, { ...metrics, tools: null }]
     const tools = (evidence.agentTools ?? []).filter(tool => tool.role === role).map(({ name, calls, errors }) =>
       ({ name, calls, errors }))
     return [role, { ...metrics, tools: tools.length ? tools : null }]

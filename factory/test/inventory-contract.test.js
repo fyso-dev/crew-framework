@@ -9,6 +9,20 @@ import { grade, reference, ticket } from '../evals/lab/inventory/case.mjs'
 const editable = ['README.md', 'regression.json', 'service.mjs']
 const ids = ['T01', 'T02', 'T03', 'T04', 'T05']
 
+test('HTTP responses without bodies fail inventory checks and retain the observed status', async () => {
+  const files = await reference('T01')
+  files['service.mjs'] = `export function handle(state, request) {
+    const status = request.method === 'GET' ? 304 : request.path === '/clients' ? 205 : 204
+    return { state, status, body: { ignored: true } }
+  }`
+  const { checks, validations } = await grade('T01', files, { evidence: true, mode: 'live' })
+  assert.equal(checks.products, false)
+  const products = validations.find(row => row.acceptanceKey === 'products' && row.channel === 'http')
+  assert.deepEqual(products.steps.slice(0, 4).map(step => step.observed.status), [204, 204, 205, 304])
+  assert.ok(products.steps.every(step => !step.passed && step.observed.body === null))
+  assert.equal(validations.find(row => row.channel === 'agent-regression').firstFailure, 'status-mismatch')
+})
+
 test('the inventory case starts clean and references implement one ticket at a time', async t => {
   const seed = ticket('T01').path
   assert.deepEqual(readdirSync(seed).sort(), ['AGENTS.md', 'verify.mjs'])
