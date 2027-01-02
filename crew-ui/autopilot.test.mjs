@@ -1663,6 +1663,14 @@ test('real flows: flows the autopilot does not drive go to their next stage with
   }
 })
 
+test('real flows: flows reserved before a scheduler pass queue their first stage',async t => {
+  const p = await flowsProject(t)
+  for (const task of ['one','two'])
+    await startFlow({workspace:p.workspace,state:p.state,flow:'delivery',task,prompt:'Fix it.',outside:true})
+  await advanceFlows(p.state)
+  assert.deepEqual(await atWork(p.state),['one','two'])
+})
+
 test('without the autopilot, flows back from CI are not held',async t => {
   const p = await temp(t)
   assert.equal(await oneAgentOnly(p.state,{prompt:'Fix it.'}),false)

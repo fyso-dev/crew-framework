@@ -3198,7 +3198,8 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
 
 // Queues the next stage of a flow in line when its turn comes; until then the saved transition is tried again.
 async function inTurn(state,run,queue) {
-  if (run.turn?.attemptId !== run.jobId) return queue()
+  // A first launch has neither a turn nor a job.
+  if (!run.turn || run.turn.attemptId !== run.jobId) return queue()
   const {hasTurn,oneAgentOnly} = await import('./autopilot.mjs')
   if (!await oneAgentOnly(state,run)) return queue()
   const wait = () => deferDagu(state,run,'Waiting for the agent slot. Workflow reconciliation will retry.')
