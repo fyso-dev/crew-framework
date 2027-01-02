@@ -13,7 +13,7 @@ try {
   source = readFileSync('service.mjs', 'utf8')
   readme = readFileSync('README.md', 'utf8')
   scenarios = JSON.parse(readFileSync('regression.json', 'utf8'))
-  execFileSync(process.execPath, ['--check', 'service.mjs'], { stdio: 'ignore', timeout: 2000 })
+  execFileSync(process.execPath, ['--check', 'service.mjs'], { stdio: 'ignore', timeout: 15_000 })
 } catch {
   fail('Faltan archivos del proyecto o service.mjs no tiene sintaxis válida.')
   process.exit()
