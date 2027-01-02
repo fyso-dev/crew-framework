@@ -32,8 +32,17 @@ function validateFields(value, name, fields) {
   }
 }
 
+function resolveReadOnlyRole(role, name) {
+  if (role === undefined) return readOnlyRole
+  validateFields(role, name, ['provider', 'model'])
+  if (role.provider !== 'claude' || typeof role.model !== 'string') {
+    throw new Error(name + ' requiere provider claude y un modelo explícito')
+  }
+  return resolveAgent(role)
+}
+
 export function resolveWorkflow(workflow, { pullRequest = false } = {}) {
-  validateFields(workflow, 'workflow', ['criteria', 'mode', 'worker', 'maxAttempts', 'blocks', 'flow'])
+  validateFields(workflow, 'workflow', ['criteria', 'mode', 'planner', 'worker', 'reviewer', 'maxAttempts', 'blocks', 'flow'])
   const { criteria, mode = 'supervised', worker = {}, maxAttempts = 2 } = workflow
   if (!Array.isArray(criteria) || !criteria.length ||
       !Array.from(criteria).every(criterion => typeof criterion === 'string' && criterion.trim())) {
@@ -51,11 +60,16 @@ export function resolveWorkflow(workflow, { pullRequest = false } = {}) {
   const flow = workflow.flow === undefined ? undefined : resolveFlow(workflow.flow, {
     mode, maxAttempts, blocks: workflow.blocks, worker: { ...agent, network: worker.network }, pullRequest,
   })
+  const planner = resolveReadOnlyRole(workflow.planner, 'workflow.planner')
+  const reviewer = resolveReadOnlyRole(workflow.reviewer, 'workflow.reviewer')
+  if (pullRequest && reviewer.provider === 'claude') {
+    throw new Error('La revisión de pull requests requiere un revisor con acceso al diff Git completo')
+  }
   return {
     criteria: criteria.map(criterion => criterion.trim()),
     mode, worker: { ...agent, ...policy }, maxAttempts,
     ...(workflow.blocks !== undefined && { blocks: resolveBlocksPolicy(workflow.blocks) }),
     ...(flow && { flow }),
-    planner: readOnlyRole, reviewer: readOnlyRole,
+    planner, reviewer,
   }
 }

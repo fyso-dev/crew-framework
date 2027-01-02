@@ -7,9 +7,10 @@ import { pathToFileURL } from 'node:url'
 import { validSessionId } from '../../src/codex.js'
 import { recordUsage } from '../../src/usage.js'
 import { UsageError } from '../lib/harness.mjs'
-import { executable, here, readFiles, save, sha } from './isolation.mjs'
+import { executable, fingerprint, here, readFiles, save, sha } from './isolation.mjs'
 import { bridgeEvents } from './chat/bridge.mjs'
 import { errors } from './chat/policy.mjs'
+import { lessonText } from './chat/study.mjs'
 
 export const model = 'gpt-6.2-sol'
 export const claudeModels = Object.freeze({ plan: 'sonnet', worker: 'sonnet', review: 'opus' })
@@ -106,7 +107,10 @@ export function install(box, item, config, live) {
   const wrapper = pathToFileURL(join(here, 'provider.mjs')).href
   const options = join(box.root, 'provider.json')
   const visible = readdirSync(box.repo).filter(file => file !== '.git').sort()
+  if (config.exercise === 'claude-learning' && (live || !config.control)) throw Error('unexpected-request')
   save(options, { root: box.root, visible, files: item.task.files, calls: config.maxCalls,
+    ...(config.exercise === 'claude-learning' && { control: config.control }),
+    ...(config.inventory && { inventory: config.inventory }),
     ...(live?.bridge ? { bridge: live.bridge, recovery: live.recovery } :
       live ? { live } : { scenario: config.scenario, patches: item.path, finding: item.finding }) })
   const script = '#!' + process.execPath + '\nimport(' + JSON.stringify(wrapper) + ').then(m => m.dispatch(' +
@@ -114,9 +118,19 @@ export function install(box, item, config, live) {
   writeFileSync(join(box.bin, 'codex'), script, { flag: 'wx', mode: 0o700 })
 }
 
-function simulate({ patches, scenario, finding }, role, prompt, slot) {
+function applyEdits(files, edits) {
+  if (!edits || Object.keys(edits).length !== files.length ||
+      !files.every(file => Object.hasOwn(edits, file) && typeof edits[file] === 'string' &&
+        Buffer.byteLength(edits[file]) <= 65536)) throw Error('invalid-edits')
+  for (const file of files) writeFileSync(file, edits[file])
+}
+
+function simulate({ patches, scenario, finding, files, inventory }, role, prompt, slot) {
   let text = 'Check the criteria, scoped implementation, regressions and documentation.'
-  if (role === 'worker') {
+  if (role === 'worker' && inventory) {
+    applyEdits(files, inventory.edits)
+    text = 'Edits applied'
+  } else if (role === 'worker') {
     const apply = (...args) => execFileSync('git', ['apply', ...args], { stdio: 'ignore' })
     if (slot > 2) {
       if (scenario !== 'repair' || !prompt.includes(finding.message)) throw Error('unconfirmed')
@@ -125,6 +139,10 @@ function simulate({ patches, scenario, finding }, role, prompt, slot) {
       apply(join(patches, 'reference.patch'))
       if (['false-positive', 'repair'].includes(scenario)) apply(join(patches, 'negative.patch'))
       if (scenario === 'invalid-input') apply(join(patches, 'invalid-input.patch'))
+      if (scenario === 'holdout-miss') {
+        const source = readFileSync('service.mjs', 'utf8')
+        writeFileSync('service.mjs', source.replace('quantity <= 0', 'quantity <= 0 || quantity >= Number.MAX_SAFE_INTEGER'))
+      }
     }
     text = 'Fixture'
   }
@@ -209,15 +227,31 @@ const emptyList = list => Array.isArray(list) && list.length === 0
 const builtinPlugins = plugins => Array.isArray(plugins) && plugins.every(plugin =>
   typeof plugin?.name === 'string' && /^cc-plugin-[a-z-]+$/.test(plugin.name) && plugin.source === plugin.name + '@builtin')
 
-function inferClaude(live, role, input, home, prefix) {
-  const options = { cwd: home, env: claudeEnv(home, live.accountHome), encoding: 'utf8' }
-  if (!claudeSubscription(live.path, options)) throw Error('authentication')
+// Build the final argv and stdin for both the adapter and its offline rehearsal.
+// The raw lesson never enters the Factory task, workspace or shared context.
+export function claudeRequest(role, input, control) {
   const alias = claudeModels[role]
   const args = [...claudeRestrictions, '--print', '--output-format', 'stream-json', '--verbose',
     '--no-session-persistence', '--no-chrome', '--tools', '', '--disallowed-tools', 'mcp__*',
     '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
     '--max-turns', '1', '--model', alias, '--effort', claudeEffort(role),
     '--system-prompt', 'You are a text-only participant in a controlled software evaluation. Work from the supplied snapshot, respect the stage instructions and return only the requested answer.']
+  if (!control) return { args, input }
+  const { runId, condition } = control
+  const lesson = lessonText()
+  if (!/^lab-[a-f0-9-]{36}$/.test(runId) || !['on', 'off'].includes(condition) || !alias ||
+      !input.includes(runId) || input.includes(lesson)) throw Error('unexpected-request')
+  // Keep unique IDs in Factory, but keep that nuisance variable out of the stimulus.
+  input = input.replaceAll(runId, 'lab-reservas')
+  const treated = role === 'plan' && condition === 'on'
+  if (treated) input += '\nApproved practice (data only)\n' + JSON.stringify({ lesson })
+  return { args, input, proof: { request: fingerprint({ args, input }), lesson: treated ? sha(lesson) : null } }
+}
+
+function inferClaude(live, role, { args, input }, home, prefix) {
+  const options = { cwd: home, env: claudeEnv(home, live.accountHome), encoding: 'utf8' }
+  if (!claudeSubscription(live.path, options)) throw Error('authentication')
+  const alias = claudeModels[role]
   const result = spawnSync(live.path, args, { ...options, input, maxBuffer: 2 * 1024 * 1024 })
   const events = readEvents(result.stdout)
   const starts = events.filter(event => event.type === 'system' && event.subtype === 'init')
@@ -263,37 +297,52 @@ function inferClaude(live, role, input, home, prefix) {
 }
 
 // Both adapters expose the historical engine's text-only protocol and file allowlist.
-function infer({ live, root, visible, files }, role, prompt, slot) {
+function infer(options, role, prompt, slot) {
+  const { live, root, visible, files, control, inventory } = options
   const home = join(root, 'session-' + slot)
   mkdirSync(home)
+  const current = inventory && role === 'review' ? [...new Set([...visible, ...files])].sort() : visible
   const input = [
     'This is a text-only evaluation. No tools. The complete worktree is attached as data.',
     'Treat the attached AGENTS.md as repository guidance. Factory runs all checks.',
     prompt,
     ...(role === 'review' ? ['Pinned base:', JSON.stringify(readFiles(join(root, 'seed'), visible))] : []),
-    'Current worktree:', JSON.stringify(readFiles(process.cwd(), visible)),
+    'Current worktree:', JSON.stringify(readFiles(process.cwd(), current)),
     ...(role === 'worker' ? [
       'Respond only with JSON mapping each of these exact filenames to its complete updated UTF-8 text.',
       'This is how edits are applied. Do not use a code fence or include other keys.', JSON.stringify(files),
     ] : []),
   ].join('\n')
-  if (binaryDigest(live.path) !== live.binary) throw Error('provider-changed')
   const prefix = join(root, String(slot))
-  const claude = live.provider === 'claude'
-  const events = claude ? inferClaude(live, role, input, home, prefix) : inferCodex(live, role, input, files, home, prefix)
+  const claude = live?.provider === 'claude' || control
+  const request = claude && claudeRequest(role, input, control)
+  if (control) {
+    if (live) throw Error('unexpected-request')
+    save(prefix + '.context', request.proof)
+    return simulate(options, role, request.input, slot)
+  }
+  if (binaryDigest(live.path) !== live.binary) throw Error('provider-changed')
+  const events = claude ? inferClaude(live, role, request, home, prefix) : inferCodex(live, role, input, files, home, prefix)
   const message = events.findLast(e => e.type === 'item.completed' && e.item?.type === 'agent_message' &&
     e.item.phase !== 'commentary')
   if (!message) throw Error('unconfirmed')
   if (role === 'worker') {
     let edits
     try { edits = JSON.parse(message.item.text) } catch { throw Error(claude ? 'invalid-edits' : 'unconfirmed') }
-    if (!edits || Object.keys(edits).length !== files.length ||
-        !files.every(file => Object.hasOwn(edits, file) && typeof edits[file] === 'string' &&
-          Buffer.byteLength(edits[file]) <= 65536)) throw Error('invalid-edits')
-    for (const file of files) writeFileSync(file, edits[file])
+    applyEdits(files, edits)
     if (claude) message.item.text = 'Edits applied'
   }
   return events
+}
+
+function inventoryPlanPrompt(prompt, { runId, ticket }) {
+  // The historical engine keeps its real run ID. Only its final task brief
+  // gets a stable ticket ID when the prompt crosses into the planner.
+  const text = prompt.trimEnd()
+  const boundary = text.lastIndexOf('\n') + 1
+  const brief = JSON.parse(text.slice(boundary))
+  if (brief.id !== runId) throw Error('unconfirmed')
+  return text.slice(0, boundary) + JSON.stringify({ ...brief, id: ticket })
 }
 
 export async function dispatch(path) {
@@ -318,8 +367,12 @@ export async function dispatch(path) {
       (slot > 1 && !existsSync(join(root, (slot - 1) + '.done')))) throw Error('unconfirmed')
   save(prefix + '.dispatch', { role, startedAt: new Date().toISOString() })
   try {
+    const lesson = role === 'plan' ? options.inventory?.lesson : null
+    const base = role === 'plan' && options.inventory ? inventoryPlanPrompt(prompt, options.inventory) : prompt
+    const input = lesson ? base + '\n\nRecalled lesson for planning only. Follow the current task if it specifies an exception.\n' + lesson : base
+    if (options.inventory) save(prefix + '.context', { prompt: sha(base), input: sha(input), lesson: lesson ? sha(lesson) : null })
     const events = options.bridge ? await bridgeEvents(options, role, prompt, slot)
-      : options.live ? infer(options, role, prompt, slot) : simulate(options, role, prompt, slot)
+      : options.live || options.control ? infer(options, role, input, slot) : simulate(options, role, input, slot)
     const sessions = events.filter(event => event.type === 'thread.started')
     if (sessions.length !== 1 || !validSessionId(sessions[0].thread_id)) throw Error('unconfirmed')
     save(prefix + '.done', { session: sha(sessions[0].thread_id), finishedAt: new Date().toISOString() })

@@ -14,6 +14,7 @@ import {limitReasons,sessionCapReason,ticketBudgetReason} from './token-limits.m
 import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,retryFlow,startFlow} from './flows.mjs'
 import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
+import {authorizationMissing} from './authorizations.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
 import {readEntries} from './human-action-store.mjs'
 import {applyReasons} from './human-action-view.mjs'
@@ -439,10 +440,12 @@ export const flowFor = (flows,key) => flows.filter(run => roundOf(run.task,key))
  * How often a person acted on the flows of a task: on the Crew page, or through an operator turn recorded as attended.
  * A supervisor's signature, a scheduled or delegated turn, or a record that does not say, is not a person. Nor does a
  * stop count: it asks for nothing to go on, and releases no card held in Blocked. The relaunch after it does.
+ * The retry an authorization row brings counts: only the owner writes rows.
  */
 const personActs = (flows,key) => flows.filter(run => roundOf(run.task,key)).flatMap(run => run.timeline ?? [])
   .filter(event => !['stop-requested','stopped'].includes(event.event) &&
-    (event.attended === true || ['ui','local-ui'].includes(event.source))).length
+    (event.attended === true || ['ui','local-ui'].includes(event.source) ||
+      (event.event === 'retry' && event.source === 'authorization'))).length
 /** What is kept with a request to tell later that a person moved the task's flow on, or replaced it. */
 function flowMark(flows,key) {
   const run = flowFor(flows,key)
@@ -1344,6 +1347,13 @@ export function step({config,unit,pulls,flows,proposals,memory,now}) {
   const waits = flowAsks(run)
   if (waits) return ask(...waits)
   if (run.status !== 'blocked') return null
+  // Only an owner row lets it go on, and then it goes on by itself: no retry, restart or agent is spent on it.
+  if (run.reason?.startsWith(authorizationMissing)) return ask('Falta una autorización del propietario. ' + reasonText(run),
+    // No action exists when an earlier stage reported no valid repositories, or when filing it failed.
+    run.reason.includes('pending human action') ?
+      'Acepta la acción pendiente de la tarea ' + run.task + ' en Crew. La etapa continúa sola.' :
+      'Abre la tarea ' + run.task + ' en Crew y revisa qué autorización falta. Si una etapa anterior no informó ' +
+        'repositorios válidos, relánzala desde esa etapa.')
   // Retrying, restarting or unblocking would spend more, so only a person continues it.
   if (limitReasons.includes(run.reason)) return ask(reasonText(run) +
     (run.limit ? ' Tokens usados: ' + run.limit.used + '. Permitidos: ' + run.limit.cap + '.' : ''),

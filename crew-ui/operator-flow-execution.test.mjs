@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawn} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
+import {once} from 'node:events'
 import {mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {createInterface} from 'node:readline'
 import {test} from 'node:test'
+import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {flowViews,saveFlow} from './flows.mjs'
+import {flowViews,saveFlow,stopFlow} from './flows.mjs'
 import {listJobs,startScheduler} from './scheduler.mjs'
 
 const call = (handle,name,args={}) => handle({jsonrpc:'2.0',id:1,method:name==='tools/list'?'tools/list':'tools/call',params:name==='tools/list'?{}:{name,arguments:args}})
@@ -53,10 +57,50 @@ test('operator reserves one Etendo flow and scheduler reconciles that Dagu run a
   assert.equal(compact.flows[0].dagu.runId,reserved.dagu.runId)
   assert.ok(JSON.stringify(compact).length<4000)
   assert.doesNotMatch(JSON.stringify(compact),/Private task description|timeline|prompt/)
+  const args = {task:ticket,runId:data(started).runId,timeout_s:1}
+  const {timedOut,waitedMs,...observed} = data(await call(operator,'crew_wait_flow',args))
+  assert.equal(timedOut,true)
+  assert.ok(waitedMs >= 990)
+  assert.deepEqual(observed,compact.flows[0])
+  for (const invalid of [{runId:randomUUID()},{runId:args.runId.slice(0,8)},{timeout_s:0},{timeout_s:601},
+    {timeout_s:1.5},{task:'../flows'},{approve:true}]) {
+    assert.equal((await call(operator,'crew_wait_flow',{...args,...invalid})).result.isError,true)
+  }
   for (const args of [{view:'other'},{view:'flows',ticket},{view:'flows',task:['ETP-7401']},{task:ticket}])
     assert.equal((await call(operator,'ui_snapshot',args)).result.isError,true)
   assert.equal(dagu.starts.length,1,'scheduler must reconcile the reserved run, not create a second one')
   assert.deepEqual((await listJobs(state)).filter(job=>job.target?.session===ticket).length,1)
+  const waiting = call(operator,'crew_wait_flow',{...args,timeout_s:5})
+  await stopFlow({state,task:ticket,runId:args.runId,source:'ui'})
+  const stopped = data(await waiting)
+  assert.deepEqual([stopped.status,stopped.timedOut,stopped.runId],['stopped',false,args.runId])
+})
+
+test('a flow wait releases stdio for other calls and honors cancellation without changing the run', {timeout:10000}, async t => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'operator-wait-')))
+  t.after(()=>rm(workspace,{recursive:true,force:true}))
+  const state = join(workspace,'.crew'), task = 'sample-7', runId = randomUUID()
+  await mkdir(join(state,'flows'),{recursive:true})
+  const file = join(state,'flows',task+'.json')
+  const run = {task,flow:'delivery',step:1,steps:[{status:'dev',agent:'developer'}],status:'running',jobId:runId,createdAt:Date.now()}
+  await writeFile(file,JSON.stringify(run))
+  const child = spawn(process.execPath,[fileURLToPath(new URL('./mcp-crew.mjs',import.meta.url))],{
+    env:{...process.env,CREW_MCP_WORKSPACE:workspace,CREW_MCP_STATE:state,CREW_MCP_MODE:'operator'},
+  })
+  t.after(()=>child.kill())
+  const replies = createInterface({input:child.stdout})[Symbol.asyncIterator]()
+  const send = (id,method,params) => child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n')
+  send(1,'tools/call',{name:'crew_wait_flow',arguments:{task,runId,timeout_s:60}})
+  send(2,'ping',{})
+  assert.equal(JSON.parse((await replies.next()).value).id,2)
+  send(undefined,'notifications/cancelled',{requestId:1})
+  send(3,'ping',{})
+  assert.equal(JSON.parse((await replies.next()).value).id,3)
+  const exit = once(child,'exit')
+  child.stdin.end()
+  assert.equal((await exit)[0],0)
+  assert.equal((await replies.next()).done,true)
+  assert.equal((await flowViews(state))[0].status,'running')
 })
 
 test('flow recovery is listed only for an Etendo operator and rejects malformed or expanded requests', async t => {
@@ -70,6 +114,11 @@ test('flow recovery is listed only for an Etendo operator and rejects malformed 
   const flow=createHandler({workspace,state,etendo:true,mode:'flow',ticket:'ETP-7401'})
   const steward=createHandler({workspace,state,etendo:true,mode:'steward'})
   const names=async handle=>(await call(handle,'tools/list')).result.tools.map(tool=>tool.name)
+  for (const handle of [etendo,generic]) assert.ok((await names(handle)).includes('crew_wait_flow'))
+  for (const handle of [readonly,flow,steward]) {
+    assert.ok(!(await names(handle)).includes('crew_wait_flow'))
+    assert.equal((await call(handle,'crew_wait_flow',{task:'ETP-7401',runId:randomUUID()})).result.isError,true)
+  }
   assert.ok((await names(etendo)).includes('crew_recover_flow'))
   for (const handle of [generic,readonly,flow,steward]) assert.ok(!(await names(handle)).includes('crew_recover_flow'))
   for (const args of [

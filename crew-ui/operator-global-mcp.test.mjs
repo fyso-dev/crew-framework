@@ -52,10 +52,12 @@ test('task status and page context follow the live operator assignment across de
     const save = () => writeJson(join(area(state),'jobs.json'),{workspace,jobs:[job],sessions:[sessionId],
       taskThreads:job.task ? {[job.task]:{thread,sessionId}} : {}})
     await writeJson(join(callerDirectory(state),pid+'.json'),{kind:'operator',jobThread:true,pid,started,scope,sessionId})
+    const runIds = new Map()
     for (const task of ['issue-42','issue-43','ETP-7']) {
+      runIds.set(task,randomUUID())
       await writeJson(join(state,'sessions',task+'-dev.log'),{})
       await writeJson(join(state,'flows',task+'.json'),{task,flow:'sample',status:'approval',step:1,
-        steps:[{status:'dev',agent:'developer'}],approval:{id:randomUUID()},createdAt:Date.now()})
+        steps:[{status:'dev',agent:'developer'}],jobId:runIds.get(task),approval:{id:randomUUID()},createdAt:Date.now()})
       await proposeHumanAction({workspace,state,createdBy:{session:task,role:'developer'},args:{
         task,title:'Review '+task,kind:'manual',why:'Check the work',payload:{instructions:'Inspect the result'},
         expectedProof:'Record what changed',expiresAt:'2099-01-01T00:00:00Z'}})
@@ -84,6 +86,10 @@ test('task status and page context follow the live operator assignment across de
       else assert.equal(wait,'refused')
     }
     const page = await call('ui_snapshot')
+    const flowArgs = {task:'issue-42',runId:page.flows[0].runId}
+    const gated = await call('crew_wait_flow',flowArgs)
+    assert.deepEqual([gated.status,gated.timedOut],['approval',false])
+    assert.equal(await call('crew_wait_flow',{task:'issue-43',runId:runIds.get('issue-43')}),'refused')
     assert.deepEqual(page.humanActions.pending.map(item=>item.task),['issue-42'])
     for (const snapshot of [page,await call('ui_snapshot',{view:'flows'})]) {
       assert.deepEqual(snapshot.flows.map(run=>run.task),['issue-42'])

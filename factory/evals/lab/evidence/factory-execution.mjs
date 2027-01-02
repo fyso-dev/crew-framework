@@ -1,0 +1,179 @@
+// Verify the native Factory chain separately from the Lab's acceptance checks.
+// Resolve every record below the captured project using IDs, never stored paths.
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { sha } from '../isolation.mjs'
+import { normalizedRegressionChecks } from './regression-check.mjs'
+import { sourceNames } from './source.mjs'
+
+const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
+const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
+const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const taskName = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(value)
+const duration = ms => Number.isSafeInteger(ms) && ms >= 0 && ms <= 24 * 60 * 60 * 1000 ? ms : null
+const exact = (record, keys) => record && isDeepStrictEqual(Object.keys(record).sort(), [...keys].sort())
+const requestName = (task, attemptId) => 'flow-' + sha(task).slice(0, 8) + '-' + attemptId
+
+function directory(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  return stat?.isDirectory() && stat.uid === process.getuid?.() && !(stat.mode & 0o022)
+}
+
+function privateText(path, limit) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() ||
+        stat.mode & 0o077 || stat.size > limit) return null
+    const bytes = readFileSync(fd)
+    if (bytes.length > limit) return null
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch { return null }
+  finally { if (fd !== undefined) closeSync(fd) }
+}
+
+function record(path, limit = 2 * 1024 * 1024) {
+  try { return JSON.parse(privateText(path, limit)) } catch { return null }
+}
+
+function events(path, requestId) {
+  try {
+    const text = privateText(path, 8 * 1024 * 1024)
+    if (!text?.endsWith('\n')) return null
+    const lines = text.trimEnd().split('\n')
+    if (lines.length > 10000 || lines.some(line => line.length > 128 * 1024)) return null
+    const journal = lines.map(line => JSON.parse(line))
+    return journal.every(event => event?.id === requestId) ? journal : null
+  } catch { return null }
+}
+
+function isRoot(job) {
+  return job?.scope === 'global' && [job.task, job.parentId, job.replyTo, job.actionId].every(value => value == null) &&
+    !job.delegated && !job.scheduled && !job.autopilot
+}
+
+function checkCandidate(candidate, expected, tree) {
+  return candidate?.version === 1 && oid(candidate.base) && hash(candidate.digest) && candidate.tree === tree &&
+    isDeepStrictEqual(candidate, expected)
+}
+
+function verification(journal, run, tree) {
+  const review = run.lastReview
+  const outcome = run.outcome
+  if (!journal?.length || run.phase !== 'review' || outcome?.type !== 'review' ||
+      review?.verdict !== 'approved' || !Array.isArray(review.findings) || review.findings.length ||
+      !checkCandidate(review.candidate, outcome.candidate, tree) || !Number.isSafeInteger(review.attempt) ||
+      review.attempt < 1 || outcome.attempt !== review.attempt || !Array.isArray(run.task?.checks) || !run.task.checks.length) return null
+  const final = journal.at(-1)
+  const verdict = journal.findLastIndex(event => event.type === 'review-verdict')
+  if (final.type !== 'review' || !checkCandidate(final.candidate, review.candidate, tree) ||
+      verdict < 0 || journal[verdict].verdict !== 'approved' || journal[verdict].attempt !== review.attempt ||
+      !checkCandidate(journal[verdict].candidate, review.candidate, tree)) return null
+  const reviewing = journal.findLastIndex(event => event.type === 'reviewing')
+  if (reviewing < 0 || reviewing >= verdict || journal[reviewing].attempt !== review.attempt ||
+      !checkCandidate(journal[reviewing].candidate, review.candidate, tree)) return null
+
+  const checks = journal.slice(0, reviewing).filter(event =>
+    event.type === 'checked' && checkCandidate(event.candidate, review.candidate, tree))
+  const commands = checks.slice(-run.task.checks.length).map(event => event.command)
+  return isDeepStrictEqual(commands, run.task.checks) ? commands.length : null
+}
+
+function proofOf({ project, rootJob, link, regressionCheck }) {
+  const { task, runId, attemptId, requestId } = link ?? {}
+  if (!taskName(task) || !uuid(runId) || !uuid(attemptId) || requestId !== requestName(task, attemptId)) return null
+  const flowRoot = join(project, '.crew', 'flows')
+  const snapshots = join(flowRoot, 'factory')
+  const gitRoot = join(project, '.git')
+  const requests = join(gitRoot, 'crew-requests')
+  const runs = join(gitRoot, 'crew-runs')
+  if (![flowRoot, snapshots, gitRoot, requests, runs, join(requests, requestId), join(runs, requestId)].every(directory)) return null
+
+  const flow = record(join(flowRoot, task + '.json'))
+  const snapshot = record(join(snapshots, task + '.json'))
+  if (flow?.task !== task || flow.engine !== 'dagu' || flow.status !== 'completed' || flow.mergedOutside ||
+      flow.dagu?.runId !== runId || flow.dagu.name !== 'crew-' + runId.replaceAll('-', '') ||
+      flow.dagu.status !== 'succeeded' || flow.dagu.stepId !== null || flow.dagu.pending ||
+      !Array.isArray(flow.timeline) || !flow.timeline.some(row => row?.event === 'completed')) return null
+  if (snapshot?.task !== task || snapshot.id !== requestId || snapshot.attemptId !== attemptId ||
+      snapshot.status !== 'review' || snapshot.finished !== true || !Number.isSafeInteger(snapshot.step) ||
+      flow.steps?.[snapshot.step - 1]?.engine !== 'factory' ||
+      !flow.timeline.some(row => row?.event === 'succeeded' && row.step === snapshot.step && row.jobId === attemptId)) return null
+
+  const changes = snapshot.changedFiles
+  if (!Array.isArray(snapshot.applied) || !Array.isArray(changes) || !changes.length || new Set(changes).size !== changes.length ||
+      changes.some(name => !sourceNames.includes(name) || !snapshot.applied.includes(name))) return null
+  const request = record(join(requests, requestId, 'state.json'))
+  const run = record(join(runs, requestId, 'state.json'))
+  if (request?.id !== requestId || run?.task?.id !== requestId || !oid(request.base) ||
+      request.base !== snapshot.base || request.base !== run.workspace?.base ||
+      !isDeepStrictEqual(request.files, run.task.files) || changes.some(name => !request.files?.includes(name)) ||
+      !Array.isArray(run.outcome?.files) || !isDeepStrictEqual([...changes].sort(), [...run.outcome.files].sort()) ||
+      run.outcome?.candidate?.base !== request.base || !oid(run.outcome.candidate.tree)) return null
+  if (regressionCheck !== undefined && !normalizedRegressionChecks(run.task.checks, regressionCheck)) return null
+  const tree = run.outcome.candidate.tree
+  const journal = events(join(runs, requestId + '.jsonl'), requestId)
+  const checkCount = verification(journal, run, tree)
+  const start = Date.parse(flow.createdAt)
+  const end = Date.parse(flow.updatedAt)
+  if (!checkCount || !Number.isSafeInteger(start) || start < rootJob.startedAt || duration(end - start) === null) return null
+  return { task, runId, attemptId, requestId, stage: snapshot.step, tree,
+    candidateDigest: run.outcome.candidate.digest, checkCount, elapsedMs: end - start }
+}
+
+export function observeFactoryExecution(project, { jobId, links, deliveredTree, regressionCheck } = {}) {
+  const fallback = { version: 1, status: 'indeterminate', elapsedMs: null }
+  if (!uuid(jobId)) return fallback
+  try {
+    const state = join(project, '.crew')
+    const operator = join(state, 'operator-chat')
+    if (![project, state, operator].every(directory)) return fallback
+    const jobs = record(join(operator, 'jobs.json'), 32 * 1024 * 1024)
+    if (jobs?.workspace !== project || !Array.isArray(jobs.jobs) || jobs.jobs.length > 100) return fallback
+    const roots = jobs.jobs.filter(isRoot)
+    const rootJob = roots[0]
+    if (roots.length !== 1 || rootJob?.id !== jobId || !Number.isSafeInteger(rootJob.startedAt)) return fallback
+    const elapsedMs = rootJob.status === 'done' ? duration(rootJob.ms) : null
+    if (!Array.isArray(links) || links.length > 100 || rootJob.status !== 'done') return { ...fallback, elapsedMs }
+    if (!links.length) {
+      const snapshots = lstatSync(join(state, 'flows', 'factory'), { throwIfNoEntry: false })
+      return snapshots ? { ...fallback, elapsedMs } : { version: 1, status: 'absent', elapsedMs }
+    }
+    if (!oid(deliveredTree)) return { ...fallback, elapsedMs }
+    const proofs = new Map()
+    for (const link of links) {
+      const proof = proofOf({ project, rootJob, link, regressionCheck })
+      if (proof) proofs.set(proof.requestId, proof)
+    }
+    const matching = [...proofs.values()].filter(proof => proof.tree === deliveredTree)
+    if (matching.length === 1) {
+      const { task, runId, attemptId, requestId, ...candidate } = matching[0]
+      return { version: 1, status: 'confirmed', elapsedMs, proof: {
+        flowDigest: sha(JSON.stringify([task, runId])), attemptDigest: sha(JSON.stringify([attemptId, requestId])), ...candidate,
+      } }
+    }
+    if (!matching.length && proofs.size === 1) {
+      return { ...fallback, elapsedMs, reason: 'different-delivery', reviewedTree: [...proofs.values()][0].tree }
+    }
+    return { ...fallback, elapsedMs }
+  } catch { return fallback }
+}
+
+export function checkedFactoryExecution(evidence, deliveredTree) {
+  const fallback = { version: 1, status: 'indeterminate', elapsedMs: null }
+  if (evidence?.version !== 1 || (evidence.elapsedMs !== null && duration(evidence.elapsedMs) === null)) return fallback
+  if (['absent', 'indeterminate'].includes(evidence.status) && exact(evidence, ['version', 'status', 'elapsedMs'])) return evidence
+  if (evidence.status === 'indeterminate' && evidence.reason === 'different-delivery' && oid(deliveredTree) &&
+      oid(evidence.reviewedTree) && evidence.reviewedTree !== deliveredTree &&
+      exact(evidence, ['version', 'status', 'elapsedMs', 'reason', 'reviewedTree'])) return evidence
+  if (evidence.status !== 'confirmed' || !exact(evidence, ['version', 'status', 'elapsedMs', 'proof'])) return fallback
+  const proof = evidence.proof
+  if (!exact(proof, ['flowDigest', 'attemptDigest', 'stage', 'tree', 'candidateDigest', 'checkCount', 'elapsedMs']) ||
+      !hash(proof.flowDigest) || !hash(proof.attemptDigest) || !Number.isSafeInteger(proof.stage) || proof.stage < 1 ||
+      !oid(proof.tree) || proof.tree !== deliveredTree || !hash(proof.candidateDigest) ||
+      !Number.isSafeInteger(proof.checkCount) || proof.checkCount < 1 || proof.checkCount > 100 ||
+      duration(proof.elapsedMs) === null) return fallback
+  return evidence
+}

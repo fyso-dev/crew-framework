@@ -309,7 +309,7 @@ export function withQueueSlot(directory, id, action) {
   return state.withOwner(action, { wait: false })
 }
 
-export async function runQueue(options, manifest, { once = false, signal, retainEntries = false, pinnedBase, inspectedBase } = {}) {
+export async function runQueue(options, manifest, { once = false, signal, retainEntries = false, pinnedBase, inspectedBase, reportFailure = false } = {}) {
   const { directory, root, agent } = options
   const { state, runner } = stores(directory)
   const contract = validateManifest(manifest)
@@ -422,7 +422,7 @@ export async function runQueue(options, manifest, { once = false, signal, retain
           await Promise.all(initialInspections)
           await refresh(Object.keys(state.read()?.reserved ?? {}))
           if (refreshError) throw refreshError
-          return pinnedBase ? failed : undefined
+          return pinnedBase || reportFailure ? failed : undefined
         }
         polling ??= refresh(Object.keys(state.read()?.reserved ?? {})).finally(() => { polling = undefined })
       } catch (error) {

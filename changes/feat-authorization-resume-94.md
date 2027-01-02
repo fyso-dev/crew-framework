@@ -1,0 +1,1 @@
+- A stage stopped for a missing owner authorization continues by itself once a row covers it, and the autopilot asks for a person instead of retrying or restarting the flow. See [authorizations](docs/authorizations.md).
