@@ -1,0 +1,1 @@
+- A stage resumed after a failed CI check can wait again on a new head of the same pull request, up to three waits per conversation. Any other further wait is refused with its own reason and can be retried (#234).

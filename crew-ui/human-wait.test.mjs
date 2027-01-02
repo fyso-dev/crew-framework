@@ -825,7 +825,7 @@ console.log(${JSON.stringify(JSON.stringify({state:'OPEN',headRefOid:request.sha
   await verifyReservedJob(p.state,job)
   assert.ok(!('humanResume' in run))
   await p.tick(output)
-  assert.deepEqual([(await p.view()).status,(await p.view()).reason],['blocked','Invalid CI wait request'])
+  assert.deepEqual([(await p.view()).status,(await p.view()).reason],['blocked','Another CI wait needs a failed check'])
   assert.equal(p.dispatched.length,2)
 })
 

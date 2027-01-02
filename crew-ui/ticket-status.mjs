@@ -90,6 +90,10 @@ const daguReasons = {
   'Flow prompt too large':'Las instrucciones y la entrega superan el tamaño permitido para la próxima etapa.',
   'Owner rejection exceeds prompt limit. No return dispatched.':'El rechazo supera el tamaño permitido para las instrucciones del retorno.',
   'Invalid CI wait request':'La solicitud para esperar el check de CI es inválida.',
+  'Another CI wait needs a failed check':'Solo se puede volver a esperar CI cuando el check anterior falló.',
+  'Another CI wait must be for the same pull request':'Una nueva espera de CI tiene que ser del mismo PR.',
+  'CI was already waited on for this commit':'Ya se esperó el CI de este commit.',
+  'CI wait limit reached':'Se alcanzó el límite de esperas de CI de esta conversación.',
   'CI wait stopped because the pull request head changed':'La espera de CI se detuvo porque cambió el commit del PR.',
   'CI wait stopped because the pull request closed':'La espera de CI se detuvo porque el PR se cerró.',
 };

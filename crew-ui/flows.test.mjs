@@ -948,10 +948,102 @@ for (const [fault,options] of [['old output',{output:false}],['old events',{even
     await advanceFlows(p.state)
     const blocked = await p.view()
     assert.equal(blocked.status,'blocked')
-    assert.equal(blocked.canRetry,fault === 'old output')
+    assert.equal(blocked.canRetry,fault !== 'old events')
     assert.equal(p.dagu.mutations.length,0)
   })
 }
+
+const waitAt = (head,change = {}) => 'CI is running.\nCREW_WAIT_CI: '+
+  JSON.stringify({...waitRequest,sha:head.repeat(40),...change})+'\nCREW_RESULT: WAIT_CI\n'
+// Ends the current wait with a check result, then lets the resumed attempt answer.
+async function resumedCi(p,head,answer,conclusion = 'FAILURE') {
+  await p.remote({headRefOid:head.repeat(40),conclusion})
+  await p.poll()
+  assert.equal((await p.view()).status,'queued')
+  await p.tick(() => answer)
+  await advanceFlows(p.state)
+  return p.view()
+}
+
+test('a failed check allows a wait on the new head in the same conversation',async t => {
+  const p = await waitingForCi(t)
+  const again = await resumedCi(p,'a',waitAt('b'))
+  assert.equal(again.status,'waiting-ci')
+  assert.equal(again.ciWait.sha,'b'.repeat(40))
+  assert.match(p.dispatched[1].prompt,/2 more CI waits/)
+  const done = await resumedCi(p,'b','Done\nCREW_RESULT: OK\n','SUCCESS')
+  assert.equal(done.step,2)
+  assert.equal(done.timeline.filter(event => event.event === 'ci-result').length,2)
+  assert.match(p.dispatched[2].prompt,/No further CI wait is available/)
+  assert.equal(p.dispatched[2].nativeId,p.initial.sessionId)
+  assert.deepEqual(p.dispatched[2].ciResume,{sessionId:p.initial.sessionId,previousJobId:again.timeline
+    .findLast(event => event.event === 'waiting-ci').jobId})
+  assert.equal(p.dagu.mutations.length,1)
+})
+
+for (const [name,heads] of [['the same head',['a']],['an earlier head',['b','a']]])
+  test('CI is not waited on again for '+name,async t => {
+    const p = await waitingForCi(t)
+    let waited = 'a', run
+    for (const head of heads) {
+      run = await resumedCi(p,waited,waitAt(head))
+      waited = head
+    }
+    assert.equal(run.status,'blocked')
+    assert.equal(run.reason,'CI was already waited on for this commit')
+    assert.equal(run.canRetry,true)
+    assert.equal(p.dagu.mutations.length,0)
+  })
+
+test('a conversation waits on CI three times at most',async t => {
+  const p = await waitingForCi(t)
+  await resumedCi(p,'a',waitAt('b'))
+  assert.equal((await resumedCi(p,'b',waitAt('c'))).status,'waiting-ci')
+  const blocked = await resumedCi(p,'c',waitAt('d'))
+  assert.match(p.dispatched[3].prompt,/No further CI wait is available/)
+  assert.equal(blocked.status,'blocked')
+  assert.equal(blocked.reason,'CI wait limit reached')
+  assert.equal(blocked.canRetry,true)
+})
+
+test('a retry after a refused wait continues on the pull request and can wait again',async t => {
+  const p = await waitingForCi(t)
+  const blocked = await resumedCi(p,'a',waitAt('a'))
+  await p.retry(blocked.attemptId)
+  await p.tick(() => waitAt('c'))
+  await advanceFlows(p.state)
+  const {target,prompt} = p.dispatched.at(-1)
+  assert.equal(target.kind,'new-session')
+  assert.ok(prompt.includes('example/repo#42'))
+  assert.ok(prompt.includes('a'.repeat(40)))
+  const waiting = await p.view()
+  assert.equal(waiting.status,'waiting-ci')
+  assert.equal(waiting.step,1)
+  assert.notEqual(waiting.sessionId,p.initial.sessionId)
+})
+
+test('another wait needs a failed check and the same pull request',async t => {
+  for (const [conclusion,change,reason] of [
+    ['SUCCESS',{},'Another CI wait needs a failed check'],
+    ['FAILURE',{pr:43},'Another CI wait must be for the same pull request'],
+    ['FAILURE',{repo:'example/other'},'Another CI wait must be for the same pull request'],
+  ]) {
+    const p = await waitingForCi(t)
+    const blocked = await resumedCi(p,'a',waitAt('b',change),conclusion)
+    assert.equal(blocked.reason,reason)
+    assert.equal(blocked.canRetry,true)
+    // The retry is sent to the pull request that holds the work, not to the refused one.
+    await p.retry(blocked.attemptId)
+    await p.tick()
+    assert.ok(p.dispatched.at(-1).prompt.includes('Continue on the existing pull request example/repo#42.'))
+  }
+  const p = await waitingForCi(t)
+  await p.remote({status:'IN_PROGRESS'})
+  await p.poll(() => p.initial.ciWait.deadlineMs + 1)
+  await p.tick(() => waitAt('b'))
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).reason,'Another CI wait needs a failed check')
+})
 
 for (const [fault,text,exit] of [
   ['mixed approval','CREW_APPROVAL_REQUEST: {}\n'+waitOutput,0],
