@@ -26,7 +26,7 @@ import { efforts } from './model-routing.mjs'
 import { operatorTask } from './operator-task.mjs'
 import { checkDeliveryFlow, deliveryTools, operatorDelivery } from './operator-delivery.mjs'
 import { currentGrant, offersResultTool, recoveryCallerProblem, taskOwners } from './flow-policy.mjs'
-import { submitResult, submitResultDefinition } from './stage-result.mjs'
+import { resultDefinition, submitResult, submitResultDefinition } from './stage-result.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
@@ -158,6 +158,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
         effort:{type:'string',enum:[...efforts],description:'Optional Claude effort for this stage. Without it the project routing decides'},
         engine:{type:'string',enum:['factory','local'],description:'factory: run this code stage with Crew Factory (needs .crew/factory.json and the configured provider CLIs). Its checks have network and must not use --offline. local: run the command the owner wrote for this status in localStages of .crew/workflow.json, without any model; this tool cannot define it'},
         fallback:{type:'boolean',description:'Only with engine local: when the command exits with 4, it could not decide, and the stage runs again with its agent'},
+        resultSchema:{type:'object',description:'Structured data this stage must submit for OK, handed to later stages. A subset of JSON Schema: type, properties, required, items, enum, maxLength, maxItems, description and format "commit". The root is an object; undeclared fields are refused. Not with interactive or engine'},
         plan:{type:'boolean',description:'This stage writes a plan in its final answer. It is shown in the task and passed to later stages without waiting for approval. At most one, before dev, without engine'},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3},
         smallFixes:{type:'integer',minimum:1,maximum:5,description:'With onRejected: once the return limit is reached, one last return limited to at most this many lint or static-analysis findings declared by this stage'}},['status','agent'])}}, ['flow','mode','steps'])},
@@ -503,8 +504,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       }
       if (boardReview) return reply({tools:await reviewCaller(false) ? [boardReviewSnapshotDefinition,boardSubmitReviewDefinition,humanActionDefinition] : []})
       const roles = await developmentRoles(workspace)
-      if (mode === 'flow') return reply({tools:[...readonlyTools, humanActionDefinition,
-        ...(await offersResultTool(state,ticket) ? [submitResultDefinition] : [])]})
+      if (mode === 'flow') {
+        const stage = await offersResultTool(state,ticket)
+        return reply({tools:[...readonlyTools, humanActionDefinition, ...(stage ? [resultDefinition(stage)] : [])]})
+      }
       const boardTools = boardAllowed && await boardToolEnabled(workspace,state) ? [boardSnapshotDefinition] : []
       if (readonly) {
         const tools = [...readonlyTools, humanActionDefinition, ...scheduleTools(roles), ...boardTools]

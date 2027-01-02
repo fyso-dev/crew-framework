@@ -126,6 +126,7 @@ export const flowReasons = {
   'Invalid approval request':'Solicitud de autorización inválida.',
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
   'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
+  'Missing structured result: submit data with crew_submit_result':'El agente no envió el resultado estructurado que pide la etapa.',
   'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
   'Missing or invalid base lines':'La etapa no indicó dónde quedó su trabajo para compararlo con la rama base.',
   'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
@@ -198,6 +199,10 @@ const stopProblems = [
 // Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
 export function flowReason(reason) {
   if (Object.hasOwn(flowReasons,reason)) return flowReasons[reason]
+  const invalid = /^Invalid structured result: (.+)$/.exec(reason)
+  if (invalid) return 'El resultado estructurado no es válido: ' + invalid[1]
+  const altered = /^The stored result of an earlier stage is missing or altered: (.+)$/.exec(reason)
+  if (altered) return 'El resultado guardado de la etapa ' + altered[1] + ' falta o cambió. Relanza el flujo desde esa etapa.'
   const stopping = stopProblems.reduce((text,[pattern,worded]) => text.replace(pattern,worded), String(reason))
   if (stopping !== String(reason)) return stopping
   // The one reason that names a file.

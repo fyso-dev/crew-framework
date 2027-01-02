@@ -1,10 +1,11 @@
 // Why a flow is blocked, as a code, and the result a stage agent submits through crew_submit_result. A submission is a
 // claim of the agent, like its final line: it never grants anything and never replaces a check of Crew.
 import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { callerAttempt, submitsResult } from './flow-policy.mjs'
 import { uuidPattern, writeJson } from './operator.mjs'
+import { dataProblem, toolSchema } from './result-schema.mjs'
 
 /** Every code of a blocked event, and who it is blocked on. */
 export const blockCodes = Object.freeze({
@@ -86,7 +87,15 @@ export const submitResultDefinition = {name:'crew_submit_result',
       description:'The fields of CREW_EVIDENCE: required for OK and REJECTED when the stage prompt asks for them, refused otherwise'},
   }}}
 
-function checkSubmission(run, {result, blockCode, evidence}) {
+/** The tool as one stage sees it: with a `resultSchema`, that schema is the one of `data`. */
+export function resultDefinition(stage) {
+  if (!stage.resultSchema) return submitResultDefinition
+  const {inputSchema} = submitResultDefinition
+  return {...submitResultDefinition, inputSchema:{...inputSchema, properties:{...inputSchema.properties,
+    data:{...toolSchema(stage.resultSchema), description:'The structured result of this stage: required for OK, refused otherwise'}}}}
+}
+
+function checkSubmission(run, {result, blockCode, evidence, data}) {
   if (!results.includes(result)) throw Error(`result must be one of ${results.join(', ')}`)
   if (result === 'BLOCKED') {
     if (!agentBlockCodes.includes(blockCode))
@@ -94,37 +103,68 @@ function checkSubmission(run, {result, blockCode, evidence}) {
   } else if (blockCode !== undefined) throw Error(`blockCode is only for BLOCKED`)
   if (run.policy?.strict && result !== 'BLOCKED') checkEvidence(run,evidence,result === 'OK')
   else if (evidence !== undefined) throw Error(`This result takes no evidence`)
+  const schema = run.steps?.[run.step-1].resultSchema
+  if (!schema || result !== 'OK') {
+    if (data !== undefined) throw Error(`This result takes no data`)
+    return
+  }
+  if (data === undefined) throw Error(`OK needs data: the structured result of this stage, as the schema of data says`)
+  const problem = dataProblem(schema,data)
+  if (problem) throw Object.assign(Error(problem), {dataProblem:problem})
 }
 
 // One file per attempt, so a submission never speaks for another one.
 const submissionPath = (state, jobId) => join(state,'operator-chat','stage-results',jobId + '.json')
+// Why the last `data` of an attempt was refused, so that the run can say it.
+const refusalPath = (state, jobId) => join(state,'operator-chat','stage-results',jobId + '.refused.json')
 
 export async function submitResult({state, ticket, currentCaller, args}) {
   const input = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
-  const unknown = Object.keys(input).find(key => !Object.hasOwn(submitResultDefinition.inputSchema.properties,key))
+  const unknown = Object.keys(input).find(key =>
+    key !== 'data' && !Object.hasOwn(submitResultDefinition.inputSchema.properties,key))
   if (unknown !== undefined) throw Error(`Unknown argument: ${unknown.slice(0,80)}`)
   const run = await callerAttempt(state,ticket,currentCaller)
-  checkSubmission(run,input)
-  const {result, blockCode, evidence} = input
-  await writeJson(submissionPath(state,run.jobId), {jobId:run.jobId, sessionId:run.sessionId, step:run.step, result,
-    ...(blockCode ? {blockCode} : {}), ...(evidence ? {evidence} : {})})
+  const attempt = {jobId:run.jobId, sessionId:run.sessionId, step:run.step}
+  try { checkSubmission(run,input) }
+  catch (error) {
+    if (error.dataProblem) await writeJson(refusalPath(state,run.jobId), {...attempt, problem:error.dataProblem})
+    throw error
+  }
+  const {result, blockCode, evidence, data} = input
+  await writeJson(submissionPath(state,run.jobId), {...attempt, result,
+    ...(blockCode ? {blockCode} : {}), ...(evidence ? {evidence} : {}), ...(data ? {data} : {})})
+  await rm(refusalPath(state,run.jobId), {force:true})
   return {submitted:result, next:'End your answer with the line CREW_RESULT: ' + result}
+}
+
+// A file this exact attempt wrote, without its identity, or null.
+async function attemptFile(path, run) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.size > 65536) return null
+    const {jobId, sessionId, step, ...content} = JSON.parse(await file.readFile('utf8'))
+    return jobId === run.jobId && sessionId === run.sessionId && step === run.step ? content : null
+  } finally { await file.close() }
 }
 
 /** What this exact attempt submitted, checked again, or null. A damaged or foreign file is no result. */
 export async function readSubmission(state, run) {
   if (!submitsResult(run) || !uuidPattern.test(run.jobId ?? '')) return null
   try {
-    const file = await open(submissionPath(state,run.jobId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const info = await file.stat()
-      if (!info.isFile() || info.size > 65536) return null
-      const {jobId, sessionId, step, ...submitted} = JSON.parse(await file.readFile('utf8'))
-      if (jobId !== run.jobId || sessionId !== run.sessionId || step !== run.step) return null
-      checkSubmission(run,submitted)
-      return submitted
-    } finally { await file.close() }
+    const submitted = await attemptFile(submissionPath(state,run.jobId), run)
+    if (submitted) checkSubmission(run,submitted)
+    return submitted
   } catch { return null }
+}
+
+/** The path and rule the last `data` of this attempt was refused for, or ''. */
+export async function readRefusal(state, run) {
+  if (!uuidPattern.test(run.jobId ?? '')) return ''
+  try {
+    const problem = (await attemptFile(refusalPath(state,run.jobId), run))?.problem
+    return typeof problem === 'string' ? problem.slice(0,300) : ''
+  } catch { return '' }
 }
 
 const verdictLine = /^[\s>*_`#-]*CREW_RESULT\s*:\s*(OK|BLOCKED|REJECTED|WAIT_CI|WAIT_HUMAN)\b/i
